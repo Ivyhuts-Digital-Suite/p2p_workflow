@@ -107,7 +107,7 @@ export function DashboardPage() {
           <Stat label="Waiting for my approval" value={<Link to="/purchase-orders">{poSummary.data.pendingMyApproval}</Link>} />
         </div>
       )}
-      <Card title="Procure-to-Pay flow">
+      <Card title="Pulse Save flow">
         <ol className="flow">
           {FLOW.map((step) => (
             <li key={step}>{step}</li>

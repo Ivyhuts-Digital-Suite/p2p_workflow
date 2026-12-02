@@ -11,7 +11,7 @@ export function Layout() {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="brand">P2P Platform</div>
+        <div className="brand">Pulse Save</div>
         <nav>
           {items.map((item) => (
             <NavLink key={item.path} to={item.path} end={item.path === '/'}>

@@ -1,6 +1,6 @@
-# Master Prompt: Hospital Procure-to-Pay (P2P) Platform
+# Master Prompt: Hospital Pulse Save Platform
 
-Build a full-stack enterprise Procure-to-Pay platform for a hospital. The phases below are in the order they were requested, starting 29 Oct 2026. New requests are added at the end as new phases. Later phases override earlier ones. Where an early instruction was later replaced, it is marked **[Replaced in Phase N]**; build the later version only.
+Build a full-stack enterprise Pulse Save platform for a hospital. The phases below are in the order they were requested, starting 29 Oct 2026. New requests are added at the end as new phases. Later phases override earlier ones. Where an early instruction was later replaced, it is marked **[Replaced in Phase N]**; build the later version only.
 
 **Rules that apply throughout:**
 - Do not add features that are not asked for.
@@ -292,7 +292,7 @@ Build the project for Vercel and list the environment variables it needs.
 ## Phase 19: Demo accounts on the live database, and push to main (12 Nov)
 
 - Check the seed script and make sure every demo test account works on the live (hosted) database. These are requester, hod.it, hod.ops, procurement, procurement2, store, finance, auditor, admin, vendor1 and vendor2, all with password `Password@123`.
-- The seed script wipes all P2P data before recreating the demo data, and it refuses to run with `NODE_ENV=production`. To seed a hosted database, run `npm run seed` locally with `MONGO_URI` pointing at it. Do this only when its existing data may be lost.
+- The seed script wipes all Pulse Save data before recreating the demo data, and it refuses to run with `NODE_ENV=production`. To seed a hosted database, run `npm run seed` locally with `MONGO_URI` pointing at it. Do this only when its existing data may be lost.
 - Check git status, commit all the latest changes and fixes with a clean message, and push to `main`.
 
 ## Phase 20: Demo login chips on the live site (12 Nov)
@@ -390,7 +390,7 @@ Build the project for Vercel and list the environment variables it needs.
 ## Phase 29: Remove Item Code; one Item / Product Name per line (20 Nov)
 
 **Strict constraints**
-- Do not change any P2P workflow logic, approval flows, status transitions, permissions or business rules.
+- Do not change any Pulse Save workflow logic, approval flows, status transitions, permissions or business rules.
 - Leave the New Purchase Requisition header fields exactly as they are: Title, Department, Priority, Business justification and the Emergency purchase checkbox.
 - Make no other UI, styling or feature changes.
 
@@ -473,7 +473,7 @@ Build the project for Vercel and list the environment variables it needs.
    - Remove the rule that blocked a vendor from invoicing before a GRN or sign-off.
    - An invoice ahead of its goods is SUBMITTED with match PENDING (waiting at the Store), not an exception.
    - The match re-runs automatically when a GRN or sign-off is recorded.
-   - The journey for every role, and the dashboard's Procure-to-Pay flow bar, follow the new order.
+   - The journey for every role, and the dashboard's Pulse Save flow bar, follow the new order.
 2. **Vendor:**
    - "Your action: Submit invoice" → Go to task opens `/purchase-orders`.
    - Each PO with something left to invoice has **Submit Invoice** on its row. It opens the invoice popup fixed to that PO and filled in from it: PO, vendor, lines and quantities open to invoice, prices, GST and totals. The vendor enters only the invoice number (and date).

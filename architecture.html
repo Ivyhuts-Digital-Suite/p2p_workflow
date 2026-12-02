@@ -1,0 +1,976 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Pulse Save architecture</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f7f4f8; --surface: #ffffff; --ink: #241629; --muted: #6a5a6e; --line: #e4d9e6;
+  --app: #2563b8; --app-soft: #eaf1fc;
+  --api: #9b2f7d; --api-soft: #f8eaf4;
+  --ext: #a3600a; --ext-soft: #fdf2e2;
+  --data: #1c7c4d; --data-soft: #e6f5ec;
+  --chat: #0b7a87; --chat-soft: #e2f4f6;
+  --red: #b3261e; --red-soft: #fcebea;
+  --off: #94879a; --ppl: #5d4f63;
+  --jc: var(--app); --jc-soft: var(--app-soft);
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 15.5px/1.6 'Plus Jakarta Sans', system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+.wrap {
+  max-width: 1320px; margin: 0 auto; display: grid; gap: 40px;
+  padding: 36px max(20px, env(safe-area-inset-right)) 48px max(20px, env(safe-area-inset-left));
+}
+.wrap > * { min-width: 0; }
+h1 { font-size: clamp(28px, 4vw, 40px); font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; margin: 4px 0 10px; }
+h2 { font-size: 24px; font-weight: 800; letter-spacing: -0.01em; margin: 2px 0 12px; }
+h3 { font-size: 16px; font-weight: 700; margin: 0 0 10px; }
+p { max-width: 72ch; margin: 0 0 10px; }
+.eyebrow { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--app); }
+.lede { color: var(--muted); font-size: 17px; }
+.mono, code { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 0.86em; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 18px 20px; }
+.muted { color: var(--muted); }
+
+/* Legend */
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 14px; font-size: 13px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.legend i { display: inline-block; width: 26px; height: 0; border-top: 3px solid; }
+.legend i.dash { border-top-style: dashed; }
+
+/* Journey player */
+.player { display: grid; gap: 14px; }
+.pills { display: flex; flex-wrap: wrap; gap: 8px; }
+.pill {
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;
+  border: 1.5px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-weight: 600; font-size: 14px; cursor: pointer;
+}
+.pill .dot-i { width: 10px; height: 10px; border-radius: 50%; }
+.pill[aria-pressed="true"] { background: var(--jc-soft); border-color: var(--jc); }
+.controls { display: flex; flex-wrap: wrap; gap: 8px; }
+.ctl { font: inherit; font-weight: 600; font-size: 14px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); cursor: pointer; }
+.ctl.primary { background: var(--ink); border-color: var(--ink); color: #fff; min-width: 84px; }
+.caption { border-left: 5px solid var(--jc); }
+.caption .n { color: var(--jc); font-weight: 700; font-size: 13px; }
+.caption .t { font-weight: 700; font-size: 17px; margin: 2px 0; }
+.caption .d { color: var(--muted); margin: 0; }
+.caption.in { animation: capIn .35s ease-out; }
+@keyframes capIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.progress { height: 4px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.progress span { display: block; height: 100%; width: 0; background: var(--jc); }
+
+/* Diagram */
+.canvas { background: var(--surface); border: 1px solid var(--line); border-radius: 14px; overflow-x: auto; padding: 8px; }
+#sys { width: 100%; min-width: 1180px; height: auto; display: block; }
+.boundary { fill: none; stroke: #b9aabd; stroke-width: 1.4; stroke-dasharray: 2 5; stroke-linecap: round; }
+.tag rect { fill: var(--ink); }
+.tag text { fill: #fff; font-size: 11.5px; font-weight: 700; }
+.edge { fill: none; stroke-width: 2; transition: opacity .3s, stroke-width .3s; }
+.ed-app { stroke: var(--app); } .ed-api { stroke: var(--api); } .ed-data { stroke: var(--data); } .ed-ext { stroke: var(--ext); }
+.ed-off { stroke: var(--off); stroke-dasharray: 6 5; } .ed-red { stroke: var(--red); stroke-dasharray: 6 5; }
+.el { font-size: 11px; font-weight: 600; transition: opacity .3s; }
+.el-app { fill: var(--app); } .el-api { fill: var(--api); } .el-data { fill: var(--data); } .el-ext { fill: var(--ext); } .el-off { fill: var(--off); } .el-red { fill: var(--red); }
+.node { cursor: pointer; transition: opacity .3s; transform-box: fill-box; transform-origin: center; }
+.node rect.box { stroke-width: 1.6; transition: stroke-width .2s; }
+.node:hover rect.box { stroke-width: 2.6; }
+.n-app rect.box { fill: var(--app-soft); stroke: var(--app); }
+.n-api rect.box { fill: var(--api-soft); stroke: var(--api); }
+.n-data rect.box { fill: var(--data-soft); stroke: var(--data); }
+.n-ext rect.box { fill: var(--ext-soft); stroke: var(--ext); }
+.n-ppl rect.box { fill: #fff; stroke: var(--ppl); }
+.n-dest rect.box { fill: #fff; stroke: var(--off); }
+.n-off rect.box { fill: #fff; stroke: var(--off); stroke-dasharray: 6 4; }
+.n-red rect.box { fill: var(--red-soft); stroke: var(--red); stroke-dasharray: 6 4; }
+.t1 { font-size: 15px; font-weight: 700; fill: var(--ink); }
+.t2 { font-size: 12px; fill: var(--muted); }
+.t3 { font-size: 12px; font-weight: 600; fill: var(--ink); }
+.tm { font-family: 'JetBrains Mono', ui-monospace, monospace; font-size: 11px; fill: var(--muted); }
+.tg { font-size: 10.5px; font-weight: 700; letter-spacing: 0.1em; fill: var(--data); }
+.tga { font-size: 10.5px; font-weight: 700; letter-spacing: 0.1em; fill: var(--api); }
+.tred { font-size: 15px; font-weight: 700; fill: var(--red); }
+.toff { font-size: 12px; font-weight: 600; fill: var(--off); }
+.node:focus { outline: none; }
+.node:focus-visible rect.box, .tag:focus-visible rect { stroke: var(--app); stroke-width: 3px; }
+.node.picked rect.box { stroke-width: 3.2; }
+/* Focus mode while a journey plays */
+#sys.focus .node { opacity: .25; }
+#sys.focus .edge, #sys.focus .el { opacity: .12; }
+#sys.focus .node.seen { opacity: .62; }
+#sys.focus .edge.seen, #sys.focus .el.seen { opacity: .5; }
+#sys.focus .node.on { opacity: 1; transform: scale(1.035); transition: opacity .3s, transform .45s cubic-bezier(.3,1.5,.5,1); }
+#sys.focus .node.on rect.box { stroke-width: 3; }
+#sys.focus .edge.active { opacity: 1; stroke-width: 3.5; }
+#sys.focus .el.active { opacity: 1; }
+.dot { fill: var(--jc); }
+.dot-ring { fill: none; stroke: var(--jc); stroke-width: 2.5; }
+.tail { fill: var(--jc); }
+.trail { fill: none; stroke: var(--jc); stroke-width: 5; stroke-linecap: round; opacity: .85; pointer-events: none; }
+.packet { pointer-events: none; }
+
+/* Steps + details */
+.duo { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; }
+.duo > * { min-width: 0; }
+.steps { list-style: none; counter-reset: s; margin: 0; padding: 0; display: grid; gap: 6px; }
+.steps li { counter-increment: s; }
+.steps button {
+  width: 100%; text-align: left; display: grid; grid-template-columns: 30px 1fr; gap: 10px; align-items: start;
+  font: inherit; color: var(--ink); background: none; border: 1px solid transparent; border-radius: 10px; padding: 8px 10px; cursor: pointer;
+}
+.steps button::before {
+  content: counter(s); width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid var(--jc); color: var(--jc);
+  display: grid; place-items: center; font-size: 13px; font-weight: 700;
+}
+.steps button b { display: block; font-size: 14.5px; }
+.steps button span { display: block; color: var(--muted); font-size: 13.5px; }
+.steps button.cur { background: var(--jc-soft); border-color: var(--jc); }
+.steps button.cur::before { background: var(--jc); color: #fff; }
+.details .kind { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); }
+.details ul { margin: 8px 0 12px; padding-left: 20px; }
+.details li { margin-bottom: 6px; }
+.hint { color: var(--muted); font-size: 13.5px; margin: 0; }
+
+/* Tables */
+.table-wrap { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); background: #fbf9fc; }
+tr:last-child td { border-bottom: none; }
+.status { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 10px; border-radius: 999px; white-space: nowrap; }
+.s-live { color: var(--data); background: var(--data-soft); }
+.s-off { color: var(--muted); border: 1px dashed var(--off); }
+.s-red { color: var(--red); background: var(--red-soft); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 20px; }
+.envgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 20px; }
+.envlist { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.envlist code { background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font-size: 12.5px; }
+footer { color: var(--muted); font-size: 13.5px; }
+
+/* Focus rings */
+.pill:focus-visible, .ctl:focus-visible, .steps button:focus-visible { outline: 3px solid var(--app); outline-offset: 2px; }
+.node:focus-visible { outline: 3px solid var(--app); outline-offset: 2px; }
+
+@media (max-width: 860px) { .duo { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) {
+  .caption.in { animation: none; }
+  #sys.focus .node.on { transform: none; }
+  .node, .edge, .el { transition: none; }
+}
+</style>
+</head>
+<body>
+<main class="wrap">
+
+<header>
+  <div class="eyebrow">Pulse Save · Engineering</div>
+  <h1>Pulse Save technical architecture</h1>
+  <p class="lede">A hospital Pulse Save system: one React web app for every role, one Express API running as a Vercel function, and a MongoDB Atlas database, with an optional bank gateway for payments. Pick a journey to watch a request move through the system step by step, or click any box for its full details.</p>
+  <div class="legend" aria-label="Legend">
+    <span><i style="border-color: var(--ppl)"></i>People</span>
+    <span><i style="border-color: var(--app)"></i>Web app</span>
+    <span><i style="border-color: var(--api)"></i>API</span>
+    <span><i style="border-color: var(--data)"></i>Database</span>
+    <span><i style="border-color: var(--ext)"></i>Outside services</span>
+    <span><i class="dash" style="border-color: var(--off)"></i>Built, not connected</span>
+    <span><i class="dash" style="border-color: var(--red)"></i>Removed</span>
+  </div>
+</header>
+
+<section class="player" aria-label="Journey player">
+  <div class="pills" id="pills" role="group" aria-label="Journeys"></div>
+  <div class="controls">
+    <button type="button" class="ctl primary" id="play">Pause</button>
+    <button type="button" class="ctl" id="prev">Previous step</button>
+    <button type="button" class="ctl" id="next">Next step</button>
+    <button type="button" class="ctl" id="whole">Show whole system</button>
+  </div>
+  <div class="card caption" id="caption" aria-live="polite">
+    <div class="n" id="capN">Step 1 of 1</div>
+    <div class="t" id="capT"></div>
+    <p class="d" id="capD"></p>
+  </div>
+  <div class="progress" aria-hidden="true"><span id="prog"></span></div>
+</section>
+
+<div class="canvas">
+<svg id="sys" viewBox="0 0 1340 700" role="img" aria-label="System diagram. Requesters, HODs, Procurement, Store, Finance, auditors, admins and vendors all use one React web app. The web app calls one Express API under /api, which runs as a Vercel function in the same Vercel project and reads and writes a MongoDB Atlas database. Pushes to the GitHub repository deploy the project. The API can pay vendors through a bank or payment gateway, which is built but not confirmed as connected. There are no scheduled jobs. Two removed parts are shown in red: message prompts, replaced by per-PR chat, and the two-envelope tender, replaced by direct vendor selection.">
+  <defs>
+    <marker id="a-app" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#2563b8"/></marker>
+    <marker id="a-api" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#9b2f7d"/></marker>
+    <marker id="a-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#1c7c4d"/></marker>
+    <marker id="a-ext" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#a3600a"/></marker>
+    <marker id="a-off" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#94879a"/></marker>
+    <marker id="a-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#b3261e"/></marker>
+  </defs>
+
+  <!-- Hosting boundaries -->
+  <rect class="boundary" x="190" y="52" width="690" height="300" rx="16"/>
+  <rect class="boundary" x="452" y="372" width="426" height="290" rx="16"/>
+
+  <!-- Edges -->
+  <path id="e_staff_web" data-a="p_staff" data-b="web" class="edge ed-app" marker-end="url(#a-app)" d="M170 124 H208"/>
+  <path id="e_ops_web" data-a="p_ops" data-b="web" class="edge ed-app" marker-end="url(#a-app)" d="M170 200 H208"/>
+  <path id="e_fin_web" data-a="p_fin" data-b="web" class="edge ed-app" marker-end="url(#a-app)" d="M170 276 H208"/>
+  <path id="e_vendor_web" data-a="p_vendor" data-b="web" class="edge ed-app" marker-end="url(#a-app)" d="M170 400 H182 V316 H208"/>
+  <path id="e_web_api" data-a="web" data-b="api" class="edge ed-api" marker-end="url(#a-api)" d="M420 150 H468"/>
+  <path id="e_api_db" data-a="api" data-b="db" class="edge ed-data" marker-end="url(#a-data)" d="M665 330 V390"/>
+  <path id="e_gh_vercel" data-a="gh" data-b="h_vercel" class="edge ed-ext" marker-end="url(#a-ext)" d="M1050 80 V24 H316 V38"/>
+  <path id="e_api_bank" data-a="api" data-b="bank" class="edge ed-off" marker-end="url(#a-off)" d="M860 220 H918"/>
+  <path id="e_bank_api" data-a="bank" data-b="api" class="edge ed-off" marker-end="url(#a-off)" d="M920 290 H862"/>
+  <path id="e_bank_dest" data-a="bank" data-b="bankdest" class="edge ed-off" marker-end="url(#a-off)" d="M1180 250 H1204"/>
+  <path id="e_notify_web" data-a="r_notify" data-b="web" class="edge ed-red" marker-end="url(#a-red)" d="M315 380 V334"/>
+  <path id="e_envelope_api" data-a="r_envelope" data-b="api" class="edge ed-red" marker-end="url(#a-red)" d="M420 502 H445 V300 H468"/>
+
+  <!-- Edge labels -->
+  <text class="el el-api" data-e="e_web_api" x="444" y="134" text-anchor="middle">/api/*</text>
+  <text class="el el-data" data-e="e_api_db" x="674" y="366">read / write</text>
+  <text class="el el-ext" data-e="e_gh_vercel" x="700" y="18" text-anchor="middle">push to main → build</text>
+  <text class="el el-off" data-e="e_api_bank" x="889" y="212" text-anchor="middle">payouts</text>
+  <text class="el el-off" data-e="e_bank_api" x="891" y="282" text-anchor="middle">webhook</text>
+  <text class="el el-red" data-e="e_notify_web" x="322" y="362">moved</text>
+  <text class="el el-red" data-e="e_envelope_api" x="439" y="462" text-anchor="end">moved</text>
+
+  <!-- Hosting tags (clickable) -->
+  <g class="node tag" data-id="h_vercel" tabindex="0" role="button" aria-label="Vercel project p2p-workflow: details">
+    <rect x="202" y="40" width="236" height="24" rx="6"/>
+    <text x="212" y="56">▲ Vercel · p2p-workflow project</text>
+  </g>
+  <g class="node tag" data-id="h_atlas" tabindex="0" role="button" aria-label="MongoDB Atlas: details">
+    <rect x="464" y="360" width="200" height="24" rx="6"/>
+    <text x="474" y="376">MongoDB Atlas · p2p-database</text>
+  </g>
+
+  <!-- People -->
+  <g class="node n-ppl" data-id="p_staff" tabindex="0" role="button" aria-label="Requesters and HODs: details">
+    <rect class="box" x="20" y="96" width="150" height="56" rx="10"/>
+    <text class="t1" x="32" y="120">Requesters</text>
+    <text class="t2" x="32" y="139">and HODs</text>
+  </g>
+  <g class="node n-ppl" data-id="p_ops" tabindex="0" role="button" aria-label="Procurement and Store: details">
+    <rect class="box" x="20" y="172" width="150" height="56" rx="10"/>
+    <text class="t1" x="32" y="196">Procurement</text>
+    <text class="t2" x="32" y="215">and the Store</text>
+  </g>
+  <g class="node n-ppl" data-id="p_fin" tabindex="0" role="button" aria-label="Finance, Auditor and Admin: details">
+    <rect class="box" x="20" y="248" width="150" height="56" rx="10"/>
+    <text class="t1" x="32" y="272">Finance</text>
+    <text class="t2" x="32" y="291">Auditor and Admin</text>
+  </g>
+  <g class="node n-ppl" data-id="p_vendor" tabindex="0" role="button" aria-label="Vendors: details">
+    <rect class="box" x="20" y="372" width="150" height="56" rx="10"/>
+    <text class="t1" x="32" y="396">Vendors</text>
+    <text class="t2" x="32" y="415">External suppliers</text>
+  </g>
+
+  <!-- Frontend -->
+  <g class="node n-app" data-id="web" tabindex="0" role="button" aria-label="Pulse Save web app: details">
+    <rect class="box" x="210" y="88" width="210" height="244" rx="12"/>
+    <text class="t1" x="224" y="114">Pulse Save web app</text>
+    <text class="t2" x="224" y="133">React 18 · Vite 5 · one SPA</text>
+    <text class="tga" x="224" y="160" fill="#2563b8" style="fill: var(--app)">SCREENS BY ROLE</text>
+    <text class="t3" x="224" y="181">Dashboard · journey · chat</text>
+    <text class="t3" x="224" y="200">Requisitions · RFQs &amp; Bids</text>
+    <text class="t3" x="224" y="219">Purchase Orders · GRN</text>
+    <text class="t3" x="224" y="238">Invoices · Finance</text>
+    <text class="t3" x="224" y="257">Audit · Administration</text>
+    <text class="t3" x="224" y="276">Vendor portal</text>
+    <text class="tm" x="224" y="312">frontend/ · served at /</text>
+  </g>
+
+  <!-- Removed -->
+  <g class="node n-red" data-id="r_notify" tabindex="0" role="button" aria-label="Removed: message prompts and inbox: details">
+    <rect class="box" x="210" y="380" width="210" height="64" rx="10"/>
+    <text class="tred" x="222" y="405">Message prompts</text>
+    <text class="t2" x="222" y="425">Removed · now per-PR chat</text>
+  </g>
+  <g class="node n-red" data-id="r_envelope" tabindex="0" role="button" aria-label="Removed: two-envelope tender: details">
+    <rect class="box" x="210" y="470" width="210" height="64" rx="10"/>
+    <text class="tred" x="222" y="495">Two-envelope tender</text>
+    <text class="t2" x="222" y="515">Removed · now Select vendor</text>
+  </g>
+
+  <!-- Backend -->
+  <g class="node n-api" data-id="api" tabindex="0" role="button" aria-label="Pulse Save API: details">
+    <rect class="box" x="470" y="80" width="390" height="250" rx="12"/>
+    <text class="t1" x="486" y="106">Pulse Save API</text>
+    <text class="t2" x="486" y="125">Express 4 · Node · api/index.ts as a Vercel function</text>
+    <text class="tga" x="486" y="152">ROUTE GROUPS UNDER /api</text>
+    <text class="tm" x="486" y="174">/auth · /admin</text>
+    <text class="tm" x="486" y="194">/requisitions</text>
+    <text class="tm" x="486" y="214">/sourcing</text>
+    <text class="tm" x="486" y="234">/purchase-orders</text>
+    <text class="tm" x="486" y="254">/grn · /service-entries</text>
+    <text class="tm" x="676" y="174">/invoices · /treasury</text>
+    <text class="tm" x="676" y="194">/journey · /chat</text>
+    <text class="tm" x="676" y="214">/catalog · /audit</text>
+    <text class="tm" x="676" y="234">/vendors</text>
+    <text class="tm" x="676" y="254">/health</text>
+    <text class="t3" x="486" y="300">JWT Bearer · role checks · 6 MB body limit</text>
+  </g>
+
+  <!-- Database -->
+  <g class="node n-data" data-id="db" tabindex="0" role="button" aria-label="MongoDB database: details">
+    <rect class="box" x="470" y="392" width="390" height="250" rx="12"/>
+    <text class="t1" x="486" y="418">MongoDB database</text>
+    <text class="t2" x="486" y="437">Mongoose 8 · 17 collections</text>
+    <text class="tg" x="486" y="462">BUSINESS</text>
+    <text class="tm" x="486" y="481">purchaserequisitions</text>
+    <text class="tm" x="486" y="498">rfqs · bids</text>
+    <text class="tm" x="486" y="515">purchaseorders</text>
+    <text class="tm" x="486" y="532">goodsreceipts</text>
+    <text class="tm" x="486" y="549">serviceentries</text>
+    <text class="tm" x="486" y="566">invoices · payments</text>
+    <text class="tg" x="486" y="592">STOCK</text>
+    <text class="tm" x="486" y="611">inventoryitems</text>
+    <text class="tm" x="486" y="628">returnnotes</text>
+    <text class="tg" x="676" y="462">SETUP</text>
+    <text class="tm" x="676" y="481">users · vendors</text>
+    <text class="tm" x="676" y="498">departments</text>
+    <text class="tm" x="676" y="515">doarules · counters</text>
+    <text class="tg" x="676" y="545">HISTORY</text>
+    <text class="tm" x="676" y="564">auditlogs</text>
+    <text class="tm" x="676" y="581">prmessages (chat)</text>
+    <text class="tm" x="676" y="598">qcinspections (old)</text>
+  </g>
+
+  <!-- Outside services -->
+  <g class="node n-ext" data-id="gh" tabindex="0" role="button" aria-label="GitHub repository: details">
+    <rect class="box" x="920" y="80" width="260" height="60" rx="10"/>
+    <text class="t1" x="934" y="104">GitHub repository</text>
+    <text class="tm" x="934" y="124">Ivyhuts-Digital-Suite/p2p_workflow</text>
+  </g>
+  <g class="node n-off" data-id="bank" tabindex="0" role="button" aria-label="Bank or payment gateway, not confirmed as connected: details">
+    <rect class="box" x="920" y="190" width="260" height="120" rx="12"/>
+    <text class="t1" x="934" y="215">Bank / payment gateway</text>
+    <text class="toff" x="934" y="234">Not confirmed as connected</text>
+    <text class="t3" x="934" y="258">Payouts by NEFT, RTGS, IMPS</text>
+    <text class="t3" x="934" y="277">Signed status webhook</text>
+    <text class="tm" x="934" y="298">BANK_API_URL</text>
+  </g>
+  <g class="node n-dest" data-id="bankdest" tabindex="0" role="button" aria-label="Vendor bank account: details">
+    <rect class="box" x="1206" y="222" width="120" height="56" rx="10"/>
+    <text class="t1" x="1218" y="246">Vendor bank</text>
+    <text class="t2" x="1218" y="265">account</text>
+  </g>
+  <g class="node n-off" data-id="sched" tabindex="0" role="button" aria-label="Schedulers, none: details">
+    <rect class="box" x="920" y="560" width="260" height="82" rx="12"/>
+    <text class="t1" x="934" y="585">Schedulers</text>
+    <text class="toff" x="934" y="604">None: no cron jobs</text>
+    <text class="tm" x="934" y="625">screens poll every 5–15 s</text>
+  </g>
+
+  <!-- Animation layer (last) -->
+  <circle id="ring" class="dot-ring" r="12" cx="-50" cy="-50"/>
+  <circle id="dot" class="dot" r="6.5" cx="-50" cy="-50"/>
+</svg>
+</div>
+
+<section class="duo">
+  <div class="card">
+    <h3 id="jname">Journey</h3>
+    <ol class="steps" id="steps"></ol>
+  </div>
+  <div class="card details" id="details" aria-live="polite">
+    <div class="kind" id="dKind"></div>
+    <h3 id="dTitle"></h3>
+    <ul id="dItems"></ul>
+    <p class="hint">Click any box in the diagram to see its details.</p>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">Notifications</div>
+  <h2>Who hears about what</h2>
+  <p>The platform sends <b>no email</b>: there is no email provider or mail code in the repository. People find out inside the app instead.</p>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Signal</th><th>Shown when</th><th>Who sees it</th><th>Setting</th></tr></thead>
+      <tbody>
+        <tr><td><b>"Your action" on a journey card</b></td><td>The current step of a PR or PO belongs to your role, e.g. "Approve PR", "Submit invoice", "Record GRN"</td><td>The role that owns the step; everyone else sees what it is waiting for</td><td>None (from the workflow)</td></tr>
+        <tr><td><b>Unread chat badge</b></td><td>Someone else posts in a PR/PO conversation or a vendor conversation you take part in; refreshed every 15 s</td><td>Each user, counting only messages from others</td><td>None</td></tr>
+        <tr><td><b>Toasts</b></td><td>After an action succeeds, e.g. "GRN posted"</td><td>The user who acted</td><td>None</td></tr>
+        <tr><td><b>Lock banners</b></td><td>An action waits on another role: "Action locked: … pending at Finance"</td><td>Users who cannot act yet</td><td>None</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">Inventory</div>
+  <h2>Every component</h2>
+  <div class="table-wrap">
+    <table>
+      <thead><tr><th>Component</th><th>What it is</th><th>Tech</th><th>Hosting</th><th>Status</th></tr></thead>
+      <tbody>
+        <tr><td><b>Pulse Save web app</b></td><td>The one app every role uses; screens depend on the role</td><td>React 18.3, Vite 5.4, React Router 6.28, Axios</td><td>Vercel, static build from <span class="mono">frontend/dist</span></td><td><span class="status s-live">Live</span></td></tr>
+        <tr><td><b>Pulse Save API</b></td><td>All business rules: PRs, sourcing, POs, GRNs, invoices, payments, chat, journey</td><td>Node, Express 4.21, Mongoose 8.9, Zod, JWT, bcrypt, Helmet</td><td>Vercel function <span class="mono">api/index.ts</span></td><td><span class="status s-live">Live</span></td></tr>
+        <tr><td><b>MongoDB database</b></td><td>All data, in database <span class="mono">p2p-database</span></td><td>MongoDB (tier unconfirmed)</td><td>MongoDB Atlas</td><td><span class="status s-live">Live</span></td></tr>
+        <tr><td><b>GitHub repository</b></td><td>Source; a push to <span class="mono">main</span> deploys</td><td>Git</td><td>GitHub</td><td><span class="status s-live">Live</span></td></tr>
+        <tr><td><b>Vercel project</b></td><td>Builds the frontend and the API function; <span class="mono">https://p2p-workflow.vercel.app</span></td><td><span class="mono">vercel.json</span> (framework vite)</td><td>Vercel, team kiraya-forex</td><td><span class="status s-live">Live</span></td></tr>
+        <tr><td><b>Bank / payment gateway</b></td><td>Pays vendors; status by webhook or status check</td><td>HTTPS JSON, HMAC-SHA256 webhook</td><td>Outside service (<span class="mono">BANK_API_URL</span>)</td><td><span class="status s-off">Not confirmed</span></td></tr>
+        <tr><td><b>Google Fonts</b></td><td>Poppins font for the web app</td><td>CSS stylesheet</td><td>Google</td><td><span class="status s-live">Live</span></td></tr>
+        <tr><td><b>Schedulers</b></td><td>None. Bidding closes by its closing time when an RFQ is read; screens poll every 5–15 s</td><td>-</td><td>-</td><td><span class="status s-off">None</span></td></tr>
+        <tr><td><b>Local dev stack</b></td><td><span class="mono">npm run dev</span>: local MongoDB on 27017, API on 5000 (<span class="mono">tsx watch</span>), web on 5173 (proxies <span class="mono">/api</span>)</td><td>mongodb-memory-server binary, tsx, Vite</td><td>Developer machine</td><td><span class="status s-live">Live</span></td></tr>
+        <tr><td><b>End-to-end tests</b></td><td><span class="mono">npm run test:e2e</span>: the full workflow on a throwaway in-memory database</td><td>tsx, mongodb-memory-server</td><td>Developer machine</td><td><span class="status s-live">Live</span></td></tr>
+        <tr><td><b>docker-compose</b></td><td>Optional local MongoDB 7 instead of the built-in one</td><td>Docker</td><td>Developer machine</td><td><span class="status s-live">Optional</span></td></tr>
+        <tr><td><b>Debit / credit note API</b></td><td><span class="mono">/api/invoices/:id/debit-notes</span>, <span class="mono">credit-notes</span>; the UI button was removed</td><td>Express</td><td>API</td><td><span class="status s-off">Not connected</span></td></tr>
+        <tr><td><b>Re-run match API</b></td><td><span class="mono">POST /api/invoices/:id/match</span>; the UI button was removed, the match now re-runs by itself</td><td>Express</td><td>API</td><td><span class="status s-off">Not connected</span></td></tr>
+        <tr><td><b>Message prompts and inbox</b></td><td>"Message the next person" popups and a Messages card</td><td>-</td><td>-</td><td><span class="status s-red">Removed</span></td></tr>
+        <tr><td><b>Two-envelope tender</b></td><td>Sealed prices, technical review, Qualify/Disqualify, Open financials</td><td>-</td><td>-</td><td><span class="status s-red">Removed</span></td></tr>
+        <tr><td><b>Item codes</b></td><td>Item code on PR, RFQ and PO lines; now one Item / Product Name</td><td>-</td><td>-</td><td><span class="status s-red">Removed</span></td></tr>
+        <tr><td><b>QC, AP and Treasury roles</b></td><td>Separate accounts; their work moved to Store and Finance</td><td>-</td><td>-</td><td><span class="status s-red">Removed</span></td></tr>
+        <tr><td><b>Short-close, deactivate, acknowledgement</b></td><td>PO short-close, PR deactivate, vendor PO acknowledgement</td><td>-</td><td>-</td><td><span class="status s-red">Removed</span></td></tr>
+        <tr><td><b>Two-service Vercel setup</b></td><td>Separate frontend and backend services; replaced by one root project</td><td>-</td><td>-</td><td><span class="status s-red">Removed</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">Design decision</div>
+  <h2>The vendor invoices before the goods are received</h2>
+  <div class="two">
+    <div class="card">
+      <h3>Why</h3>
+      <p>A vendor sends the invoice or delivery challan when the goods are dispatched, so it reaches the hospital before the goods do. The old order made the vendor wait: the API refused a vendor invoice until the Store had accepted goods ("Action locked: goods receipt … pending"), and an invoice keyed early showed up for Finance as a quantity exception that was not real.</p>
+      <p>The Store also had to type the challan number and quantities by hand when the vendor had already sent them.</p>
+    </div>
+    <div class="card">
+      <h3>How it works now</h3>
+      <ul>
+        <li>Once a PO is issued, the vendor submits the invoice from that PO's row. The 3-way match runs at once; billed lines not received yet leave it <b>PENDING</b> (status SUBMITTED, waiting at the Store) instead of an exception.</li>
+        <li>The Store's <b>Create GRN</b> on the same PO is filled in from that PO's oldest invoice with goods still to arrive: challan number, boxes on paperwork, quantities.</li>
+        <li>Posting the GRN (or accepting a service sign-off) <b>re-runs the match</b> on that PO's open invoices, so Finance sees MATCHED or a real exception before booking.</li>
+        <li>A genuine "billed more than received" exception appears only once a line's goods are fully in.</li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="eyebrow">Configuration</div>
+  <h2>Environment variables (names only)</h2>
+  <div class="envgrid">
+    <div class="card">
+      <h3>API (Vercel and local)</h3>
+      <div class="envlist">
+        <code>MONGO_URI</code><code>JWT_SECRET</code><code>JWT_EXPIRES_IN</code><code>CLIENT_ORIGIN</code><code>INTERNAL_SIGNUP_CODE</code><code>COMPANY_GSTIN</code><code>MATCH_PRICE_TOLERANCE_PCT</code><code>NEAR_EXPIRY_DAYS</code><code>EMERGENCY_PO_CAP</code><code>BANK_API_URL</code><code>BANK_API_KEY</code><code>BANK_WEBHOOK_SECRET</code><code>BANK_TIMEOUT_MS</code><code>NODE_ENV</code><code>PORT</code>
+      </div>
+      <p class="hint" style="margin-top:10px">Required on Vercel: <span class="mono">MONGO_URI</span> and <span class="mono">JWT_SECRET</span> (both reported as set by <span class="mono">/api/health</span>). Without <span class="mono">BANK_API_URL</span>, production refuses to release payments.</p>
+    </div>
+    <div class="card">
+      <h3>Web app (read at build time)</h3>
+      <div class="envlist"><code>VITE_API_URL</code><code>VITE_HIDE_DEMO_LOGINS</code></div>
+      <p class="hint" style="margin-top:10px">Leave <span class="mono">VITE_API_URL</span> unset: the app calls <span class="mono">/api</span> on its own domain. Set <span class="mono">VITE_HIDE_DEMO_LOGINS=true</span> to hide the demo login chips.</p>
+    </div>
+    <div class="card">
+      <h3>Local only and platform</h3>
+      <div class="envlist"><code>LOCAL_MONGO_DBPATH</code><code>LOCAL_MONGO_PORT</code><code>VERCEL</code></div>
+      <p class="hint" style="margin-top:10px"><span class="mono">VERCEL</span> is set by Vercel itself. <span class="mono">LOCAL_MONGO_PORT</span> is read by the local MongoDB script but missing from <span class="mono">backend/.env.example</span>. To delete: none; every name above is read by the code.</p>
+    </div>
+  </div>
+</section>
+
+<footer>Taken from the p2p_workflow repository (<span class="mono">backend/</span>, <span class="mono">frontend/</span>, <span class="mono">api/</span>), its <span class="mono">vercel.json</span>, the GitHub deployment status of its commits, its git history and the live <span class="mono">/api/health</span> response, on 2 December 2026.</footer>
+</main>
+
+<script>
+(function () {
+  "use strict";
+
+  var COLORS = {
+    app: ["var(--app)", "var(--app-soft)"],
+    api: ["var(--api)", "var(--api-soft)"],
+    data: ["var(--data)", "var(--data-soft)"],
+    ext: ["var(--ext)", "var(--ext-soft)"],
+    chat: ["var(--chat)", "var(--chat-soft)"]
+  };
+  var EDGE_COLOR = { "ed-app": "#2563b8", "ed-api": "#9b2f7d", "ed-data": "#1c7c4d", "ed-ext": "#a3600a" };
+
+  var NODES = {
+    p_staff: { kind: "People", title: "Requesters and HODs", items: [
+      "<b>Requesters</b> raise purchase requisitions (PRs) for their department and can edit them until the HOD approves.",
+      "<b>HODs</b> approve or reject PRs, which locks the estimate against the department budget, and sign off services and commissioning.",
+      "The HOD also approves POs and payments above Procurement's authority, set by <span class=\"mono\">doarules</span>.",
+      "Demo accounts: <span class=\"mono\">requester</span>, <span class=\"mono\">hod.it</span>, <span class=\"mono\">hod.ops</span>."
+    ] },
+    p_ops: { kind: "People", title: "Procurement and Store", items: [
+      "<b>Procurement</b> initiates an RFQ from an approved PR, compares bids as they arrive and selects a vendor. Selecting generates the PO.",
+      "<b>Store</b> receives goods from the PO's row (Create GRN), inspects quality, posts stock and raises returns.",
+      "Store works against the vendor's invoice: challan number, boxes and quantities come from it.",
+      "Demo accounts: <span class=\"mono\">procurement</span>, <span class=\"mono\">store</span>."
+    ] },
+    p_fin: { kind: "People", title: "Finance, Auditor and Admin", items: [
+      "<b>Finance</b> books matched invoices, verifies GSTIN, PAN and TDS (194Q), and releases payments.",
+      "<b>Auditor</b> reads every module and the audit trail, and can never approve or pay.",
+      "<b>Admin</b> manages users, departments, budgets and approval rules, and second-approves high-value payments.",
+      "Demo accounts: <span class=\"mono\">finance</span>, <span class=\"mono\">auditor</span>, <span class=\"mono\">admin</span>."
+    ] },
+    p_vendor: { kind: "People", title: "Vendors", items: [
+      "<b>External suppliers</b> sign up themselves with company, PAN and GSTIN; Procurement approves them.",
+      "They see only RFQs they are invited to (or open ones) and only their own bid; a losing vendor never learns of the award.",
+      "They submit invoices from each PO's row, and chat privately with the buyer from the moment they receive an RFQ.",
+      "Once selected, they also join the PR/PO conversation, seeing only messages sent from their selection on (<span class=\"mono\">awardedAt</span>)."
+    ] },
+    web: { kind: "Frontend", title: "Pulse Save web app", items: [
+      "<b>React 18.3</b> single-page app built with <b>Vite 5.4</b> and React Router 6; one app for every role.",
+      "Calls the API with <b>Axios</b> at <span class=\"mono\">/api</span> on the same domain (<span class=\"mono\">VITE_API_URL</span> can point elsewhere).",
+      "Stores the login token in <span class=\"mono\">localStorage</span> as <span class=\"mono\">p2p_token</span> and sends it as a Bearer token.",
+      "The dashboard's <b>journey cards</b> show each PR/PO step by step with \"Your action\", a chat icon and unread badge.",
+      "Polls: unread counts every 15 s, an open chat every 5 s, live bids every 15 s.",
+      "Source in <span class=\"mono\">frontend/src</span>; deployed from <span class=\"mono\">frontend/dist</span>."
+    ] },
+    api: { kind: "Backend", title: "Pulse Save API", items: [
+      "<b>Express 4.21</b> on Node with <b>Mongoose 8.9</b>; request bodies validated with <b>Zod</b>; Helmet and CORS (<span class=\"mono\">CLIENT_ORIGIN</span>).",
+      "On Vercel it runs as one function, <span class=\"mono\">api/index.ts</span>; <span class=\"mono\">vercel.json</span> rewrites <span class=\"mono\">/api/*</span> to it. Locally <span class=\"mono\">backend/src/server.ts</span> on port 5000.",
+      "<b>Auth</b>: JWT (1 day, <span class=\"mono\">JWT_SECRET</span>), bcrypt passwords, role checks on each route; one master account per internal role.",
+      "<b>Limits</b>: 6 MB request body (GRN photos), 5 s to reach MongoDB (10 s and two tries on a new instance), 15 s for bank calls.",
+      "During a database outage requests get <b>503</b> at once; <span class=\"mono\">/api/health</span> explains why without showing credentials.",
+      "Start-up migrations run once per instance (<span class=\"mono\">seed/migrate.ts</span>)."
+    ] },
+    db: { kind: "Database", title: "MongoDB database", items: [
+      "<b>17 collections</b> in database <span class=\"mono\">p2p-database</span> on MongoDB Atlas.",
+      "<b>Business</b>: <span class=\"mono\">purchaserequisitions</span>, <span class=\"mono\">rfqs</span>, <span class=\"mono\">bids</span>, <span class=\"mono\">purchaseorders</span>, <span class=\"mono\">goodsreceipts</span>, <span class=\"mono\">serviceentries</span>, <span class=\"mono\">invoices</span>, <span class=\"mono\">payments</span>.",
+      "<b>Stock</b>: <span class=\"mono\">inventoryitems</span> (batches, expiry, serials), <span class=\"mono\">returnnotes</span>.",
+      "<b>Setup</b>: <span class=\"mono\">users</span>, <span class=\"mono\">vendors</span>, <span class=\"mono\">departments</span> (budgets), <span class=\"mono\">doarules</span>, <span class=\"mono\">counters</span> (document numbers).",
+      "<b>History</b>: <span class=\"mono\">auditlogs</span>, <span class=\"mono\">prmessages</span> (chat with read receipts), <span class=\"mono\">qcinspections</span> (kept from when QC was a separate role).",
+      "GRN photos are stored on the GRN as compressed image data URLs."
+    ] },
+    gh: { kind: "Outside service", title: "GitHub repository", items: [
+      "<b>Ivyhuts-Digital-Suite/p2p_workflow</b>, branch <span class=\"mono\">main</span>.",
+      "Every push to <span class=\"mono\">main</span> starts a Vercel deployment; its status shows on the commit.",
+      "One root <span class=\"mono\">package.json</span> holds the frontend and backend, so Vercel sees one project."
+    ] },
+    bank: { kind: "Outside service (built, not confirmed as connected)", title: "Bank / payment gateway", items: [
+      "<b>Payouts</b>: <span class=\"mono\">POST {BANK_API_URL}/payouts</span> with <span class=\"mono\">BANK_API_KEY</span>, by NEFT, RTGS (minimum ₹2,00,000) or IMPS.",
+      "<b>Status</b>: a signed webhook to <span class=\"mono\">/api/treasury/payments/webhook</span> (HMAC-SHA256 with <span class=\"mono\">BANK_WEBHOOK_SECRET</span>), or a manual status check.",
+      "Timeout <span class=\"mono\">BANK_TIMEOUT_MS</span>, 15 s by default.",
+      "Without <span class=\"mono\">BANK_API_URL</span>, payments are <b>simulated</b> outside production and <b>refused</b> in production.",
+      "Whether it is set on the live site is <b>unconfirmed</b>."
+    ] },
+    bankdest: { kind: "Destination", title: "Vendor bank account", items: [
+      "The account on the vendor's <b>Company Profile</b>, verified with the vendor.",
+      "Receives the net amount after TDS and any debit or credit notes."
+    ] },
+    sched: { kind: "Schedulers", title: "No scheduled jobs", items: [
+      "There is <b>no cron, worker or queue</b> in the repository.",
+      "Bidding closes by its closing time: an RFQ past <span class=\"mono\">closeAt</span> reads as closed, with no job needed.",
+      "Screens refresh by polling every <b>5–15 s</b> while open."
+    ] },
+    r_notify: { kind: "Removed", title: "Message prompts and inbox", items: [
+      "<b>What it was</b>: a popup after each action to message the next person, and a Messages card on the dashboard.",
+      "<b>Why it went</b>: it interrupted every action; people asked for one conversation per PR instead.",
+      "<b>Replaced by</b>: the chat icon on every journey card, with per-user unread badges and read receipts.",
+      "<b>When</b>: removed in early November 2026 (the notifications module and collection were deleted)."
+    ] },
+    r_envelope: { kind: "Removed", title: "Two-envelope tender", items: [
+      "<b>What it was</b>: prices sealed until a technical review, Qualify/Disqualify buttons and an Open financials step.",
+      "<b>Replaced by</b>: every bid and price visible to Procurement at once, with <b>Select vendor</b> on each bid (it closes bidding if still open).",
+      "<b>When</b>: removed on 20 November 2026 (commit fa38a68).",
+      "<b>Cleanup</b>: start-up migrations remove the old fields from earlier RFQs and bids."
+    ] },
+    h_vercel: { kind: "Hosting", title: "Vercel project p2p-workflow", items: [
+      "<b>Team</b> kiraya-forex; live at <span class=\"mono\">https://p2p-workflow.vercel.app</span>.",
+      "<b>Build</b>: <span class=\"mono\">npm run build:web</span> builds the frontend into <span class=\"mono\">frontend/dist</span>.",
+      "<b>Routing</b>: <span class=\"mono\">/api/*</span> goes to the <span class=\"mono\">api/index.ts</span> function; every other path falls back to <span class=\"mono\">index.html</span>.",
+      "Vercel limits request bodies to 4.5 MB, so GRN photos are compressed to about 4 MB in the browser."
+    ] },
+    h_atlas: { kind: "Hosting", title: "MongoDB Atlas", items: [
+      "Hosts database <span class=\"mono\">p2p-database</span>; the API connects with <span class=\"mono\">MONGO_URI</span>.",
+      "Network Access must allow Vercel's changing addresses (0.0.0.0/0).",
+      "Cluster tier and region are <b>unconfirmed</b>."
+    ] }
+  };
+
+  var JOURNEYS = [
+    { id: "buy", name: "A department buys something", c: "app", steps: [
+      { e: "e_staff_web", n: "web", t: "A requester raises a PR", d: "The New PR popup takes an Item / Product Name, quantity and estimate; the department is mandatory so the PR goes to its HOD." },
+      { e: "e_web_api", n: "api", t: "The app posts the requisition", d: "POST /api/requisitions checks the department budget and saves the PR as SUBMITTED with its approval chain." },
+      { e: "e_api_db", n: "db", t: "The PR is stored", d: "It is saved in purchaserequisitions; doarules add Finance as an approver above ₹10 lakh." },
+      { e: "e_staff_web", n: "web", t: "The HOD approves it", d: "Approving locks the estimate against the department budget; the requester can no longer edit it." },
+      { e: "e_ops_web", n: "web", t: "Procurement initiates the RFQ", d: "Initiate RFQ on the PR row publishes to all approved vendors or invites chosen past vendors privately." },
+      { e: "e_vendor_web", n: "web", t: "Vendors place their bids", d: "Each vendor sees only their own bid and rank, while Procurement sees every bid and price as it arrives." },
+      { e: "e_web_api", n: "api", t: "Procurement selects a vendor", d: "POST /api/sourcing/rfqs/:id/award checks the non-L1 justification, licences, budget and DoA, and closes bidding if still open." },
+      { e: "e_api_db", n: "db", t: "The PO is generated", d: "The PO is saved in purchaseorders; within Procurement's DoA limit it is approved and issued at once, otherwise it waits for the HOD or Finance." }
+    ] },
+    { id: "pay", name: "Goods arrive and get paid", c: "api", steps: [
+      { e: "e_vendor_web", n: "web", t: "The vendor submits the invoice", d: "Submit Invoice on the PO row opens a popup filled in from that PO; the vendor adds the invoice number and boxes on paperwork." },
+      { e: "e_web_api", n: "api", t: "The match runs straight away", d: "POST /api/invoices runs the 3-way match; with no goods received yet it stays SUBMITTED with match PENDING, waiting at the Store." },
+      { e: "e_api_db", n: "db", t: "The invoice is saved", d: "It is stored in invoices; a repeated invoice number from the same vendor is blocked." },
+      { e: "e_ops_web", n: "web", t: "The Store records the GRN", d: "Create GRN on the same PO row is filled in from that PO's invoice: challan number, boxes and quantities, plus optional photos." },
+      { e: "e_web_api", n: "api", t: "Accepted goods enter stock", d: "POST /api/grn checks batch, expiry and serials, posts accepted goods to inventoryitems and keeps the photos on the GRN." },
+      { e: "e_api_db", n: "db", t: "The match re-runs by itself", d: "The PO's open invoices are matched again and become MATCHED, or show a real exception." },
+      { e: "e_fin_web", n: "web", t: "Finance books and checks tax", d: "Book liability needs a MATCHED invoice; tax verification checks GSTIN, PAN and TDS (194Q) and creates the payment." },
+      { e: "e_api_bank", n: "bank", t: "Finance releases the payment", d: "Release calls BANK_API_URL /payouts with a 15 s timeout; without it production refuses to pay." },
+      { e: "e_bank_dest", n: "bankdest", t: "The money reaches the vendor", d: "The bank transfers the net amount by NEFT, RTGS or IMPS to the vendor's account." },
+      { e: "e_bank_api", n: "api", t: "The bank confirms by webhook", d: "POST /api/treasury/payments/webhook, signed with BANK_WEBHOOK_SECRET, marks the payment released." }
+    ] },
+    { id: "chat", name: "A conversation on a PR", c: "chat", steps: [
+      { e: "e_staff_web", n: "web", t: "Someone opens the chat icon", d: "Each journey card shows that user's unread count from GET /api/chat/unread, refreshed every 15 s." },
+      { e: "e_web_api", n: "api", t: "Access is checked", d: "GET /api/requisitions/:id/messages lets in staff who can see the PR, and the Store once the PR has a PO." },
+      { e: "e_api_db", n: "db", t: "Reading marks messages read", d: "prmessages keep a readBy list per user, so senders see blue double ticks; your own messages never count as unread." },
+      { e: "e_vendor_web", n: "web", t: "The selected vendor joins", d: "From the moment their bid is selected (awardedAt), the vendor reads and posts in that PR's conversation." },
+      { e: "e_web_api", n: "api", t: "Earlier messages stay hidden", d: "A vendor gets only messages sent at or after awardedAt, while staff keep the full history." },
+      { e: null, n: "r_notify", t: "This replaced message prompts", d: "The old 'message the next person' popups and the Messages card were removed in favour of per-PR chat." }
+    ] },
+    { id: "deploy", name: "A deploy and a cold start", c: "data", steps: [
+      { e: "e_gh_vercel", n: "h_vercel", t: "A push to main deploys", d: "Vercel builds the frontend with npm run build:web and packages api/index.ts as the API function." },
+      { e: "e_staff_web", n: "web", t: "Someone opens the site", d: "Any path except /api/* and /assets/* falls back to index.html, so deep links like /requisitions load." },
+      { e: "e_web_api", n: "api", t: "A new instance takes the call", d: "The first request on a new instance must connect to Atlas: it waits up to 10 s and tries twice." },
+      { e: "e_api_db", n: "db", t: "Start-up migrations run once", d: "migrateDatabase clears retired fields such as item codes and two-envelope fields, and re-ranks open bids." },
+      { e: null, n: "api", t: "If Atlas cannot be reached", d: "The request gets 503 'The database is temporarily unavailable' instead of hanging; later attempts are one 5 s try." },
+      { e: null, n: "api", t: "/api/health says why", d: "It reports the connection state, whether MONGO_URI and JWT_SECRET are set, the host and the last error with a hint, never credentials." }
+    ] }
+  ];
+
+  // ---- Elements --------------------------------------------------------------------------------
+  var svg = document.getElementById("sys");
+  var dot = document.getElementById("dot");
+  var ring = document.getElementById("ring");
+  var root = document.documentElement;
+  var reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  var NS = "http://www.w3.org/2000/svg";
+  var firstNode = svg.querySelector(".node");
+  var trail = document.createElementNS(NS, "path");
+  trail.setAttribute("class", "trail");
+  trail.style.display = "none";
+  svg.insertBefore(trail, firstNode);
+  var tails = [5, 4, 3].map(function (r, i) {
+    var c = document.createElementNS(NS, "circle");
+    c.setAttribute("r", r); c.setAttribute("class", "tail"); c.setAttribute("cx", -50); c.setAttribute("cy", -50);
+    c.style.opacity = [0.55, 0.35, 0.18][i];
+    svg.insertBefore(c, ring);
+    return c;
+  });
+  var ambientLayer = document.createElementNS(NS, "g");
+  svg.insertBefore(ambientLayer, firstNode);
+
+  var state = { j: 0, s: 0, playing: !reduce, token: 0, ambient: false };
+
+  // ---- Sanity check ------------------------------------------------------------------------------
+  JOURNEYS.forEach(function (J) {
+    J.steps.forEach(function (st, i) {
+      if (st.e && !document.getElementById(st.e)) console.warn("Journey " + J.id + " step " + (i + 1) + ": no edge " + st.e);
+      if (!svg.querySelector('[data-id="' + st.n + '"]')) console.warn("Journey " + J.id + " step " + (i + 1) + ": no node " + st.n);
+      if (!COLORS[J.c]) console.warn("Journey " + J.id + ": no colour " + J.c);
+    });
+  });
+  svg.querySelectorAll("[data-id]").forEach(function (el) {
+    if (!NODES[el.getAttribute("data-id")]) console.warn("No NODES entry for " + el.getAttribute("data-id"));
+  });
+
+  // ---- Helpers -----------------------------------------------------------------------------------
+  function nodesOf(id) { return svg.querySelectorAll('[data-id="' + id + '"]'); }
+  function park(el) { el.setAttribute("cx", -50); el.setAttribute("cy", -50); }
+  function parkAll() { park(dot); park(ring); tails.forEach(park); trail.style.display = "none"; }
+  function after(ms, token, fn) { setTimeout(function () { if (token === state.token) fn(); }, ms); }
+  function frames(duration, token, step, done) {
+    var start = null;
+    function tick(now) {
+      if (token !== state.token) return;
+      if (start === null) start = now;
+      var t = Math.min(1, (now - start) / duration);
+      step(t);
+      if (t < 1) requestAnimationFrame(tick); else if (done) done();
+    }
+    requestAnimationFrame(tick);
+  }
+  function ease(t) { return (1 - Math.pow(1 - t, 3)) * (0.35 + 0.65 * Math.min(1, t * 4)); }
+
+  function showDetails(id) {
+    var n = NODES[id];
+    if (!n) return;
+    document.getElementById("dKind").textContent = n.kind;
+    document.getElementById("dTitle").textContent = n.title;
+    document.getElementById("dItems").innerHTML = n.items.map(function (x) { return "<li>" + x + "</li>"; }).join("");
+  }
+
+  function setColor(c) {
+    root.style.setProperty("--jc", COLORS[c][0]);
+    root.style.setProperty("--jc-soft", COLORS[c][1]);
+  }
+
+  function setCaption(n, t, d) {
+    var cap = document.getElementById("caption");
+    document.getElementById("capN").textContent = n;
+    document.getElementById("capT").textContent = t;
+    document.getElementById("capD").textContent = d;
+    cap.classList.remove("in");
+    void cap.offsetWidth;
+    cap.classList.add("in");
+  }
+
+  function progress(ms) {
+    var p = document.getElementById("prog");
+    p.style.transition = "none";
+    p.style.width = "0";
+    void p.offsetWidth;
+    if (ms > 0) {
+      p.style.transition = "width " + ms + "ms linear";
+      p.style.width = "100%";
+    }
+  }
+
+  // ---- Pills and steps ---------------------------------------------------------------------------
+  var pills = document.getElementById("pills");
+  JOURNEYS.forEach(function (J, i) {
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "pill";
+    b.setAttribute("aria-pressed", "false");
+    b.innerHTML = '<span class="dot-i" style="background:' + COLORS[J.c][0] + '"></span>' + J.name;
+    b.addEventListener("click", function () { selectJourney(i, !reduce); });
+    pills.appendChild(b);
+  });
+
+  function renderSteps() {
+    var J = JOURNEYS[state.j];
+    document.getElementById("jname").textContent = J.name;
+    var ol = document.getElementById("steps");
+    ol.innerHTML = "";
+    J.steps.forEach(function (st, i) {
+      var li = document.createElement("li");
+      var b = document.createElement("button");
+      b.type = "button";
+      b.innerHTML = "<div><b></b><span></span></div>";
+      b.querySelector("b").textContent = st.t;
+      b.querySelector("span").textContent = st.d;
+      b.addEventListener("click", function () { pause(); goTo(i); });
+      li.appendChild(b);
+      ol.appendChild(li);
+    });
+  }
+
+  function markCurrentStep() {
+    document.querySelectorAll("#steps button").forEach(function (b, i) {
+      b.classList.toggle("cur", i === state.s);
+      if (i === state.s) b.setAttribute("aria-current", "step"); else b.removeAttribute("aria-current");
+    });
+  }
+
+  // ---- Focus classes -----------------------------------------------------------------------------
+  function clearMarks() {
+    svg.querySelectorAll(".on, .active, .seen, .picked").forEach(function (el) { el.classList.remove("on", "active", "seen", "picked"); });
+  }
+  function markEdge(id, cls) {
+    var e = document.getElementById(id);
+    if (!e) return;
+    e.classList.add(cls);
+    svg.querySelectorAll('.el[data-e="' + id + '"]').forEach(function (l) { l.classList.add(cls); });
+    return e;
+  }
+  function applyFocus() {
+    var J = JOURNEYS[state.j];
+    svg.classList.add("focus");
+    clearMarks();
+    for (var i = 0; i < state.s; i++) {
+      var prev = J.steps[i];
+      if (prev.e) {
+        var pe = markEdge(prev.e, "seen");
+        nodesOf(pe.getAttribute("data-a")).forEach(function (n) { n.classList.add("seen"); });
+        nodesOf(pe.getAttribute("data-b")).forEach(function (n) { n.classList.add("seen"); });
+      }
+      nodesOf(prev.n).forEach(function (n) { n.classList.add("seen"); });
+    }
+    var st = J.steps[state.s];
+    if (st.e) {
+      var e = markEdge(st.e, "active");
+      nodesOf(e.getAttribute("data-a")).forEach(function (n) { n.classList.add("on"); });
+      nodesOf(e.getAttribute("data-b")).forEach(function (n) { n.classList.add("on"); });
+    }
+    nodesOf(st.n).forEach(function (n) { n.classList.add("on"); });
+  }
+
+  // ---- Running a step ----------------------------------------------------------------------------
+  var HOLD = 2600, LAST_EXTRA = 1800;
+
+  function ripple(x, y, token) {
+    if (reduce) return;
+    ring.setAttribute("cx", x); ring.setAttribute("cy", y);
+    frames(650, token, function (t) {
+      ring.setAttribute("r", 6 + 30 * t);
+      ring.style.opacity = String(0.8 * (1 - t));
+    }, function () { park(ring); });
+  }
+
+  function hold(token) {
+    var J = JOURNEYS[state.j];
+    var ms = HOLD + (state.s === J.steps.length - 1 ? LAST_EXTRA : 0);
+    if (!state.playing) { progress(0); return; }
+    progress(ms);
+    after(ms, token, function () {
+      goTo((state.s + 1) % J.steps.length);
+    });
+  }
+
+  function goTo(i) {
+    stopAmbient();
+    var token = ++state.token;
+    var J = JOURNEYS[state.j];
+    state.s = i;
+    var st = J.steps[i];
+    setCaption("Step " + (i + 1) + " of " + J.steps.length, st.t, st.d);
+    markCurrentStep();
+    applyFocus();
+    showDetails(st.n);
+    progress(0);
+    parkAll();
+
+    if (!st.e) {
+      var box = nodesOf(st.n)[0].getBBox();
+      ripple(box.x + box.width / 2, box.y + box.height / 2, token);
+      hold(token);
+      return;
+    }
+
+    var path = document.getElementById(st.e);
+    var len = path.getTotalLength();
+    trail.setAttribute("d", path.getAttribute("d"));
+    trail.style.display = "";
+    trail.style.strokeDasharray = len + " " + len;
+    var end = path.getPointAtLength(len);
+
+    if (reduce) {
+      trail.style.strokeDashoffset = "0";
+      dot.setAttribute("cx", end.x); dot.setAttribute("cy", end.y);
+      hold(token);
+      return;
+    }
+
+    var dur = Math.max(900, Math.min(1900, len * 3.4));
+    frames(dur, token, function (t) {
+      var at = len * ease(t);
+      var p = path.getPointAtLength(at);
+      dot.setAttribute("cx", p.x); dot.setAttribute("cy", p.y);
+      tails.forEach(function (c, k) {
+        var q = path.getPointAtLength(Math.max(0, at - 9 * (k + 1)));
+        c.setAttribute("cx", q.x); c.setAttribute("cy", q.y);
+      });
+      trail.style.strokeDashoffset = String(len - at);
+    }, function () {
+      tails.forEach(park);
+      ripple(end.x, end.y, token);
+      hold(token);
+    });
+  }
+
+  function selectJourney(i, play) {
+    state.j = i;
+    state.playing = play;
+    setColor(JOURNEYS[i].c);
+    pills.querySelectorAll(".pill").forEach(function (b, k) { b.setAttribute("aria-pressed", String(k === i)); });
+    updatePlay();
+    renderSteps();
+    goTo(0);
+  }
+
+  function pause() {
+    state.playing = false;
+    state.token++;
+    progress(0);
+    updatePlay();
+  }
+
+  function updatePlay() { document.getElementById("play").textContent = state.playing ? "Pause" : "Play"; }
+
+  // ---- Whole system (ambient) --------------------------------------------------------------------
+  function stopAmbient() {
+    if (!state.ambient) return;
+    state.ambient = false;
+    ambientLayer.innerHTML = "";
+  }
+
+  function wholeSystem() {
+    var token = ++state.token;
+    state.playing = false;
+    updatePlay();
+    progress(0);
+    parkAll();
+    svg.classList.remove("focus");
+    clearMarks();
+    pills.querySelectorAll(".pill").forEach(function (b) { b.setAttribute("aria-pressed", "false"); });
+    document.querySelectorAll("#steps button").forEach(function (b) { b.classList.remove("cur"); });
+    setCaption("Whole system", "Everything at once", "Pick a journey above to play it, or click any box for its details.");
+    state.ambient = true;
+    ambientLayer.innerHTML = "";
+    if (reduce) return;
+    var packets = [];
+    svg.querySelectorAll(".edge").forEach(function (path) {
+      if (path.classList.contains("ed-off") || path.classList.contains("ed-red")) return;
+      var color = EDGE_COLOR[Object.keys(EDGE_COLOR).filter(function (k) { return path.classList.contains(k); })[0]];
+      var len = path.getTotalLength();
+      var count = len > 300 ? 2 : 1;
+      for (var k = 0; k < count; k++) {
+        var c = document.createElementNS(NS, "circle");
+        c.setAttribute("r", 3.5); c.setAttribute("class", "packet"); c.setAttribute("fill", color);
+        ambientLayer.appendChild(c);
+        packets.push({ el: c, path: path, len: len, offset: k / count + Math.random() * 0.2 });
+      }
+    });
+    var start = null;
+    function tick(now) {
+      if (token !== state.token || !state.ambient) return;
+      if (start === null) start = now;
+      var secs = (now - start) / 1000;
+      packets.forEach(function (p) {
+        var period = Math.max(1.6, p.len / 90);
+        var f = (secs / period + p.offset) % 1;
+        var pt = p.path.getPointAtLength(f * p.len);
+        p.el.setAttribute("cx", pt.x); p.el.setAttribute("cy", pt.y);
+        p.el.style.opacity = String(Math.min(1, f * 6, (1 - f) * 6));
+      });
+      requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  // ---- Node clicks -------------------------------------------------------------------------------
+  function pick(el) {
+    pause();
+    stopAmbient();
+    svg.querySelectorAll(".picked").forEach(function (n) { n.classList.remove("picked"); });
+    nodesOf(el.getAttribute("data-id")).forEach(function (n) { n.classList.add("picked"); });
+    showDetails(el.getAttribute("data-id"));
+  }
+  svg.querySelectorAll("[data-id]").forEach(function (el) {
+    el.addEventListener("click", function () { pick(el); });
+    el.addEventListener("keydown", function (ev) {
+      if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); pick(el); }
+    });
+  });
+
+  // ---- Controls ----------------------------------------------------------------------------------
+  document.getElementById("play").addEventListener("click", function () {
+    if (state.playing) { pause(); return; }
+    if (state.ambient) { selectJourney(state.j, true); return; }
+    state.playing = true;
+    updatePlay();
+    goTo(state.s);
+  });
+  document.getElementById("next").addEventListener("click", function () {
+    var J = JOURNEYS[state.j];
+    if (state.ambient) { selectJourney(state.j, false); return; }
+    pause();
+    goTo((state.s + 1) % J.steps.length);
+  });
+  document.getElementById("prev").addEventListener("click", function () {
+    var J = JOURNEYS[state.j];
+    if (state.ambient) { selectJourney(state.j, false); return; }
+    pause();
+    goTo((state.s - 1 + J.steps.length) % J.steps.length);
+  });
+  document.getElementById("whole").addEventListener("click", wholeSystem);
+
+  // ---- Start ---------------------------------------------------------------------------------------
+  selectJourney(0, !reduce);
+})();
+</script>
+</body>
+</html>

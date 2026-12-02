@@ -1,4 +1,4 @@
-# Enterprise Procure-to-Pay (P2P) Platform
+# Enterprise Pulse Save Platform
 
 A monorepo with a **Node.js / Express / TypeScript / MongoDB** API (`backend/`) and a **React + Vite + TypeScript** client (`frontend/`). Together they cover the whole purchasing flow, from requisition to vendor payment.
 
@@ -17,13 +17,13 @@ Prerequisite: Node 20+. **You don't need to install MongoDB.** `npm run dev` sta
 npm install                       # installs everything from the one root package.json
 cp backend/.env.example backend/.env
 npm run dev                       # local MongoDB + API on :5000 + web on :5173 (proxied /api)
-npm run seed                      # in a second terminal, once the db is up: demo data (wipes P2P data!)
+npm run seed                      # in a second terminal, once the db is up: demo data (wipes Pulse Save data!)
 ```
 
 Open http://localhost:5173. Every seeded account uses the password `Password@123`, and the login page signs in to each one with a one-click chip, locally and on the deployed site. To hide the chips once real users sign in, set `VITE_HIDE_DEMO_LOGINS=true` in the build environment (on Vercel, under Environment Variables) and redeploy.
 
 ```bash
-npm run test:e2e                  # sign-up, RBAC and the full P2P lifecycle, on a throwaway in-memory database
+npm run test:e2e                  # sign-up, RBAC and the full Pulse Save lifecycle, on a throwaway in-memory database
 ```
 
 On every start the API runs `src/seed/migrate.ts`, which brings an existing database up to the current access model without deleting anything.

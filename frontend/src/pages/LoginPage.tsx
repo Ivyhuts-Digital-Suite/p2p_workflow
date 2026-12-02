@@ -50,7 +50,7 @@ export function LoginPage() {
 
   return (
     <PortalLayout selected={card?.key ?? null}>
-      <h1>Procure-to-Pay</h1>
+      <h1>Pulse Save</h1>
       <p className="muted">Select your role and sign in</p>
       <RoleCards selected={card?.key ?? null} onSelect={setCard} />
       <form className="portal-form" onSubmit={onSubmit}>

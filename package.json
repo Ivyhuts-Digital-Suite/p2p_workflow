@@ -2,7 +2,7 @@
   "name": "p2p-platform",
   "version": "0.1.0",
   "private": true,
-  "description": "Enterprise Procure-to-Pay platform",
+  "description": "Enterprise Pulse Save platform",
   "scripts": {
     "dev": "concurrently -n db,api,web -c yellow,blue,green \"npm run db\" \"npm run dev:api\" \"npm run dev:web\"",
     "db": "cd backend && tsx scripts/local-mongo.ts",

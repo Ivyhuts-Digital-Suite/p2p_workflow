@@ -1,6 +1,6 @@
 /**
  * Seeds a development database with departments, DoA rules, one user per role and two vendors.
- * WARNING: drops all existing P2P data. Refuses to run with NODE_ENV=production.
+ * WARNING: drops all existing Pulse Save data. Refuses to run with NODE_ENV=production.
  */
 import mongoose from 'mongoose';
 import { connectDatabase, disconnectDatabase } from '../config/db';

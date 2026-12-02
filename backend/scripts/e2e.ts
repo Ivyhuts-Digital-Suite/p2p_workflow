@@ -1,5 +1,5 @@
 /**
- * End-to-end test of sign-up, access control and the full P2P lifecycle over real HTTP.
+ * End-to-end test of sign-up, access control and the full Pulse Save lifecycle over real HTTP.
  * Uses a throwaway in-memory MongoDB, so it never touches backend/.mongo-data.
  * Run with: npm run test:e2e
  */
