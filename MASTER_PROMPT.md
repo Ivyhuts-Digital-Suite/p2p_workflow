@@ -525,3 +525,31 @@ Build the project for Vercel and list the environment variables it needs.
 - Fix: the table scrolls horizontally inside the card, and the Photos column sits right after GRN #. Nothing else changes.
 - Run the typecheck and build, then commit and push to `main`.
 
+## Phase 39: Interactive technical architecture page (2 Dec)
+
+Build `architecture.html` at the repo root: one self-contained HTML file, with only Google Fonts loaded externally and no build step. Research the real code first, then build. It explains the system to a new teammate or a non-technical manager and includes:
+- an animated SVG system diagram: people, the web app, the API, MongoDB Atlas, outside services, hosting boundaries, plus removed and not-connected parts;
+- 3–5 playable journeys, with a moving packet, focus mode, a step list and a details panel;
+- "Show whole system" (an ambient mode);
+- inventory, notifications, design-decision and environment-variable sections (names only, never secrets).
+
+Verify in a headless browser: no console errors, journeys play and loop, screenshots at 1440×900 and 390×844, and a secret scan.
+
+## Phase 40: Publish architecture.html on GitHub Pages (2 Dec)
+
+- Publish the page publicly: an orphan `gh-pages` branch holding only `index.html` (the architecture page) and `.nojekyll`. `main` is untouched.
+- Live at `https://ivyhuts-digital-suite.github.io/p2p_workflow/`. Republish to `gh-pages` after editing the page.
+
+## Phase 41: Fix intermittent cold-start 503s on Vercel and the unread-count banner (2 Dec)
+
+1. **Vercel API connection** (`backend/src/config/db.ts`, `api/index.ts`):
+   - Cache the connection attempt on `globalThis`, shared by concurrent requests; a failed attempt is forgotten so the next request tries again.
+   - Connection settings: `maxPoolSize: 5`, `serverSelectionTimeoutMS: 15000`, `connectTimeoutMS: 15000`, `socketTimeoutMS: 30000`.
+   - Two quick retries, 1 s apart, on `MongoNetworkError` and `MongoServerSelectionError`.
+   - `connectDB()` runs before every `/api/*` request whenever `readyState !== 1`. Start-up migrations run once per instance.
+   - Local development keeps its own reconnect loop and immediate 503s.
+2. **Frontend:**
+   - The shared API client retries a 503 once after 1.5 s.
+   - The 15 s unread-count poll quietly keeps the last counts on a 503 or network failure, with no banner, and tries again on the next tick. Other errors still show the notice.
+3. Run the typecheck and build, then commit and push to `main`.
+

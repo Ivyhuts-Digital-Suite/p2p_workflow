@@ -1,5 +1,6 @@
 import { Link } from 'react-router-dom';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { isTransientError } from '../api/client';
 import { chatApi, journeyApi } from '../api/services';
 import { navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
@@ -282,7 +283,17 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
 export function JourneyPath() {
   const { user } = useAuth();
   const { data, error } = useApi(() => journeyApi.mine());
-  const unread = useApi(() => chatApi.unread());
+  // A transient failure (503 or no answer) keeps the last counts quietly; the next 15 s tick tries again.
+  const lastUnread = useRef<ChatUnread>({ prs: {}, rfqs: {} });
+  const unread = useApi(() =>
+    chatApi.unread().then(
+      (counts) => (lastUnread.current = counts),
+      (err) => {
+        if (isTransientError(err)) return lastUnread.current;
+        throw err;
+      },
+    ),
+  );
   const reloadUnread = unread.reload;
   const refreshUnread = useCallback(() => void reloadUnread(), [reloadUnread]);
 

@@ -12,9 +12,23 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+/** A 503 is usually a server instance still connecting to the database: worth one more try. */
+const RETRY_503_AFTER_MS = 1500;
+
+/** True for a failure that should clear up by itself: the API answered 503, or the request never got an answer. */
+export function isTransientError(err: unknown): boolean {
+  return axios.isAxiosError(err) && (!err.response || err.response.status === 503);
+}
+
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error?.config as (typeof error.config & { retried503?: boolean }) | undefined;
+    if (axios.isAxiosError(error) && error.response?.status === 503 && config && !config.retried503) {
+      config.retried503 = true;
+      await new Promise((resolve) => setTimeout(resolve, RETRY_503_AFTER_MS));
+      return api.request(config);
+    }
     if (axios.isAxiosError(error) && error.response?.status === 401 && !error.config?.url?.includes('/auth/login')) {
       localStorage.removeItem(TOKEN_KEY);
       if (window.location.pathname !== '/login') window.location.assign('/login');

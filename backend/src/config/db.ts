@@ -24,12 +24,12 @@ mongoose.connection.on('error', (err) => console.error('[db] connection error:',
 
 export const isDatabaseConnected = () => mongoose.connection.readyState === mongoose.ConnectionStates.connected;
 
-/** Makes one attempt to connect, waiting up to `timeoutMs` for a server. Use connectWithRetry for a long-running server. */
-export async function connectDatabase(timeoutMs = SERVER_SELECTION_TIMEOUT_MS): Promise<void> {
+/** Makes one attempt to connect. Use connectWithRetry for a long-running server, and connectDB on Vercel. */
+export async function connectDatabase(options: mongoose.ConnectOptions = { serverSelectionTimeoutMS: SERVER_SELECTION_TIMEOUT_MS }): Promise<void> {
   mongoose.set('strictQuery', true);
   try {
     if (!env.mongoUri) throw Object.assign(new Error('MONGO_URI is not set in this environment'), { name: 'ConfigurationError' });
-    await mongoose.connect(env.mongoUri, { serverSelectionTimeoutMS: timeoutMs });
+    await mongoose.connect(env.mongoUri, options);
     lastError = null;
   } catch (err) {
     const { name, message } = err as Error;
@@ -85,6 +85,56 @@ export async function connectWithRetry(onConnected: () => Promise<void>): Promis
       await new Promise((resolve) => setTimeout(resolve, delay));
       delay = Math.min(delay * 2, MAX_RETRY_DELAY_MS);
     }
+  }
+}
+
+// ---- Serverless (Vercel) -----------------------------------------------------------------------------
+
+/**
+ * Connection settings for a serverless instance. A frozen or new instance often needs more than a few
+ * seconds to reach Atlas, and a small pool keeps many short-lived instances within Atlas' connection limit.
+ */
+const SERVERLESS_OPTIONS: mongoose.ConnectOptions = {
+  maxPoolSize: 5,
+  serverSelectionTimeoutMS: 15_000,
+  connectTimeoutMS: 15_000,
+  socketTimeoutMS: 30_000,
+};
+/** Quick retries for a dropped or slow first handshake. */
+const TRANSIENT_RETRIES = 2;
+const RETRY_DELAY_MS = 1000;
+const TRANSIENT_ERRORS = ['MongoNetworkError', 'MongoNetworkTimeoutError', 'MongoServerSelectionError', 'MongooseServerSelectionError'];
+
+/** Kept on globalThis so every request an instance serves shares one connection attempt and one connection. */
+const cache = ((globalThis as { __p2pMongo?: { promise: Promise<void> | null } }).__p2pMongo ??= { promise: null });
+
+async function connectWithTransientRetries(): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await connectDatabase(SERVERLESS_OPTIONS);
+      return;
+    } catch (err) {
+      if (attempt >= TRANSIENT_RETRIES || !TRANSIENT_ERRORS.includes((err as Error).name)) throw err;
+      console.error(`[db] transient connection error (${(err as Error).name}), retrying in ${RETRY_DELAY_MS / 1000}s`);
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+    }
+  }
+}
+
+/**
+ * Makes sure this serverless instance is connected, sharing one attempt between concurrent requests.
+ * A failed attempt is forgotten, so the next request tries again instead of staying stuck.
+ */
+export async function connectDB(): Promise<void> {
+  if (isDatabaseConnected()) return;
+  // Disconnected after an earlier success (e.g. a frozen instance): start a new attempt.
+  if (mongoose.connection.readyState !== mongoose.ConnectionStates.connecting) cache.promise = null;
+  const attempt = (cache.promise ??= connectWithTransientRetries());
+  try {
+    await attempt;
+  } catch (err) {
+    if (cache.promise === attempt) cache.promise = null;
+    throw err;
   }
 }
 

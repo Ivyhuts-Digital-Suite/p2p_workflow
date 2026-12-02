@@ -4,41 +4,41 @@
  */
 import express from 'express';
 import type { RequestHandler } from 'express';
+import mongoose from 'mongoose';
 import { createApp } from '../backend/src/app';
-import { connectDatabase, isDatabaseConnected } from '../backend/src/config/db';
+import { connectDB, isDatabaseConnected } from '../backend/src/config/db';
 import { migrateDatabase } from '../backend/src/seed/migrate';
 
-/** One connection attempt and one migration run per instance, shared by concurrent requests. */
-let ready: Promise<void> | null = null;
-let coldStartDone = false;
+/** Start-up migrations run once per instance, after its first connection; kept on globalThis like the connection. */
+const migrations = (globalThis as { __p2pMigrations?: { promise: Promise<void> | null } }).__p2pMigrations ??= { promise: null };
 
 /**
- * A new instance's first connection to Atlas starts from nothing on a request, and a slow handshake can
- * miss the usual 5s, so that first connection waits longer and is tried twice before a 503. Every later
- * attempt on the instance (a reconnect, or retrying during an outage) is one ordinary 5s attempt, so
- * requests still fail fast while the database is down.
+ * Before every /api request: connect if this instance is not connected (shared, cached, retried on
+ * transient errors), then run the start-up migrations once. If the database still cannot be reached,
+ * the request carries on to the usual 503 from requireDatabase, and the next request tries again.
  */
-const COLD_START = { attempts: 2, timeoutMs: 10_000 };
-
-const connectOnce: RequestHandler = async (_req, _res, next) => {
-  const cold = !coldStartDone;
-  const attempts = cold ? COLD_START.attempts : 1;
-  for (let attempt = 1; attempt <= attempts && !isDatabaseConnected(); attempt++) {
-    const current = (ready ??= connectDatabase(cold ? COLD_START.timeoutMs : undefined).then(migrateDatabase));
+const ensureDatabase: RequestHandler = async (_req, _res, next) => {
+  if (mongoose.connection.readyState !== 1) {
     try {
-      await current;
+      await connectDB();
     } catch (err) {
-      // Clear only this failed attempt: a concurrent request may already have started the next one.
-      if (ready === current) ready = null;
-      console.error(`[db] cannot reach MongoDB (attempt ${attempt} of ${attempts}):`, (err as Error).message);
+      console.error('[db] cannot reach MongoDB:', (err as Error).message);
     }
   }
-  coldStartDone = true;
+  if (isDatabaseConnected()) {
+    const run = (migrations.promise ??= migrateDatabase());
+    try {
+      await run;
+    } catch (err) {
+      if (migrations.promise === run) migrations.promise = null;
+      console.error('[db] start-up migrations failed, will retry:', (err as Error).message);
+    }
+  }
   next();
 };
 
 const app = express();
-app.use(connectOnce);
+app.use(ensureDatabase);
 app.use(createApp());
 
 export default app;
