@@ -27,7 +27,7 @@ export const env = {
   nodeEnv,
   isProduction: nodeEnv === 'production',
   onVercel,
-  port: Number(process.env.PORT ?? 5000),
+  port: Number(process.env.PORT ?? 5001),
   // On Vercel there is no local MongoDB to fall back to, so a missing MONGO_URI is reported by /api/health instead.
   mongoUri: onVercel ? (mongoUriFromEnv ?? '') : required('MONGO_URI', 'mongodb://127.0.0.1:27017/p2p', mongoUriFromEnv),
   /** Whether MONGO_URI came from the environment rather than the local development default */
@@ -35,7 +35,7 @@ export const env = {
   // Never the public development secret on Vercel: without JWT_SECRET, sign-in fails and /api/health says so.
   jwtSecret: onVercel ? (process.env.JWT_SECRET ?? '') : required('JWT_SECRET', 'dev-only-insecure-secret'),
   jwtExpiresIn: process.env.JWT_EXPIRES_IN ?? '1d',
-  clientOrigin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5173',
+  clientOrigin: process.env.CLIENT_ORIGIN ?? 'http://localhost:5174',
   companyGstin: process.env.COMPANY_GSTIN ?? '27AABCU9603R1ZM',
   matchPriceTolerancePct: Number(process.env.MATCH_PRICE_TOLERANCE_PCT ?? 2),
   internalSignupCode: process.env.INTERNAL_SIGNUP_CODE,

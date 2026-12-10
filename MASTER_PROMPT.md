@@ -553,3 +553,12 @@ Verify in a headless browser: no console errors, journeys play and loop, screens
    - The 15 s unread-count poll quietly keeps the last counts on a 503 or network failure, with no banner, and tries again on the next tick. Other errors still show the notice.
 3. Run the typecheck and build, then commit and push to `main`.
 
+## Phase 42: Dedicated local dev ports 5001 and 5174 (10 Dec)
+
+- Local development uses its own ports so it never collides with other projects on 5000/5173:
+  - the API defaults to **5001** (still overridden by `PORT`), and `backend/.env` / `.env.example` set `PORT=5001`;
+  - Vite serves on **5174** and proxies `/api` to `http://localhost:5001`;
+  - the CORS default origin is `http://localhost:5174`.
+- MongoDB and the Vercel deployment are unaffected.
+- Typecheck, build, commit and push. Verify locally (`:5001/api/health` and `:5174`) and on Vercel (site, `/api/health`, login, Pulse Save branding).
+
