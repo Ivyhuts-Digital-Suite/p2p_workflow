@@ -202,6 +202,19 @@ legend { font-weight: 600; padding: 0 6px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { border: 1px solid var(--border-strong); background: rgba(255, 255, 255, 0.04); color: var(--text); border-radius: 999px; padding: 3px 11px; font-size: 12px; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
 .chip:hover { background: var(--gold-soft); border-color: var(--gold-line); color: var(--primary); }
+/* Sign-in page: the same surfaces, gold accents and purple pills as the "Your journey" cards */
+.login { background: radial-gradient(circle at 15% 10%, rgba(78, 38, 104, 0.45) 0%, transparent 45%), var(--bg); }
+.login .card { background: var(--surface-sunken); border: 1px solid rgba(157, 112, 255, 0.2); }
+.login .role-card { background: rgba(157, 112, 255, 0.06); border-color: rgba(157, 112, 255, 0.2); }
+.login .role-card:hover:not(:disabled) { background: rgba(157, 112, 255, 0.12); border-color: rgba(198, 179, 255, 0.4); box-shadow: 0 0 12px rgba(157, 112, 255, 0.16); }
+.login .role-card-selected, .login .role-card-selected:hover:not(:disabled) { color: #fff; border-color: var(--primary); background: rgba(245, 197, 66, 0.08); box-shadow: 0 0 0 1px var(--primary), 0 0 14px rgba(245, 197, 66, 0.14); }
+.login input { background: var(--bg); border-color: rgba(157, 112, 255, 0.25); }
+.login input:focus { border-color: var(--primary); outline: 2px solid var(--gold-line); }
+.login .btn-primary { font-weight: 700; }
+.login .btn-primary:disabled { opacity: 1; background: rgba(245, 197, 66, 0.42); border-color: rgba(245, 197, 66, 0.5); color: rgba(29, 19, 5, 0.85); }
+.login .chip { background: var(--purple-soft); border-color: rgba(198, 179, 255, 0.16); color: var(--lilac); border-radius: 10px; padding: 5px 12px; }
+.login .chip:hover { background: rgba(157, 112, 255, 0.26); border-color: rgba(198, 179, 255, 0.45); color: #fff; }
+.login .chip:focus-visible { outline: 2px solid var(--gold-line); outline-offset: 2px; }
 
 /* ---- read-only, audit & admin ---- */
 .readonly-banner { background: var(--gold-soft); color: #f7d77e; padding: 8px 32px; font-weight: 500; border-bottom: 1px solid rgba(245, 197, 66, 0.22); }

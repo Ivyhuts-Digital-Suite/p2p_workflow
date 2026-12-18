@@ -614,3 +614,13 @@ Make the three "Your journey" summary cards clickable filters for every role, in
 3. **Completed:** shows only cards that count as completed.
 4. **Feedback:** a pointer cursor, a hover state, keyboard focus, `aria-pressed`, and a highlight on the selected card.
 5. **Ship:** typecheck, build, then commit and push to `main`.
+
+## Phase 50: Sign-in page restyle to match "Your journey" (18 Dec)
+
+Restyle only the sign-in page and its Quick Reference Guide. Visual styling only: no changes to login logic, one-tap handlers, fields, routes, API calls or guide text.
+1. **Surfaces:** the journey page's dark plum background and card surfaces, with purple-tinted card borders.
+2. **Role cards:** a muted purple card with a hover glow; when selected, a gold border with a gold tint and glow, and white text.
+3. **Inputs:** a dark background, a purple-tinted border and a gold focus ring.
+4. **Sign-in button:** solid gold with bold dark text, and a muted gold version when disabled.
+5. **Demo pills:** styled like the completed purple step pills.
+6. **Ship:** typecheck, build, then commit and push to `main`.
