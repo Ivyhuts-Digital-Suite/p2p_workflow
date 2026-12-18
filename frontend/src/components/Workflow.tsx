@@ -223,7 +223,7 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
   const threads = cardThreads(track, user?.role);
   const canChat = withChat && (threads.pr || threads.vendors || threads.own);
   return (
-    <article className={`journey${track.yourAction ? ' journey-mine' : ''}`}>
+    <article className="journey">
       <header className="journey-head">
         <div className="journey-identity">
           <div className="journey-title-row">

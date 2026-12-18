@@ -1,16 +1,16 @@
-/* Pulse Save: dark plum canvas, raised purple surfaces, yellow-gold for primary action and attention. */
+/* Pulse Save: royal plum canvas with a violet glow, raised purple surfaces, warm yellow-gold for primary action and attention. */
 :root {
   color-scheme: dark;
-  --bg: #100a15;
-  --sidebar: #170f1e;
-  --surface: #1e1428;
-  --surface-2: #271b33;
-  --surface-sunken: #160e1d;
+  --bg: #1a0d2a;
+  --sidebar: #140a22;
+  --surface: #25163a;
+  --surface-2: #2e1d47;
+  --surface-sunken: #160b24;
   --border: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.14);
   --divider: rgba(255, 255, 255, 0.06);
   --text: #efe8f5;
-  --muted: #a797b5;
+  --muted: #b5a7c9;
   --primary: #f5c542;
   --primary-hover: #ffd35e;
   --on-primary: #1d1305;
@@ -33,7 +33,7 @@
 
 * { box-sizing: border-box; }
 button, input, select, textarea { font-family: inherit; }
-body { margin: 0; background: var(--bg); color: var(--text); }
+body { margin: 0; color: var(--text); background: radial-gradient(ellipse 70% 55% at 88% 0%, rgba(124, 58, 237, 0.24), transparent 70%), var(--bg); background-attachment: fixed; }
 h1 { font-size: 22px; margin: 0; letter-spacing: -0.01em; }
 h2 { font-size: 16px; margin: 0 0 12px; }
 a { color: var(--lilac); }
@@ -41,13 +41,13 @@ a:hover { color: var(--primary); }
 
 /* ---- shell ---- */
 .shell { display: flex; min-height: 100vh; }
-.sidebar { width: 230px; background: var(--sidebar); color: var(--muted); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; border-right: 1px solid rgba(255, 255, 255, 0.07); }
+.sidebar { width: 230px; background: var(--sidebar); color: var(--muted); display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; border-right: 1px solid rgba(255, 255, 255, 0.12); }
 .brand { font-weight: 700; font-size: 17px; color: #fff; padding: 20px; letter-spacing: -0.01em; }
 .sidebar nav { display: flex; flex-direction: column; flex: 1; gap: 2px; padding-right: 12px; }
 .sidebar nav a { color: var(--muted); text-decoration: none; padding: 9px 18px; border-left: 3px solid transparent; border-radius: 0 999px 999px 0; transition: background 0.15s, color 0.15s; }
 .sidebar nav a:hover { background: rgba(255, 255, 255, 0.04); color: var(--text); }
 .sidebar nav a.active { color: #fff; font-weight: 600; border-left-color: var(--primary); background: linear-gradient(90deg, rgba(245, 197, 66, 0.16), rgba(157, 112, 255, 0.1)); }
-.sidebar-footer { padding: 16px 20px; border-top: 1px solid var(--divider); }
+.sidebar-footer { padding: 16px 20px; border-top: 1px solid rgba(255, 255, 255, 0.1); }
 .user-name { color: #fff; font-weight: 600; }
 .user-role { font-size: 12px; margin-bottom: 10px; }
 .sidebar .btn-ghost { color: var(--muted); border-color: var(--border-strong); width: 100%; }
@@ -203,7 +203,7 @@ legend { font-weight: 600; padding: 0 6px; }
 .chip { border: 1px solid var(--border-strong); background: rgba(255, 255, 255, 0.04); color: var(--text); border-radius: 999px; padding: 3px 11px; font-size: 12px; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
 .chip:hover { background: var(--gold-soft); border-color: var(--gold-line); color: var(--primary); }
 /* Sign-in page: the same surfaces, gold accents and purple pills as the "Your journey" cards */
-.login { background: radial-gradient(circle at 15% 10%, rgba(78, 38, 104, 0.45) 0%, transparent 45%), var(--bg); }
+.login { background: radial-gradient(ellipse 70% 55% at 88% 0%, rgba(124, 58, 237, 0.26), transparent 70%), radial-gradient(circle at 15% 10%, rgba(78, 38, 104, 0.4) 0%, transparent 45%), var(--bg); }
 .login .card { background: var(--surface-sunken); border: 1px solid rgba(157, 112, 255, 0.2); }
 .login .role-card { background: rgba(157, 112, 255, 0.06); border-color: rgba(157, 112, 255, 0.2); }
 .login .role-card:hover:not(:disabled) { background: rgba(157, 112, 255, 0.12); border-color: rgba(198, 179, 255, 0.4); box-shadow: 0 0 12px rgba(157, 112, 255, 0.16); }
@@ -236,10 +236,10 @@ legend { font-weight: 600; padding: 0 6px; }
 .lock { display: flex; gap: 6px; padding: 6px 10px; margin: 6px 0; border-radius: 8px; background: var(--gold-soft); border: 1px solid rgba(245, 197, 66, 0.26); color: #f7d77e; font-size: 12.5px; line-height: 1.35; text-align: left; min-width: 180px; }
 .journey-summary { margin: 0 0 10px; }
 .journeys { display: flex; flex-direction: column; gap: 10px; }
-.journey { border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 13px; background: var(--surface-sunken); transition: border-color 0.15s; }
-.journey:hover { border-color: var(--border-strong); }
+/* Every journey card, for every role: one plum surface with a thin warm-gold edge, as on Pulse Track's review cards. */
+.journey { border: 1px solid rgba(245, 197, 66, 0.25); border-radius: var(--radius); padding: 11px 13px; background: linear-gradient(90deg, rgba(245, 197, 66, 0.04), rgba(245, 197, 66, 0) 60%), var(--surface-sunken); box-shadow: 0 0 12px rgba(245, 197, 66, 0.05); transition: border-color 0.15s, box-shadow 0.15s; }
+.journey:hover { border-color: rgba(245, 197, 66, 0.34); box-shadow: 0 0 12px rgba(245, 197, 66, 0.07); }
 /* A card that is waiting on this user */
-.journey-mine { border-left: 3px solid var(--primary); background: linear-gradient(90deg, rgba(245, 197, 66, 0.07), var(--surface-sunken) 60%); }
 .journey-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .journey-message { color: #d9bd71; font-size: 12.5px; }
 .journey-identity { display: grid; gap: 4px; min-width: 0; flex: 1 1 260px; }

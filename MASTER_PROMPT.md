@@ -624,3 +624,31 @@ Restyle only the sign-in page and its Quick Reference Guide. Visual styling only
 4. **Sign-in button:** solid gold with bold dark text, and a muted gold version when disabled.
 5. **Demo pills:** styled like the completed purple step pills.
 6. **Ship:** typecheck, build, then commit and push to `main`.
+
+## Phase 51: Royal purple + warm gold brand palette (18 Dec)
+
+Restyle the whole app to the royal purple + warm gold brand theme shown in the IVYhuts "Pulse" screenshot. No changes to routes, API calls, RBAC, workflow logic or layout, and leave everything uncommitted for preview.
+1. **Canvas:** a richer royal plum (`#160b24` to `#1c0e2e`) with a soft violet radial glow at the top right.
+2. **Dividers:** a distinct dark plum sidebar with a crisp right divider (white at 12%), and crisp horizontal dividers (white at 10%).
+3. **Surfaces:** raised purple cards with `1px rgba(255,255,255,0.08)` borders and hover highlights. Nested boxes stay darker or get a dashed border.
+4. **Gold:** bright warm gold (`#f5c542`) on primary buttons, the active nav item, focus rings, key badges and active step pills, with dark text on solid gold. Disabled states stay muted.
+5. **Text:** white headings and grey-lavender secondary text, with strong contrast.
+
+## Phase 52: Uniform gold-edged journey cards (18 Dec)
+
+Give every PR/PO/RFQ journey card, for all roles, the same plum surface and a subtle warm-gold edge, like Pulse Track's email review cards. No changes to routes, API calls, RBAC, logic or layout, and leave everything uncommitted.
+1. **Left bar:** remove the thick gold left bar that only "your action" cards had.
+2. **Edge:** every card gets a thin `1px solid rgba(245,197,66,0.35)` border, a soft `0 0 0 1px rgba(245,197,66,0.12)` gold halo, and a faint gold-to-plum tint from the left.
+3. **Kept:** the gold step pills, "Go to task" buttons, purple completed pills and the typography stay as they are.
+
+## Phase 53: Softer, uniform gold edge on journey cards (18 Dec)
+
+First check whether the gold edge appears only on cards with a "Go to task" action. It doesn't: Phase 52 already made it uniform for every card and role. Then soften it: a `1px rgba(245,197,66,0.25)` border, a very faint `0 0 12px rgba(245,197,66,0.05)` glow and a lighter gold tint. No changes to routes, API calls, RBAC or logic, and leave everything uncommitted.
+
+## Phase 54: Phase 53 clean-up and verification (18 Dec)
+
+Remove the unused "your action" class name (`journey-mine`) from the journey card component. Confirm that every journey card, for every role, has the same softened gold border, faint glow and 4% tint, with no override on "Go to task" cards. Confirm the canvas, card surfaces and buttons match the royal plum + gold theme. Leave everything uncommitted.
+
+## Phase 55: Fix `EADDRINUSE :5001` on `npm run dev` (18 Dec)
+
+The user's `npm run dev` failed: the API could not bind port 5001 (`EADDRINUSE`), so the Vite proxy got `ECONNREFUSED` on `/api/auth/login`. Port 5001 was held by the test API Claude had started in Phase 44 and left running (pid 6680 and its children). Claude stopped only that process tree. No code changes.
