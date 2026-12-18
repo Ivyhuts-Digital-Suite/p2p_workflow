@@ -84,12 +84,84 @@ export function Empty({ children }: { children: ReactNode }) {
   return <p className="muted empty">{children}</p>;
 }
 
-export function Stat({ label, value }: { label: string; value: ReactNode }) {
+/** Small stroke icons for the summary cards; they take the card's accent colour. */
+const STAT_ICONS: Record<string, ReactNode> = {
+  orders: (
+    <>
+      <path d="M9 4h6v3H9z" />
+      <path d="M7 5H5v15h14V5h-2" />
+      <path d="M8 12h8M8 16h5" />
+    </>
+  ),
+  archive: (
+    <>
+      <path d="M3 5h18v4H3z" />
+      <path d="M5 9v10h14V9" />
+      <path d="M10 13h4" />
+    </>
+  ),
+  approval: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8 12.5l2.5 2.5L16 9.5" />
+    </>
+  ),
+  live: <path d="M3 12h4l2-5 4 10 2-5h6" />,
+  clock: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
+  award: (
+    <>
+      <path d="M8 4h8v5a4 4 0 0 1-8 0z" />
+      <path d="M8 6H5a3 3 0 0 0 3 4M16 6h3a3 3 0 0 1-3 4" />
+      <path d="M12 13v4M9 20h6" />
+    </>
+  ),
+  bids: <path d="M5 20V10M12 20V4M19 20v-7" />,
+};
+
+/**
+ * A summary card: the figure, its label, an optional muted hint worked out from the same figures,
+ * an optional icon, and a gold accent when the figure needs the user's attention.
+ */
+export function Stat({
+  label,
+  value,
+  hint,
+  icon,
+  attention,
+  onClick,
+  pressed,
+}: {
+  label: string;
+  value: ReactNode;
+  hint?: string;
+  icon?: keyof typeof STAT_ICONS;
+  attention?: boolean;
+  /** Makes the card a toggle button, e.g. a filter; `pressed` marks the selected one. */
+  onClick?: () => void;
+  pressed?: boolean;
+}) {
+  const className = `stat${attention ? ' stat-attention' : ''}${onClick ? ' stat-button' : ''}${pressed ? ' stat-pressed' : ''}`;
+  const Tag = onClick ? 'button' : 'div';
   return (
-    <div className="stat">
-      <div className="stat-value">{value}</div>
-      <div className="stat-label">{label}</div>
-    </div>
+    <Tag className={className} {...(onClick ? { type: 'button' as const, onClick, 'aria-pressed': !!pressed } : {})}>
+      <div className="stat-body">
+        <div className="stat-value">{value}</div>
+        <div className="stat-label">{label}</div>
+        {hint && <div className="stat-hint">{hint}</div>}
+      </div>
+      {icon && STAT_ICONS[icon] && (
+        <span className="stat-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            {STAT_ICONS[icon]}
+          </svg>
+        </span>
+      )}
+    </Tag>
   );
 }
 

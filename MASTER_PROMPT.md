@@ -562,3 +562,55 @@ Verify in a headless browser: no console errors, journeys play and loop, screens
 - MongoDB and the Vercel deployment are unaffected.
 - Typecheck, build, commit and push. Verify locally (`:5001/api/health` and `:5174`) and on Vercel (site, `/api/health`, login, Pulse Save branding).
 
+## Phase 43: Dark purple + yellow-gold UI polish (18 Dec)
+
+The user chose to restyle this app, which was light with a blue primary, to a dark purple + yellow-gold theme. No changes to logic, API calls or routes; leave uncommitted for preview.
+1. **Surfaces:** a near-black plum canvas; a distinct sidebar with a `1px rgba(255,255,255,.07)` right border; raised purple cards, panels and tables with `1px rgba(255,255,255,.08)` borders and a gentle hover highlight; thin, low-opacity dividers.
+2. **Active nav:** a 3px gold left bar on a soft purple-to-gold gradient pill.
+3. **KPI cards:** bigger, bolder tabular figures; each icon in a soft gold rounded square; a muted sub-label worked out from the same counts; a gold accent when something waits on the user.
+4. **Buttons:**
+   - primary CTAs are solid gold, with a soft glow on hover;
+   - secondary buttons are clean outlines;
+   - row and card primary actions are gold-tinted;
+   - destructive actions are a muted ghost style with a red tint on hover (a dialog's destructive confirm stays red).
+5. **Attention and chips:** "your action" journey cards and the leading bid row get a 3px gold left accent on a warm tint; status chips get a dot icon, border and hover; tables get tabular amounts, row hover and roomier padding.
+6. **Kept on purpose:** the blue read-receipt ticks and red for errors.
+
+
+## Phase 44: Fix login locally (`5174`/`5001`) and on Vercel (18 Dec)
+
+Find the exact root cause of the failing login, both locally and on the live site, then apply a minimal safe fix. Do not change business logic, user roles, schemas, or unrelated features and routes.
+1. **What to check:**
+   - backend auth: `login`, `me` and `refresh`, token handling, `CORS_ORIGIN`, `JWT_SECRET`, and `MONGO_URI` / database readiness;
+   - the frontend login page and API client: `baseURL`, the Vite proxy to `:5001`, and the Authorization header;
+   - whether the port change or the Pulse Save rename broke anything.
+2. **Verification:** typecheck, build, and test login locally (200 with a token) and on Vercel. Commit and push only if there is a real code fix.
+
+## Phase 45: Journey card polish (18 Dec)
+
+Keep the purple + gold palette. No changes to API calls, RBAC or workflow logic; leave everything uncommitted for preview.
+1. **Step pills:** compact rounded-rectangle pills, at least 32px tall, so one-line and two-line pills align. The active gold pill gets dark high-contrast text and a subtle border and glow.
+2. **FINANCE group:** a thin border, even padding and gap, and the row vertically centred so the "Closed" pill lines up.
+3. **Card header:** the PR/PO ID in a compact monospace badge, the title in bold white beside it, and the description in muted grey below. Drop the uppercase "Title" and "Description" labels. The pending label and chat icon stay top right.
+4. **Summary strip:** three KPI cards above the journey list (Total requests, Pending your action, Completed), worked out only from the journey list already loaded.
+
+## Phase 46: Match the canvas to Pulse Track (18 Dec)
+
+Change the main page background to Pulse Track's near-black plum (`#100A15`). Cards stay slightly raised above it, with subtle `1px solid rgba(255,255,255,0.08)` borders. Do not change layout, buttons, API calls or logic, and leave everything uncommitted.
+
+## Phase 47: Softer sidebar divider (18 Dec)
+
+Make the sidebar's right-edge divider much softer: `1px solid rgba(255, 255, 255, 0.06)` instead of the bright line. Change nothing else. The screenshot was of Pulse Track (`hospital-claim-saas`), so the change went into its `Sidebar.tsx`.
+
+## Phase 48: Journey and KPI cards on the FINANCE plum (18 Dec)
+
+Give all PO/RFQ journey cards and the three journey KPI cards the FINANCE box's deep plum surface. Keep the `1px solid rgba(255,255,255,0.08)` card borders. Keep the nested FINANCE box distinct with a `1px dashed rgba(255,255,255,0.12)` border and a slightly lighter tint. Do not change layout, pills, API calls or logic, and leave everything uncommitted.
+
+## Phase 49: Clickable journey summary filters (18 Dec)
+
+Make the three "Your journey" summary cards clickable filters for every role, in the shared journey component, using only the journey data already loaded. Do not change business logic, `isMyTurn` rules, routes or card layouts.
+1. **Total requests:** the default; shows every card.
+2. **Pending your action:** shows only cards where it is the user's turn, or "No actions pending for you." when there are none.
+3. **Completed:** shows only cards that count as completed.
+4. **Feedback:** a pointer cursor, a hover state, keyboard focus, `aria-pressed`, and a highlight on the selected card.
+5. **Ship:** typecheck, build, then commit and push to `main`.

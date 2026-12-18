@@ -27,10 +27,24 @@ export function BiddingDashboardPage() {
       {data && (
         <>
           <div className="stats">
-            <Stat label="Live RFQs" value={data.summary.liveRfqs} />
-            <Stat label="Awaiting award" value={data.summary.awaitingAward} />
-            <Stat label="Awarded" value={data.summary.awarded} />
-            <Stat label="Total bids" value={data.summary.totalBids} />
+            <Stat label="Live RFQs" icon="live" value={data.summary.liveRfqs} hint={data.summary.liveRfqs ? 'Bidding open now' : 'No bidding open'} />
+            <Stat
+              label="Awaiting award"
+              icon="clock"
+              value={data.summary.awaitingAward}
+              hint={data.summary.awaitingAward ? 'Ready to select a vendor' : 'Nothing to select'}
+              attention={data.summary.awaitingAward > 0}
+            />
+            <Stat label="Awarded" icon="award" value={data.summary.awarded} hint={data.summary.awarded === 1 ? '1 vendor selected' : `${data.summary.awarded} vendors selected`} />
+            <Stat
+              label="Total bids"
+              icon="bids"
+              value={data.summary.totalBids}
+              hint={(() => {
+                const rfqs = data.summary.liveRfqs + data.summary.awaitingAward + data.summary.awarded;
+                return rfqs ? `${(data.summary.totalBids / rfqs).toFixed(1)} per RFQ` : 'No RFQs yet';
+              })()}
+            />
           </div>
           {!rows.length ? (
             <Empty>No published RFQs.</Empty>

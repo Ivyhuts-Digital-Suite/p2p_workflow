@@ -9,7 +9,7 @@ import type { ChatUnread, JourneyStep, JourneyTrack, PendingAt } from '../types'
 import { formatDate, formatMoney } from '../utils/format';
 import { Modal } from './overlays';
 import { CHAT_READ_EVENT, PrChat, VendorChat } from './PrChat';
-import { Card, Empty, ErrorBanner } from './ui';
+import { Card, Empty, ErrorBanner, Stat } from './ui';
 
 /** Actual Amount + Tax Amount = Total Amount */
 export function PriceBreakdown({ actual, tax, total, compact }: { actual?: number; tax?: number; total?: number; compact?: boolean }) {
@@ -226,15 +226,11 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
     <article className={`journey${track.yourAction ? ' journey-mine' : ''}`}>
       <header className="journey-head">
         <div className="journey-identity">
-          <div className="journey-ref mono">{track.reference}</div>
-          <div className="journey-field">
-            <span className="journey-field-label">Title</span>
-            <strong>{track.title || '—'}</strong>
+          <div className="journey-title-row">
+            <span className="journey-ref mono">{track.reference}</span>
+            <strong className="journey-title">{track.title || '—'}</strong>
           </div>
-          <div className="journey-field">
-            <span className="journey-field-label">Description</span>
-            <span className={track.description ? '' : 'muted'}>{track.description || '—'}</span>
-          </div>
+          {track.description && <p className="journey-description">{track.description}</p>}
         </div>
         <span className="journey-message-wrap">
           <span className={`journey-message${track.yourAction ? ' journey-message-mine' : ''}`}>
@@ -279,6 +275,13 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
   );
 }
 
+type JourneyFilter = 'all' | 'mine' | 'completed';
+
+/** A track whose every step is done. */
+function isCompleted(track: JourneyTrack) {
+  return track.steps.length > 0 && track.steps.every((s) => s.state === 'done');
+}
+
 /** Each open piece of the caller's work, step by step, and who it is waiting on. */
 export function JourneyPath() {
   const { user } = useAuth();
@@ -309,6 +312,10 @@ export function JourneyPath() {
     };
   }, [refreshUnread]);
 
+  const [filter, setFilter] = useState<JourneyFilter>('all');
+  const tracks = data?.tracks ?? [];
+  const shown = filter === 'mine' ? tracks.filter((t) => t.yourAction) : filter === 'completed' ? tracks.filter(isCompleted) : tracks;
+
   return (
     <Card title="Your journey">
       <ErrorBanner message={error} />
@@ -319,13 +326,28 @@ export function JourneyPath() {
         </p>
       )}
       {data && !data.tracks.length && <Empty>Nothing in progress right now.</Empty>}
+      {data && data.tracks.length > 0 && (
+        <div className="stats stats-3 journey-stats" role="group" aria-label="Filter your journey">
+          <Stat label="Total requests" value={data.tracks.length} icon="orders" onClick={() => setFilter('all')} pressed={filter === 'all'} />
+          <Stat
+            label="Pending your action"
+            value={data.yourActions}
+            icon="clock"
+            attention={data.yourActions > 0}
+            onClick={() => setFilter('mine')}
+            pressed={filter === 'mine'}
+          />
+          <Stat label="Completed" value={data.tracks.filter(isCompleted).length} icon="award" onClick={() => setFilter('completed')} pressed={filter === 'completed'} />
+        </div>
+      )}
       {data && data.yourActions > 0 && (
         <p className="journey-summary">
           <strong>{data.yourActions}</strong> {data.yourActions === 1 ? 'item is' : 'items are'} waiting on you.
         </p>
       )}
+      {data && data.tracks.length > 0 && !shown.length && <Empty>{filter === 'mine' ? 'No actions pending for you.' : 'Nothing completed yet.'}</Empty>}
       <div className="journeys">
-        {data?.tracks.map((track) => (
+        {shown.map((track) => (
           <TrackView key={track.id} track={track} withChat unread={cardUnread(track, unread.data, user?.role)} onChatClosed={refreshUnread} />
         ))}
       </div>

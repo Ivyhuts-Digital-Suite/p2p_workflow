@@ -102,9 +102,24 @@ export function DashboardPage() {
       {canApprovePayments && <PaymentApprovals />}
       {poSummary.data && (
         <div className="stats">
-          <Stat label="Active POs" value={<Link to="/purchase-orders">{poSummary.data.active}</Link>} />
-          <Stat label="Past POs" value={<Link to="/purchase-orders">{poSummary.data.past}</Link>} />
-          <Stat label="Waiting for my approval" value={<Link to="/purchase-orders">{poSummary.data.pendingMyApproval}</Link>} />
+          <Stat
+            label="Active POs"
+            icon="orders"
+            value={<Link to="/purchase-orders">{poSummary.data.active}</Link>}
+            hint={
+              poSummary.data.active + poSummary.data.past
+                ? `${Math.round((poSummary.data.active / (poSummary.data.active + poSummary.data.past)) * 100)}% of all POs still open`
+                : 'No purchase orders yet'
+            }
+          />
+          <Stat label="Past POs" icon="archive" value={<Link to="/purchase-orders">{poSummary.data.past}</Link>} hint={poSummary.data.past === 1 ? '1 closed or cancelled' : `${poSummary.data.past} closed or cancelled`} />
+          <Stat
+            label="Waiting for my approval"
+            icon="approval"
+            value={<Link to="/purchase-orders">{poSummary.data.pendingMyApproval}</Link>}
+            hint={poSummary.data.pendingMyApproval ? 'Needs your decision' : 'Nothing waiting on you'}
+            attention={poSummary.data.pendingMyApproval > 0}
+          />
         </div>
       )}
       <Card title="Pulse Save flow">
