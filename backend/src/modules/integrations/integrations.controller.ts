@@ -2,7 +2,9 @@ import { Request, Response } from 'express';
 import { currentUser } from '../../middleware/auth';
 import { Vendor } from '../../models/Vendor';
 import { GoogleKind } from '../../services/googleGateway.service';
-import { checkGmailNow, disconnect, finishConsent, integrationStatus, landingUrl, recordAudit, saveKnownAddresses, startConsent } from '../../services/integrations.service';
+import { migrateGrnPhotos } from '../../services/driveStorage.service';
+import { disconnect, finishConsent, integrationStatus, landingUrl, recordAudit, saveKnownAddresses, startConsent } from '../../services/integrations.service';
+import { syncMailbox } from '../../services/mailSync.service';
 import { ApiError } from '../../utils/ApiError';
 import { asyncHandler } from '../../utils/asyncHandler';
 
@@ -29,9 +31,20 @@ export const callback = (kind: GoogleKind) =>
 
 const asText = (value: unknown) => (typeof value === 'string' ? value : undefined);
 
+/** Check Mail Now: a real sync of new mail, then the refreshed status. */
 export const checkNow = asyncHandler(async (_req, res) => {
-  await checkGmailNow();
-  res.json(await integrationStatus());
+  const result = await syncMailbox({ force: true });
+  if (result.status === 'not_connected') throw ApiError.unprocessable('Gmail is not connected');
+  if (result.status === 'reconnect') throw ApiError.conflict('Gmail access was revoked or has expired. Reconnect Gmail.');
+  if (result.status === 'failed') throw new ApiError(502, 'Could not reach Gmail right now. Try again in a moment.');
+  res.json({ ...(await integrationStatus()), sync: result });
+});
+
+/** Moves a batch of stored GRN photos into Drive. Run again until nothing remains. */
+export const migratePhotos = asyncHandler(async (req, res) => {
+  const result = await migrateGrnPhotos(10);
+  await recordAudit(currentUser(req).id, 'integrations.drive.migrate-photos', 'POST', '/api/admin/integrations/drive/migrate-photos', `${result.photos} photos from ${result.grns} GRNs moved`);
+  res.json({ ...result, status: await integrationStatus() });
 });
 
 export const disconnectIntegration = asyncHandler(async (req, res) => {

@@ -17,6 +17,7 @@
     "test:e2e": "cd backend && tsx scripts/e2e.ts"
   },
   "dependencies": {
+    "@vercel/functions": "^2.2.13",
     "axios": "1.7.9",
     "bcryptjs": "2.4.3",
     "cors": "2.8.5",

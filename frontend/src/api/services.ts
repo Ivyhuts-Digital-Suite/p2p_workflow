@@ -13,6 +13,10 @@ import type {
   GoodsReceipt,
   InternalRegistration,
   IntegrationStatus,
+  MailCategory,
+  MailLinkKind,
+  MailList,
+  MailMessage,
   KnownAddress,
   InventoryItem,
   Invoice,
@@ -95,7 +99,28 @@ export const integrationsApi = {
   checkNow: () => data<IntegrationStatus>(api.post('/admin/integrations/gmail/check-now')),
   disconnect: (kind: 'gmail' | 'drive') => data<IntegrationStatus>(api.post(`/admin/integrations/${kind}/disconnect`)),
   saveAddresses: (addresses: KnownAddress[]) => data<{ knownAddresses: KnownAddress[] }>(api.put('/admin/settings/known-addresses', { addresses })),
+  migratePhotos: () => data<{ grns: number; photos: number; remaining: number; failed: number; status: IntegrationStatus }>(api.post('/admin/integrations/drive/migrate-photos')),
 };
+
+export const mailApi = {
+  list: (params: Record<string, string>) => data<MailList>(api.get('/mail', { params })),
+  get: (id: string) => data<MailMessage>(api.get(`/mail/${id}`)),
+  thread: (threadId: string) => data<MailMessage[]>(api.get(`/mail/thread/${encodeURIComponent(threadId)}`)),
+  forRecord: (ids: { pr?: string; rfq?: string; po?: string }) => data<MailMessage[]>(api.get('/mail/record', { params: ids })),
+  sync: () => data<{ status: string; saved: number; more: boolean; lastSyncAt: string | null }>(api.post('/mail/sync')),
+  link: (id: string, kind: MailLinkKind, recordId: string) => data<MailMessage>(api.post(`/mail/${id}/link`, { kind, id: recordId })),
+  linkNumber: (id: string, number: string) => data<MailMessage>(api.post(`/mail/${id}/link`, { number })),
+  unlink: (id: string, kind: MailLinkKind) => data<MailMessage>(api.post(`/mail/${id}/unlink`, { kind })),
+  setStatus: (id: string, status: MailMessage['status']) => data<MailMessage>(api.post(`/mail/${id}/status`, { status })),
+  setCategory: (id: string, category: MailCategory) => data<MailMessage>(api.post(`/mail/${id}/category`, { category })),
+  reclassify: (id: string) => data<MailMessage>(api.post(`/mail/${id}/reclassify`)),
+  saveToDrive: (id: string, attachmentId: string) => data<MailMessage>(api.post(`/mail/${id}/attachments/${attachmentId}/drive`)),
+  /** The file, as a download: attachments are never opened inside the app. */
+  download: (id: string, attachmentId: string) => api.get<Blob>(`/mail/${id}/attachments/${attachmentId}`, { responseType: 'blob' }).then((r) => r.data),
+};
+
+/** An image the API serves only to signed-in users (a GRN photo kept in Drive). */
+export const fetchImage = (path: string) => api.get<Blob>(path.replace(/^\/api/, ''), { responseType: 'blob' }).then((r) => r.data);
 
 export const vendorApi = {
   list: (params?: Record<string, string>) => data<Vendor[]>(api.get('/vendors', { params })),

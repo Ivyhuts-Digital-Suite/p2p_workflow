@@ -6,5 +6,6 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api" },
     { "source": "/((?!api/|assets/).*)", "destination": "/index.html" }
-  ]
+  ],
+  "crons": [{ "path": "/api/cron/mail", "schedule": "0 3 * * *" }]
 }

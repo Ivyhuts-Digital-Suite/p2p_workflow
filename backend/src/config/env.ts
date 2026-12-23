@@ -63,6 +63,19 @@ export const env = {
   /** 64 hex characters (32 bytes). Encrypts the saved Google refresh tokens; keep it identical wherever the database is shared. */
   integrationEncryptionKey: trimmed(process.env.INTEGRATION_ENCRYPTION_KEY),
   driveFolderName: trimmed(process.env.DRIVE_FOLDER_NAME) ?? 'Pulse Save Documents',
-  /** off | gmail. Only recorded for now; sending and receiving arrive in a later phase. */
-  emailProvider: trimmed(process.env.EMAIL_PROVIDER)?.toLowerCase() ?? 'off',
+  /** off | gmail. With gmail, workflow events send email from the connected Gmail account; anything else sends nothing. */
+  emailProvider: trimmed(process.env.EMAIL_PROVIDER)?.toLowerCase() === 'gmail' ? 'gmail' : 'off',
+  /** The sender name on workflow emails */
+  emailFromName: trimmed(process.env.EMAIL_FROM_NAME) ?? 'Pulse Save',
+  /** The address put in workflow emails for links back to the app. Falls back to the Vercel production domain. */
+  publicAppUrl: stripSlash(trimmed(process.env.APP_BASE_URL) ?? vercelProductionUrl ?? (onVercel ? '' : (process.env.CLIENT_ORIGIN ?? 'http://localhost:5174'))),
+  /** Vercel sends it as a bearer token on its cron calls. Without it the cron routes refuse every call. */
+  cronSecret: trimmed(process.env.CRON_SECRET),
+  /** Optional. Without it, incoming mail is sorted by the built-in rules only. */
+  geminiApiKey: trimmed(process.env.GEMINI_API_KEY),
+  geminiModel: trimmed(process.env.GEMINI_MODEL) ?? 'gemini-3.8-flash',
+  /** How far back the first Gmail sync reaches */
+  mailSyncInitialDays: Math.max(1, Number(process.env.MAIL_SYNC_INITIAL_DAYS ?? 7) || 7),
+  /** Messages fetched per sync run, so one run stays well inside a serverless time limit */
+  mailSyncMaxMessages: Math.min(100, Math.max(1, Number(process.env.MAIL_SYNC_MAX_MESSAGES ?? 25) || 25)),
 };

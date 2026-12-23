@@ -27,6 +27,13 @@ export interface IIntegrationSettings {
   /** Gmail push is not started yet; it arrives with the mail poller */
   gmailPushStatus: 'NOT_STARTED' | 'ACTIVE' | 'ERROR';
   gmailNeedsReconnect: boolean;
+  /** Where the last complete sync got to in the mailbox's change history. Empty until the first full sync. */
+  gmailHistoryId?: string;
+  gmailLastSyncAt?: Date;
+  /** One sync at a time across every server instance; expires on its own if an instance dies mid-sync */
+  gmailSyncLockUntil?: Date;
+  /** A short code for the last failed sync, cleared by the next good one. Never a token or a message. */
+  gmailLastSyncError?: string;
   driveEmail?: string;
   driveRefreshTokenEncrypted?: string;
   driveFolderId?: string;
@@ -62,6 +69,10 @@ const integrationSettingsSchema = new Schema<IIntegrationSettings>(
     gmailLastCheckedAt: Date,
     gmailPushStatus: { type: String, enum: ['NOT_STARTED', 'ACTIVE', 'ERROR'], default: 'NOT_STARTED' },
     gmailNeedsReconnect: { type: Boolean, default: false },
+    gmailHistoryId: String,
+    gmailLastSyncAt: Date,
+    gmailSyncLockUntil: Date,
+    gmailLastSyncError: String,
     driveEmail: String,
     driveRefreshTokenEncrypted: { type: String, select: false },
     driveFolderId: String,

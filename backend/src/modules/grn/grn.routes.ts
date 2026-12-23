@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ROLES } from '../../constants/roles';
 import { authenticate, authorize } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
+import { bodyId, notifyAfter } from '../../services/notify.service';
 import * as ctrl from './grn.controller';
 import { createGrnSchema, createReturnSchema, dispatchReturnSchema } from './grn.validation';
 
@@ -18,7 +19,8 @@ router.get('/returns', authorize(ROLES.STORE, ROLES.PROCUREMENT, ROLES.FINANCE, 
 router.post('/returns/:id/dispatch', store, validate(dispatchReturnSchema), ctrl.dispatchReturn);
 router.get('/', authorize(ROLES.STORE, ROLES.PROCUREMENT, ROLES.FINANCE, ROLES.VENDOR), ctrl.listGrns);
 router.get('/:id', authorize(ROLES.STORE, ROLES.PROCUREMENT, ROLES.FINANCE, ROLES.VENDOR), ctrl.getGrn);
-router.post('/', store, validate(createGrnSchema), ctrl.createGrn);
+router.get('/:id/photos/:n', authorize(ROLES.STORE, ROLES.PROCUREMENT, ROLES.FINANCE, ROLES.VENDOR), ctrl.grnPhoto);
+router.post('/', store, validate(createGrnSchema), notifyAfter('goodsReceipt', bodyId), ctrl.createGrn);
 router.post('/:id/returns', store, validate(createReturnSchema), ctrl.createReturn);
 
 export default router;

@@ -219,6 +219,72 @@ p2p_workflow/
 - `GET {url}/payouts/{reference}` answers the same way, for the status check.
 - `POST /api/treasury/payments/webhook` takes `{ reference, status: "SUCCESS" | "FAILED", utr?, failureReason?, amount? }` with `X-Bank-Signature`, the hex HMAC-SHA256 of the raw body. It is safe to repeat. A report for an earlier attempt, or a success on a payment already marked failed, isn't applied and is logged for manual reconciliation.
 
+## Email, Mailbox and Google Drive
+
+An Admin connects one Gmail account and one Google Drive account under **Settings** (Admin only). Refresh tokens are stored encrypted with `INTEGRATION_ENCRYPTION_KEY`, and the consent link is signed and works only once. Only the Admin manages the connections and the list of known addresses.
+
+**Receiving mail.** Vercel can't run a background poller, so mail is synced on demand:
+- when someone opens the **Mailbox**;
+- every 60 seconds while it is open and visible;
+- on **Check now** (Mailbox) or **Check Mail Now** (Settings);
+- by the daily cron (`/api/cron/mail`, 03:00 UTC, which is as often as the Hobby plan allows).
+
+How a sync behaves:
+- An automatic sync is skipped if one ran in the last 30 seconds.
+- One run fetches at most `MAIL_SYNC_MAX_MESSAGES` messages in about 8 seconds, then picks up where it left off using Gmail's change history.
+- A lock in MongoDB keeps two instances from syncing at once. The local server and Vercel share the database, so a message is never imported twice.
+- The first sync reaches back `MAIL_SYNC_INITIAL_DAYS` days. Sent mail, drafts, spam and trash are skipped.
+
+**Matching.** Each message is linked to its records, most certain first:
+1. A reply to an email Pulse Save sent, recognised by its `In-Reply-To` or `References` header.
+2. A document number in the subject (`PR-`, `RFQ-`, `PO-`, `INV-`, `MW-GRN-`), but only when Gmail verified the sender (DMARC, or DKIM or SPF for the From domain) and the sender belongs on that document: staff, the document's vendor, or a vendor invited to the RFQ.
+3. The sender's address alone (a known address, a vendor's email, a user account), also only when verified.
+
+Anything less certain becomes a **suggestion** that a person confirms. This covers an unverified sender, or a number mentioned only in the body. Mail is stored and shown as plain text only. Attachments are kept as details, and always download as files, never opened in the page.
+
+**Sorting.** Built-in keyword and attachment rules sort mail into Quote, Invoice, Delivery / GRN, Query, Spam or Other. Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`) is asked only when the rules are unsure. It gets the sender, subject, attachment names and the first 4,000 characters of the body, and can only *suggest* links. If Gemini fails, the rules decide and a later sync retries once. People can change the category, re-classify, link by typing a document number, unlink, mark reviewed or dismiss.
+
+**Who sees the Mailbox:**
+
+| Role | Mailbox |
+|---|---|
+| Procurement, Finance, Admin | All mail; can link, sort, review and save attachments to Drive |
+| Auditor | All mail, read-only |
+| Store | Only mail linked to a purchase order, read-only |
+| Requester, HOD, Vendor | No Mailbox |
+
+**Workflow emails** (`EMAIL_PROVIDER=gmail`; off by default). They are sent from the connected Gmail account, one Gmail thread per record and audience, with the same subject on every message in a thread:
+
+| Event | Sent to | Journey step |
+|---|---|---|
+| PR raised or edited (each approval level) | The approver: the department's HOD, or Finance | HOD approval / Finance approval |
+| PR approved | The requester, and Procurement | approval step / RFQ published |
+| PR rejected | The requester | PR raised |
+| RFQ published | Each invited vendor on their own; every approved vendor for an open tender | RFQ published (vendor: RFQ received) |
+| PO waiting on approval | The approver | PO generated |
+| PO issued | The vendor | PO generated (vendor: PO received) |
+| GRN recorded | The vendor: received, accepted and rejected | Goods receipt & inspection |
+| Invoice submitted | Finance | Invoice verification & 3-way match |
+| Invoice rejected | The vendor, with the reason | Invoice |
+| Payment released | The vendor: a remittance advice | Payment release |
+
+How sending works:
+- Each email is saved first, with a unique key so a retried request never sends twice.
+- It is sent after the response, kept alive on Vercel with `waitUntil`.
+- A failed send is retried by the next sync or the cron, up to five attempts. Email never affects the workflow itself.
+- Vendor emails name no staff and show no budgets.
+- Each sent email shows as "Email sent to …" on its journey step. A vendor sees only the emails sent to their own company.
+- The journey card's conversation window has an **Emails** tab for the Mailbox roles.
+- Links in emails use `APP_BASE_URL`, so set it to `https://pulsesave.ivyhuts.com` on Vercel.
+
+Gmail allows about 500 sent messages a day on a personal account, and 2,000 on Workspace.
+
+**Google Drive.** With Drive connected:
+- New GRN photos and the attachments of linked mail are saved in the `DRIVE_FOLDER_NAME` folder. MongoDB keeps only each file's Drive id and details. Attachments over 15 MB stay in Gmail.
+- Drive files made by the app are private, so photos are streamed through `GET /api/grn/:id/photos/:n` with the usual GRN access rules.
+- If Drive fails, the GRN is still recorded and its photos stay in the database. Without Drive connected, photos are stored as before.
+- **Settings > Move them to Drive** moves the photos of older GRNs in batches, and is safe to run again. The daily cron also moves a few.
+
 ## API overview
 
 All routes are under `/api` and need `Authorization: Bearer <token>`, except `/auth/login`, `/auth/signup-options`, `/auth/register-vendor`, `/auth/register-internal` and `/health`.
@@ -243,6 +309,13 @@ GET|POST /invoices                  POST /invoices/:id/match|book|reject|excepti
 GET /treasury/queue                 POST /treasury/invoices/:id/verify-tax
 GET /treasury/payments|payments/my-approvals
 POST /treasury/payments/:id/approve|reject|release|retry|check-status   POST /treasury/payments/webhook
+GET /grn/:id/photos/:n              GET /mail?q=&direction=&category=&status=&linked=&unread=&attachments=&unverified=&from=&to=&sync=1
+GET /mail/:id|thread/:threadId|record?pr=&rfq=&po=                     POST /mail/sync
+GET /mail/:id/attachments/:attId    POST /mail/:id/attachments/:attId/drive
+POST /mail/:id/link|unlink|status|category|reclassify
+GET /admin/settings/integrations    PUT /admin/settings/known-addresses GET /admin/integrations/gmail|drive/connect (public: .../callback)
+POST /admin/integrations/gmail/check-now   POST /admin/integrations/drive/migrate-photos   POST /admin/integrations/gmail|drive/disconnect
+GET /cron/mail                      (Vercel cron only: Authorization: Bearer CRON_SECRET)
 ```
 
 ## Checking a deployment
@@ -259,4 +332,4 @@ Open `/api/health` on the deployed site. With `"db":"up"` the backend is connect
 
 - **Transactions:** multi-document updates (GRN + PO + inventory, payment + invoice + budget) are done in a careful order, with conditional updates and optimistic concurrency. On a MongoDB replica set, wrap them in `session.withTransaction()`.
 - **Tax tables:** TDS rates and thresholds change every year with the Finance Act. Move `TDS_SECTIONS` into the database, and validate GSTINs against the GST portal API.
-- **Still to build:** file attachments (quotes, invoices, delivery challans, licences), notifications, scheduled auto-close of RFQs at `closeAt`, budget roll-over between fiscal years, the Sec 194Q annual threshold, returns of released stock, notes after tax verification, and pagination on list endpoints.
+- **Still to build:** uploading files directly in the app (quotes, invoices, delivery challans, licences; email attachments and GRN photos already go to Drive), in-app notifications, scheduled auto-close of RFQs at `closeAt`, budget roll-over between fiscal years, the Sec 194Q annual threshold, returns of released stock, notes after tax verification, and pagination on list endpoints.

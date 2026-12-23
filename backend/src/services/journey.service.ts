@@ -14,6 +14,7 @@ import {
   SERVICE_ENTRY_STATUS,
 } from '../constants/status';
 import { Bid } from '../models/Bid';
+import { EmailMessage, IEmailMessage } from '../models/EmailMessage';
 import { Invoice, InvoiceDocument } from '../models/Invoice';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
 import { IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
@@ -69,6 +70,8 @@ export interface JourneyStep {
   detail?: string;
   /** When bidding ends, or when it closed */
   deadline?: StepDeadline;
+  /** Workflow emails sent at this step, by who they went to ("the vendor", "HOD") */
+  emails?: { to: string; count: number; at: Date }[];
 }
 
 export interface JourneyTrack {
@@ -88,6 +91,8 @@ export interface JourneyTrack {
   prId?: string;
   /** The RFQ behind this track, for the vendor conversations on it */
   rfqId?: string;
+  /** The PO behind this track, once there is one */
+  poId?: string;
   startedAt: Date;
 }
 
@@ -439,7 +444,7 @@ function poTrack(po: PurchaseOrderDocument, pr: PurchaseRequisitionDocument | un
   // A PO's title is its RFQ title; its description the RFQ description, or the requisition's justification.
   const title = rfq?.title || pr?.title || po.poNumber;
   const description = rfq?.description || pr?.justification;
-  return { ...toTrack(po._id.toString(), po.poNumber, title, steps, user, 'Complete', createdAt(po), description), prId: pr?._id.toString(), rfqId: po.rfq.toString() };
+  return { ...toTrack(po._id.toString(), po.poNumber, title, steps, user, 'Complete', createdAt(po), description), prId: pr?._id.toString(), rfqId: po.rfq.toString(), poId: po._id.toString() };
 }
 
 function prTrack(pr: PurchaseRequisitionDocument, rfq: RfqDocument | undefined, at: Directory, user: AuthUser, bids = 0) {
@@ -559,13 +564,58 @@ async function vendorTracks(user: AuthUser): Promise<JourneyTrack[]> {
     }
     // From the moment they are selected, the vendor joins the order's conversation (the PR behind the RFQ and PO).
     const orderPr = prByRfq.get(key) ?? (issued && po && po.status !== PO_STATUS.CANCELLED ? po.requisitions[0]?.toString() : undefined);
-    tracks.push({ ...toTrack(key, issued && po ? po.poNumber : rfq.rfqNumber, rfq.title, steps, user, 'Complete', createdAt(rfq), rfq.description), rfqId: key, prId: orderPr });
+    tracks.push({ ...toTrack(key, issued && po ? po.poNumber : rfq.rfqNumber, rfq.title, steps, user, 'Complete', createdAt(rfq), rfq.description), rfqId: key, prId: orderPr, poId: po?._id.toString() });
   }
   return mostRelevant(tracks);
 }
 
+/** On a vendor's own track, a step can have another name than on the buyer's. */
+const VENDOR_STEP: Record<string, string> = { 'RFQ published': 'RFQ received', 'PO generated': 'PO received' };
+
+/**
+ * Adds "email sent" breadcrumbs to each step: the workflow emails linked to the track's PR, RFQ or PO.
+ * A vendor sees only the emails sent to their own company; staff see every email on the record.
+ */
+export async function attachEmails(tracks: JourneyTrack[], user: AuthUser): Promise<JourneyTrack[]> {
+  const ids = (pick: (t: JourneyTrack) => string | undefined) => [...new Set(tracks.map(pick).filter((v): v is string => !!v))].map((v) => new Types.ObjectId(v));
+  const or = [
+    { 'links.purchaseRequisition': { $in: ids((t) => t.prId) } },
+    { 'links.rfq': { $in: ids((t) => t.rfqId) } },
+    { 'links.purchaseOrder': { $in: ids((t) => t.poId) } },
+  ];
+  const filter: FilterQuery<IEmailMessage> = { direction: 'OUT', sendStatus: 'SENT', $or: or };
+  if (user.role === ROLES.VENDOR) Object.assign(filter, { audience: 'VENDOR', 'links.vendor': user.vendor });
+  const sent = tracks.length ? await EmailMessage.find(filter).select('links journeyStep audienceLabel sentAt').sort({ sentAt: 1 }).limit(500) : [];
+  if (!sent.length) return tracks;
+  return tracks.map((track) => {
+    const mine = sent.filter(
+      (m) =>
+        (track.poId && m.links?.purchaseOrder?.toString() === track.poId) ||
+        (track.rfqId && m.links?.rfq?.toString() === track.rfqId) ||
+        (track.prId && m.links?.purchaseRequisition?.toString() === track.prId),
+    );
+    if (!mine.length) return track;
+    const steps = track.steps.map((step) => {
+      const here = mine.filter((m) => m.journeyStep && (user.role === ROLES.VENDOR ? VENDOR_STEP[m.journeyStep] ?? m.journeyStep : m.journeyStep) === step.label);
+      if (!here.length) return step;
+      const byAudience = new Map<string, { to: string; count: number; at: Date }>();
+      for (const m of here) {
+        const to = m.audienceLabel ?? 'recipients';
+        const entry = byAudience.get(to) ?? { to, count: 0, at: m.sentAt! };
+        entry.count++;
+        if (m.sentAt && m.sentAt > entry.at) entry.at = m.sentAt;
+        byAudience.set(to, entry);
+      }
+      return { ...step, emails: [...byAudience.values()] };
+    });
+    return { ...track, steps };
+  });
+}
+
 export async function buildJourney(user: AuthUser) {
-  const tracks = user.role === ROLES.VENDOR ? await vendorTracks(user) : await internalTracks(user);
+  const built = user.role === ROLES.VENDOR ? await vendorTracks(user) : await internalTracks(user);
+  // Breadcrumbs are a nicety: a failure to load them never breaks the journey.
+  const tracks = await attachEmails(built, user).catch(() => built);
   return { tracks, yourActions: tracks.filter((t) => t.yourAction).length };
 }
 

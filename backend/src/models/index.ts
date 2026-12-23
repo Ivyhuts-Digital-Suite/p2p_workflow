@@ -3,6 +3,7 @@ export * from './Bid';
 export * from './Counter';
 export * from './Department';
 export * from './DoaRule';
+export * from './EmailMessage';
 export * from './GoodsReceipt';
 export * from './IntegrationSettings';
 export * from './InventoryItem';

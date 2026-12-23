@@ -21,6 +21,7 @@ export const NAV_ITEMS: NavItem[] = [
   { path: '/invoices', label: 'Invoices', roles: ['FINANCE', 'AUDITOR', 'VENDOR'] },
   { path: '/treasury', label: 'Finance', roles: ['FINANCE', 'AUDITOR'] },
   { path: '/vendor/profile', label: 'Company Profile', roles: ['VENDOR'], vendorOnly: true },
+  { path: '/mailbox', label: 'Mailbox', roles: ['PROCUREMENT', 'FINANCE', 'STORE', 'AUDITOR'] },
   { path: '/audit', label: 'Audit & Compliance', roles: ['AUDITOR'] },
   { path: '/admin', label: 'Administration', roles: ['ADMIN', 'AUDITOR'] },
   { path: '/settings', label: 'Settings', roles: ['ADMIN'] },

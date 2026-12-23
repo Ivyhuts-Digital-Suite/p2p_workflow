@@ -1,3 +1,4 @@
+import { AuthImage } from '../../components/AuthImage';
 import { Fragment, FormEvent, useState } from 'react';
 import { grnApi } from '../../api/services';
 import { askReason, Modal } from '../../components/overlays';
@@ -99,7 +100,7 @@ function GrnPhotoViewer({ grn, onClose }: { grn: GoodsReceipt; onClose: () => vo
         )}
       </div>
       <div className="photo-viewer">
-        <img
+        <AuthImage
           src={photos[index]}
           alt={`Delivery photo ${index + 1} for ${grn.grnNumber}`}
           style={{ width: `${zoom * 100}%`, cursor: zoom > ZOOM_MIN ? 'zoom-out' : 'zoom-in' }}
@@ -110,7 +111,7 @@ function GrnPhotoViewer({ grn, onClose }: { grn: GoodsReceipt; onClose: () => vo
         <div className="photo-thumbs">
           {photos.map((src, i) => (
             <button key={i} type="button" className={`photo-thumb-pick${i === index ? ' active' : ''}`} onClick={() => show(i)} aria-label={`Show photo ${i + 1}`}>
-              <img src={src} alt="" />
+              <AuthImage src={src} alt="" />
             </button>
           ))}
         </div>
@@ -230,7 +231,7 @@ export function GoodsReceiptPage() {
                           {!!g.photos?.length && (
                             <div className="photo-thumbs photo-thumbs-large">
                               {g.photos.map((src, index) => (
-                                <img key={index} src={src} alt={`Delivery photo ${index + 1} for ${g.grnNumber}`} />
+                                <AuthImage key={index} src={src} alt={`Delivery photo ${index + 1} for ${g.grnNumber}`} />
                               ))}
                             </div>
                           )}

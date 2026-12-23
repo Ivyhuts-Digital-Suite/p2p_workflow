@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ROLES } from '../../constants/roles';
 import { authenticate, authorize } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
+import { notifyAfter } from '../../services/notify.service';
 import * as ctrl from './treasury.controller';
 import { paymentDecisionSchema, paymentRejectionSchema, releasePaymentSchema, verifyTaxSchema, webhookSchema } from './treasury.validation';
 
@@ -19,8 +20,8 @@ router.get('/payments', authorize(ROLES.FINANCE, ROLES.VENDOR), ctrl.listPayment
 router.get('/payments/my-approvals', authorize(ROLES.HOD, ROLES.FINANCE), ctrl.myPaymentApprovals);
 router.post('/payments/:id/approve', authorize(ROLES.HOD), validate(paymentDecisionSchema), ctrl.approvePayment);
 router.post('/payments/:id/reject', authorize(ROLES.HOD), validate(paymentRejectionSchema), ctrl.rejectPayment);
-router.post('/payments/:id/release', authorize(ROLES.FINANCE), validate(releasePaymentSchema), ctrl.releasePayment);
-router.post('/payments/:id/retry', authorize(ROLES.FINANCE), validate(releasePaymentSchema), ctrl.retryPayment);
+router.post('/payments/:id/release', authorize(ROLES.FINANCE), validate(releasePaymentSchema), notifyAfter('payment'), ctrl.releasePayment);
+router.post('/payments/:id/retry', authorize(ROLES.FINANCE), validate(releasePaymentSchema), notifyAfter('payment'), ctrl.retryPayment);
 router.post('/payments/:id/check-status', authorize(ROLES.FINANCE), ctrl.checkPaymentStatus);
 
 export default router;

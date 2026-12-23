@@ -3,6 +3,7 @@ import jwt from 'jsonwebtoken';
 import { env } from '../config/env';
 import { ROLES } from '../constants/roles';
 import { AuditLog } from '../models/AuditLog';
+import { GoodsReceipt } from '../models/GoodsReceipt';
 import { IKnownAddress, IntegrationSettings, IntegrationSettingsDocument } from '../models/IntegrationSettings';
 import { User } from '../models/User';
 import { ApiError } from '../utils/ApiError';
@@ -63,6 +64,46 @@ async function savedRefreshToken(kind: GoogleKind): Promise<string | null> {
   }
 }
 
+/** Short-lived access tokens, kept per instance so a sync run asks Google once, not once per message. */
+const accessCache = new Map<GoogleKind, { token: string; until: number }>();
+export const resetAccessCache = () => accessCache.clear();
+/** Drops a cached access token Google has refused (revoked early), so the next call refreshes it. */
+export const forgetAccessToken = (kind: GoogleKind) => accessCache.delete(kind);
+
+/**
+ * An access token for the connected Gmail or Drive account. Throws GoogleError('not_connected') when there
+ * is no usable connection; a revoked one is recorded as needing a reconnect.
+ */
+export async function accessTokenFor(kind: GoogleKind): Promise<string> {
+  const cached = accessCache.get(kind);
+  if (cached && cached.until > Date.now()) return cached.token;
+  const settings = await loadSettings();
+  const connected = kind === 'gmail' ? settings.gmailConnectedAt && !settings.gmailNeedsReconnect : settings.driveConnectedAt && !settings.driveNeedsReconnect;
+  if (!connected) throw new GoogleError('not_connected');
+  const refreshToken = await savedRefreshToken(kind);
+  if (!refreshToken) {
+    await IntegrationSettings.updateOne({ key: 'default' }, { $set: { [NEEDS_RECONNECT[kind]]: true } });
+    throw new GoogleError('invalid_grant');
+  }
+  try {
+    const token = await withTimeout(gateway().accessToken(refreshToken), 8000);
+    accessCache.set(kind, { token, until: Date.now() + 45 * 60_000 });
+    return token;
+  } catch (err) {
+    if (err instanceof GoogleError && err.reauthRequired) {
+      await IntegrationSettings.updateOne({ key: 'default' }, { $set: { [NEEDS_RECONNECT[kind]]: true } });
+      if (kind === 'drive') resetDriveCache();
+    }
+    throw err;
+  }
+}
+
+/** Whether Drive is connected and usable, without calling Google. */
+export async function driveReady(): Promise<{ folderId: string } | null> {
+  const s = await loadSettings();
+  return s.driveConnectedAt && !s.driveNeedsReconnect && s.driveFolderId ? { folderId: s.driveFolderId } : null;
+}
+
 // ---- Status ------------------------------------------------------------------------------------
 
 const SIX_HOURS = 6 * 60 * 60 * 1000;
@@ -114,11 +155,14 @@ export async function integrationStatus() {
     configured: missing.length === 0,
     missingConfig: missing,
     emailProvider: env.emailProvider,
+    geminiConfigured: !!env.geminiApiKey,
     gmail: {
       connected: !!s.gmailConnectedAt,
       email: s.gmailEmail ?? null,
       connectedAt: s.gmailConnectedAt ?? null,
       lastCheckedAt: s.gmailLastCheckedAt ?? null,
+      lastSyncAt: s.gmailLastSyncAt ?? null,
+      lastSyncError: s.gmailLastSyncError ?? null,
       pushStatus: s.gmailPushStatus,
       needsReconnect: s.gmailNeedsReconnect,
     },
@@ -128,6 +172,8 @@ export async function integrationStatus() {
       folderName: s.driveFolderName ?? env.driveFolderName,
       connectedAt: s.driveConnectedAt ?? null,
       needsReconnect: drive.needsReconnect,
+      /** GRNs whose photos are still stored in the database rather than Drive */
+      grnsWithStoredPhotos: await GoodsReceipt.countDocuments({ 'photos.0': { $exists: true } }),
     },
     knownAddresses: s.knownAddresses.map(addressView),
   };
@@ -193,7 +239,8 @@ export async function finishConsent(kind: GoogleKind, query: { code?: string; st
         { key: 'default' },
         {
           $set: { gmailEmail: email, gmailRefreshTokenEncrypted: encryptSecret(tokens.refreshToken, TOKEN_FIELD.gmail), gmailScopes: tokens.scopes, gmailConnectedAt: now, gmailNeedsReconnect: false, gmailPushStatus: 'NOT_STARTED' },
-          $unset: { gmailLastCheckedAt: '' },
+          // A new connection starts its sync afresh; messages already saved are skipped.
+          $unset: { gmailLastCheckedAt: '', gmailHistoryId: '', gmailLastSyncError: '' },
         },
       );
     } else {
@@ -208,6 +255,7 @@ export async function finishConsent(kind: GoogleKind, query: { code?: string; st
       );
       resetDriveCache();
     }
+    accessCache.delete(kind);
     await recordAudit(adminId, `integrations.${kind}.callback`, 'GET', `/api/admin/integrations/${kind}/callback`, 'Connected');
     return 'connected';
   } catch (err) {
@@ -217,28 +265,8 @@ export async function finishConsent(kind: GoogleKind, query: { code?: string; st
   }
 }
 
-// ---- Check now, disconnect, known addresses ---------------------------------------------------------
-
-/** Confirms the saved Gmail connection still works, then records the time. Real mail checking arrives with the poller. */
-export async function checkGmailNow(): Promise<void> {
-  const s = await loadSettings();
-  if (!s.gmailConnectedAt) throw ApiError.unprocessable('Gmail is not connected');
-  if (s.gmailLastCheckedAt && Date.now() - s.gmailLastCheckedAt.getTime() < 5000) return;
-  const flagReconnect = async () => {
-    await IntegrationSettings.updateOne({ key: 'default' }, { $set: { gmailNeedsReconnect: true } });
-    return ApiError.conflict('Gmail access was revoked or has expired. Reconnect Gmail.');
-  };
-  const refreshToken = await savedRefreshToken('gmail');
-  if (!refreshToken) throw await flagReconnect();
-  try {
-    const accessToken = await gateway().accessToken(refreshToken);
-    const email = await gateway().gmailAddress(accessToken);
-    await IntegrationSettings.updateOne({ key: 'default' }, { $set: { gmailEmail: email, gmailLastCheckedAt: new Date(), gmailNeedsReconnect: false } });
-  } catch (err) {
-    if (err instanceof GoogleError && err.reauthRequired) throw await flagReconnect();
-    throw new ApiError(502, 'Could not reach Gmail right now. Try again in a moment.');
-  }
-}
+// ---- Disconnect, known addresses ---------------------------------------------------------------------
+// Check Mail Now is a real sync: see mailSync.service.
 
 /** Revokes the token at Google (best effort) and removes the connection. The Drive folder itself is left alone. */
 export async function disconnect(kind: GoogleKind): Promise<void> {
@@ -246,9 +274,13 @@ export async function disconnect(kind: GoogleKind): Promise<void> {
   if (refreshToken) await gateway().revoke(refreshToken).catch(() => undefined);
   const cleared =
     kind === 'gmail'
-      ? { $set: { gmailScopes: [], gmailNeedsReconnect: false, gmailPushStatus: 'NOT_STARTED' }, $unset: { gmailEmail: '', gmailRefreshTokenEncrypted: '', gmailConnectedAt: '', gmailLastCheckedAt: '' } }
+      ? {
+          $set: { gmailScopes: [], gmailNeedsReconnect: false, gmailPushStatus: 'NOT_STARTED' },
+          $unset: { gmailEmail: '', gmailRefreshTokenEncrypted: '', gmailConnectedAt: '', gmailLastCheckedAt: '', gmailHistoryId: '', gmailSyncLockUntil: '', gmailLastSyncError: '' },
+        }
       : { $set: { driveNeedsReconnect: false }, $unset: { driveEmail: '', driveRefreshTokenEncrypted: '', driveFolderId: '', driveFolderName: '', driveConnectedAt: '' } };
   await IntegrationSettings.updateOne({ key: 'default' }, cleared);
+  accessCache.delete(kind);
   if (kind === 'drive') resetDriveCache();
 }
 

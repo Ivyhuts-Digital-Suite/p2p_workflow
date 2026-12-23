@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ROLES } from '../../constants/roles';
 import { authenticate, authorize } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
+import { bodyId, notifyAfter } from '../../services/notify.service';
 import * as ctrl from './purchaseOrder.controller';
 import { approvalActionSchema, cancelSchema, createPoSchema, rejectionSchema } from './purchaseOrder.validation';
 
@@ -16,10 +17,10 @@ router.get('/', ctrl.listPurchaseOrders);
 router.get('/summary', ctrl.purchaseOrderSummary);
 router.get('/invoiceable', authorize(ROLES.VENDOR, ROLES.FINANCE), ctrl.listInvoiceablePurchaseOrders);
 router.get('/:id', ctrl.getPurchaseOrder);
-router.post('/from-bid/:bidId', procurement, validate(createPoSchema), ctrl.createFromBid);
-router.post('/:id/approve', approvers, validate(approvalActionSchema), ctrl.approvePurchaseOrder);
+router.post('/from-bid/:bidId', procurement, validate(createPoSchema), notifyAfter('purchaseOrder', bodyId), ctrl.createFromBid);
+router.post('/:id/approve', approvers, validate(approvalActionSchema), notifyAfter('purchaseOrder'), ctrl.approvePurchaseOrder);
 router.post('/:id/reject', approvers, validate(rejectionSchema), ctrl.rejectPurchaseOrder);
-router.post('/:id/issue', procurement, ctrl.issuePurchaseOrder);
+router.post('/:id/issue', procurement, notifyAfter('purchaseOrder'), ctrl.issuePurchaseOrder);
 router.post('/:id/cancel', procurement, validate(cancelSchema), ctrl.cancelPurchaseOrder);
 
 export default router;

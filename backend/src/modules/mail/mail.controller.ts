@@ -1,0 +1,317 @@
+import { Request, Response } from 'express';
+import { FilterQuery, Types } from 'mongoose';
+import { ROLES } from '../../constants/roles';
+import { currentUser } from '../../middleware/auth';
+import { EmailMessage, EmailMessageDocument, IEmailMessage, LinkKind, MAIL_CATEGORIES } from '../../models/EmailMessage';
+import { Invoice } from '../../models/Invoice';
+import { PurchaseOrder } from '../../models/PurchaseOrder';
+import { PurchaseRequisition } from '../../models/PurchaseRequisition';
+import { RFQ } from '../../models/RFQ';
+import { Vendor } from '../../models/Vendor';
+import { readDriveFile, saveAttachmentToDrive } from '../../services/driveStorage.service';
+import { GoogleError, gateway } from '../../services/googleGateway.service';
+import { accessTokenFor, loadSettings } from '../../services/integrations.service';
+import { resolveDocument } from '../../services/mailMatch.service';
+import { reclassify, syncMailbox } from '../../services/mailSync.service';
+import { AuthUser } from '../../types/auth';
+import { ApiError } from '../../utils/ApiError';
+import { asyncHandler } from '../../utils/asyncHandler';
+
+const PAGE_SIZE = 25;
+
+/** The Store sees only mail about purchase orders; Procurement, Finance, the Admin and the Auditor see it all. */
+function scopeFor(user: AuthUser): FilterQuery<IEmailMessage> {
+  return user.role === ROLES.STORE ? { 'links.purchaseOrder': { $ne: null } } : {};
+}
+
+const LINK_POPULATE = [
+  { path: 'links.vendor', select: 'companyName vendorCode' },
+  { path: 'links.purchaseRequisition', select: 'prNumber title' },
+  { path: 'links.rfq', select: 'rfqNumber title' },
+  { path: 'links.purchaseOrder', select: 'poNumber' },
+  { path: 'links.invoice', select: 'invoiceNumber internalRef' },
+];
+
+type Populated = { _id: Types.ObjectId; [key: string]: unknown } | null | undefined;
+const LABEL: Record<LinkKind, (d: Populated) => string> = {
+  vendor: (d) => String(d?.companyName ?? ''),
+  purchaseRequisition: (d) => String(d?.prNumber ?? ''),
+  rfq: (d) => String(d?.rfqNumber ?? ''),
+  purchaseOrder: (d) => String(d?.poNumber ?? ''),
+  invoice: (d) => `${d?.invoiceNumber ?? ''}${d?.internalRef ? ` (${d.internalRef})` : ''}`,
+};
+
+function linksView(message: EmailMessageDocument) {
+  const links = (message.links ?? {}) as unknown as Record<LinkKind, Populated>;
+  return (Object.keys(LABEL) as LinkKind[]).flatMap((kind) => {
+    const doc = links[kind];
+    if (!doc) return [];
+    const id = doc instanceof Types.ObjectId ? doc.toString() : String(doc._id);
+    return [{ kind, id, label: doc instanceof Types.ObjectId ? '' : LABEL[kind](doc) }];
+  });
+}
+
+const addressText = (a: { name?: string; email: string }) => ({ name: a.name ?? null, email: a.email });
+
+function summaryView(message: EmailMessageDocument, user: AuthUser) {
+  return {
+    id: message.id,
+    direction: message.direction,
+    threadId: message.gmailThreadId ?? null,
+    from: addressText(message.from),
+    to: message.to.slice(0, 5).map(addressText),
+    subject: message.subject,
+    snippet: message.snippet,
+    receivedAt: message.sentAt ?? message.receivedAt,
+    category: message.category,
+    categorySource: message.categorySource,
+    status: message.status,
+    unread: !message.readBy.some((id) => id.equals(user.id)),
+    attachmentCount: message.attachments.length,
+    senderVerified: message.senderVerified,
+    senderType: message.senderType,
+    links: linksView(message),
+    suggestionCount: message.suggestions.length,
+    sendStatus: message.sendStatus ?? null,
+    audienceLabel: message.audienceLabel ?? null,
+  };
+}
+
+function fullView(message: EmailMessageDocument, user: AuthUser) {
+  return {
+    ...summaryView(message, user),
+    to: message.to.map(addressText),
+    cc: message.cc.map(addressText),
+    bodyText: message.bodyText,
+    summary: message.summary ?? null,
+    matchMethod: message.matchMethod ?? null,
+    suggestions: message.suggestions.map((s) => ({ kind: s.kind, id: s.id.toString(), label: s.label, source: s.source })),
+    attachments: message.attachments.map((a) => ({ id: a._id.toString(), filename: a.filename, mimeType: a.mimeType, size: a.size, savedToDrive: !!a.driveFileId, driveSkipped: a.driveSkipped ?? null })),
+    event: message.event ?? null,
+    lastSendError: message.lastSendError ?? null,
+  };
+}
+
+const asText = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined);
+const asId = (value: unknown) => {
+  const text = asText(value);
+  return text && Types.ObjectId.isValid(text) ? new Types.ObjectId(text) : undefined;
+};
+
+async function findInScope(req: Request): Promise<EmailMessageDocument> {
+  const user = currentUser(req);
+  if (!Types.ObjectId.isValid(req.params.id)) throw ApiError.notFound('Email');
+  const message = await EmailMessage.findOne({ $and: [{ _id: req.params.id }, scopeFor(user)] }).populate(LINK_POPULATE);
+  if (!message) throw ApiError.notFound('Email');
+  return message;
+}
+
+/** The mailbox: newest first, searched and filtered, within what the caller's role may see. */
+export const listMail = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  // Opening the page and its 60-second refresh ask for a sync; the server skips it if one ran in the last 30 seconds.
+  const sync = req.query.sync === '1' ? await syncMailbox().catch(() => null) : null;
+
+  const and: FilterQuery<IEmailMessage>[] = [scopeFor(user)];
+  const q = asText(req.query.q);
+  if (q) and.push({ $text: { $search: q.slice(0, 200) } });
+  const direction = asText(req.query.direction);
+  if (direction === 'IN' || direction === 'OUT') and.push({ direction });
+  const category = asText(req.query.category);
+  if (category && (MAIL_CATEGORIES as readonly string[]).includes(category)) and.push({ category });
+  else and.push({ category: { $ne: 'SPAM' } });
+  const status = asText(req.query.status);
+  if (status === 'NEW' || status === 'REVIEWED' || status === 'DISMISSED') and.push({ status });
+  else if (status !== 'ALL') and.push({ status: { $ne: 'DISMISSED' } });
+  if (req.query.linked === 'yes') and.push({ $or: LINK_FIELDS.map((f) => ({ [f]: { $ne: null } })) });
+  if (req.query.linked === 'no') and.push(Object.fromEntries(LINK_FIELDS.map((f) => [f, null])));
+  if (req.query.unverified === '1') and.push({ direction: 'IN', senderVerified: false });
+  if (req.query.attachments === '1') and.push({ 'attachments.0': { $exists: true } });
+  if (req.query.unread === '1') and.push({ readBy: { $ne: new Types.ObjectId(user.id) } });
+  for (const [param, field] of [['po', 'links.purchaseOrder'], ['pr', 'links.purchaseRequisition'], ['rfq', 'links.rfq'], ['vendor', 'links.vendor']] as const) {
+    const id = asId(req.query[param]);
+    if (id) and.push({ [field]: id });
+  }
+  const from = asText(req.query.from);
+  const to = asText(req.query.to);
+  if (from || to) {
+    const range: Record<string, Date> = {};
+    if (from && !Number.isNaN(Date.parse(from))) range.$gte = new Date(from);
+    if (to && !Number.isNaN(Date.parse(to))) range.$lte = new Date(new Date(to).getTime() + 86_399_999);
+    if (Object.keys(range).length) and.push({ receivedAt: range });
+  }
+
+  const page = Math.max(1, Math.min(200, Number(req.query.page) || 1));
+  const filter = { $and: and };
+  const [items, total, settings] = await Promise.all([
+    EmailMessage.find(filter)
+      .sort({ receivedAt: -1 })
+      .skip((page - 1) * PAGE_SIZE)
+      .limit(PAGE_SIZE)
+      .select('-bodyText -bodyHtml')
+      .populate(LINK_POPULATE),
+    EmailMessage.countDocuments(filter),
+    loadSettings(),
+  ]);
+  res.json({
+    items: items.map((m) => summaryView(m, user)),
+    total,
+    page,
+    pageSize: PAGE_SIZE,
+    canManage: MANAGERS.includes(user.role),
+    mailbox: {
+      connected: !!settings.gmailConnectedAt,
+      needsReconnect: settings.gmailNeedsReconnect,
+      email: settings.gmailEmail ?? null,
+      lastSyncAt: sync?.lastSyncAt ?? settings.gmailLastSyncAt ?? null,
+      more: sync?.more ?? false,
+    },
+  });
+});
+
+const LINK_FIELDS = ['links.vendor', 'links.purchaseRequisition', 'links.rfq', 'links.purchaseOrder', 'links.invoice'];
+const MANAGERS: string[] = [ROLES.PROCUREMENT, ROLES.FINANCE, ROLES.ADMIN];
+
+export const getMail = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const message = await findInScope(req);
+  await EmailMessage.updateOne({ _id: message._id }, { $addToSet: { readBy: new Types.ObjectId(user.id) } });
+  message.readBy.push(new Types.ObjectId(user.id));
+  res.json(fullView(message, user));
+});
+
+/** Every message in one Gmail thread that the caller may see, oldest first. */
+export const getThread = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const threadId = String(req.params.threadId).slice(0, 100);
+  const messages = await EmailMessage.find({ $and: [{ gmailThreadId: threadId }, scopeFor(user)] })
+    .sort({ receivedAt: 1 })
+    .limit(100)
+    .populate(LINK_POPULATE);
+  if (!messages.length) throw ApiError.notFound('Thread');
+  await EmailMessage.updateMany({ _id: { $in: messages.map((m) => m._id) } }, { $addToSet: { readBy: new Types.ObjectId(user.id) } });
+  res.json(messages.map((m) => fullView(m, user)));
+});
+
+/** The emails on one journey card: everything linked to its PR, RFQ or PO. */
+export const recordMail = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const or: FilterQuery<IEmailMessage>[] = [];
+  const pr = asId(req.query.pr);
+  const rfq = asId(req.query.rfq);
+  const po = asId(req.query.po);
+  if (pr) or.push({ 'links.purchaseRequisition': pr });
+  if (rfq) or.push({ 'links.rfq': rfq });
+  if (po) or.push({ 'links.purchaseOrder': po });
+  if (!or.length) return res.json([]);
+  const messages = await EmailMessage.find({ $and: [{ $or: or }, scopeFor(user)] })
+    .sort({ receivedAt: -1 })
+    .limit(50)
+    .select('-bodyHtml')
+    .populate(LINK_POPULATE);
+  res.json(messages.map((m) => fullView(m, user)));
+});
+
+/** Check now: a sync that skips the 30-second wait (but not a 5-second one). */
+export const syncNow = asyncHandler(async (_req, res) => {
+  const result = await syncMailbox({ force: true });
+  if (result.status === 'not_connected') throw ApiError.unprocessable('Gmail is not connected. An administrator can connect it in Settings.');
+  if (result.status === 'reconnect') throw ApiError.conflict('Gmail access was revoked or has expired. Reconnect Gmail.');
+  if (result.status === 'failed') throw new ApiError(502, 'Could not reach Gmail right now. Try again in a moment.');
+  res.json(result);
+});
+
+/** Downloads an attachment, from Drive if a copy is saved there, else from Gmail. Always as a download, never shown in the page. */
+export const downloadAttachment = asyncHandler(async (req, res: Response) => {
+  const message = await findInScope(req);
+  const attachment = message.attachments.find((a) => a._id.equals(req.params.attachmentId));
+  if (!attachment) throw ApiError.notFound('Attachment');
+  let data: Buffer;
+  try {
+    if (attachment.driveFileId) data = (await readDriveFile(attachment.driveFileId)).data;
+    else if (message.gmailId && attachment.gmailAttachmentId) data = await gateway().getAttachment(await accessTokenFor('gmail'), message.gmailId, attachment.gmailAttachmentId);
+    else throw ApiError.notFound('Attachment');
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(502, `The attachment could not be fetched right now${err instanceof GoogleError && err.reauthRequired ? ': reconnect Google in Settings' : ''}.`);
+  }
+  const filename = attachment.filename.replace(/[^\w.\- ()]+/g, '_').slice(0, 150) || 'attachment';
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', `attachment; filename="${filename}"; filename*=UTF-8''${encodeURIComponent(attachment.filename)}`);
+  res.setHeader('Cache-Control', 'private, no-store');
+  res.send(data);
+});
+
+export const saveToDrive = asyncHandler(async (req, res) => {
+  const message = await findInScope(req);
+  try {
+    await saveAttachmentToDrive(message.id, String(req.params.attachmentId));
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(502, 'Could not save to Drive right now. Try again in a moment.');
+  }
+  res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
+});
+
+async function recordExists(kind: LinkKind, id: string): Promise<boolean> {
+  const models = { vendor: Vendor, purchaseRequisition: PurchaseRequisition, rfq: RFQ, purchaseOrder: PurchaseOrder, invoice: Invoice } as const;
+  return !!(await (models[kind] as typeof Vendor).exists({ _id: id }));
+}
+
+/** Confirms a link: a suggestion, or one a person chose. Only records that exist can be linked. */
+export const linkMail = asyncHandler(async (req, res) => {
+  const message = await findInScope(req);
+  const { kind, id, number } = req.body as { kind?: LinkKind; id?: string; number?: string };
+  const set: Record<string, unknown> = {};
+  let linkedId: Types.ObjectId;
+  if (number) {
+    // A typed number links the record and the ones around it (a PO's vendor, RFQ and PR).
+    const doc = await resolveDocument(number.trim());
+    if (!doc) throw ApiError.unprocessable(`No PR, RFQ, PO, invoice or GRN numbered ${number.trim()}`);
+    for (const [field, value] of Object.entries(doc.links)) if (value) set[`links.${field}`] = value;
+    linkedId = doc.id;
+  } else {
+    if (!(await recordExists(kind!, id!))) throw ApiError.unprocessable('That record does not exist');
+    linkedId = new Types.ObjectId(id);
+    set[`links.${kind}`] = linkedId;
+    if (kind === 'purchaseOrder' && !message.links?.vendor) {
+      const po = await PurchaseOrder.findById(id).select('vendor');
+      if (po) set['links.vendor'] = po.vendor;
+    }
+  }
+  if (!message.matchMethod) set.matchMethod = 'manual';
+  await EmailMessage.updateOne({ _id: message._id }, { $set: set, $pull: { suggestions: { id: linkedId } } });
+  res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
+});
+
+export const unlinkMail = asyncHandler(async (req, res) => {
+  const message = await findInScope(req);
+  const { kind } = req.body as { kind: LinkKind };
+  await EmailMessage.updateOne({ _id: message._id }, { $set: { [`links.${kind}`]: null } });
+  res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
+});
+
+export const setStatus = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const message = await findInScope(req);
+  const status = req.body.status as string;
+  await EmailMessage.updateOne(
+    { _id: message._id },
+    status === 'NEW' ? { $set: { status }, $unset: { reviewedBy: '', reviewedAt: '' } } : { $set: { status, reviewedBy: new Types.ObjectId(user.id), reviewedAt: new Date() } },
+  );
+  res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, user));
+});
+
+export const setCategory = asyncHandler(async (req, res) => {
+  const message = await findInScope(req);
+  await EmailMessage.updateOne({ _id: message._id }, { $set: { category: req.body.category, categorySource: 'manual', classifyPending: false } });
+  res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
+});
+
+export const reclassifyMail = asyncHandler(async (req, res) => {
+  const message = await findInScope(req);
+  if (message.direction !== 'IN') throw ApiError.unprocessable('Only incoming mail is sorted');
+  const fresh = await EmailMessage.findById(message._id);
+  await reclassify(fresh!, true);
+  res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
+});

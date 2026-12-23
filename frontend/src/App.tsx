@@ -13,6 +13,7 @@ import { InvoicesPage } from './pages/invoices/InvoicesPage';
 import { LoginPage } from './pages/LoginPage';
 import { PurchaseOrdersPage } from './pages/purchase-orders/PurchaseOrdersPage';
 import { RequisitionsPage } from './pages/requisitions/RequisitionsPage';
+import { MailboxPage } from './pages/mail/MailboxPage';
 import { SettingsPage } from './pages/settings/SettingsPage';
 import { SignupPage } from './pages/SignupPage';
 import { BiddingDashboardPage } from './pages/sourcing/BiddingDashboardPage';
@@ -54,6 +55,7 @@ export default function App() {
             <Route path="treasury" element={guard(['FINANCE', 'AUDITOR'], <TreasuryPage />)} />
             <Route path="audit" element={guard(['AUDITOR'], <AuditPage />)} />
             <Route path="admin" element={guard(['ADMIN', 'AUDITOR'], <AdminPage />)} />
+            <Route path="mailbox" element={guard(['PROCUREMENT', 'FINANCE', 'STORE', 'AUDITOR', 'ADMIN'], <MailboxPage />)} />
             <Route path="settings" element={guard(['ADMIN'], <SettingsPage />)} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

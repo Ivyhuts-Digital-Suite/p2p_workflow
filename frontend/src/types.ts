@@ -102,6 +102,8 @@ export interface JourneyStep {
   detail?: string;
   /** When bidding ends, or when it closed */
   deadline?: { label: 'Ends' | 'Closed'; at: string };
+  /** Workflow emails sent at this step */
+  emails?: { to: string; count: number; at: string }[];
 }
 
 export interface JourneyTrack {
@@ -118,6 +120,8 @@ export interface JourneyTrack {
   prId?: string;
   /** The RFQ behind the track, for vendor conversations */
   rfqId?: string;
+  /** The PO behind this track, once there is one */
+  poId?: string;
 }
 
 export interface User {
@@ -606,7 +610,64 @@ export interface IntegrationStatus {
   configured: boolean;
   missingConfig: string[];
   emailProvider: string;
-  gmail: { connected: boolean; email: string | null; connectedAt: string | null; lastCheckedAt: string | null; pushStatus: 'NOT_STARTED' | 'ACTIVE' | 'ERROR'; needsReconnect: boolean };
-  drive: { connected: boolean; email: string | null; folderName: string; connectedAt: string | null; needsReconnect: boolean };
+  geminiConfigured: boolean;
+  gmail: {
+    connected: boolean;
+    email: string | null;
+    connectedAt: string | null;
+    lastCheckedAt: string | null;
+    lastSyncAt: string | null;
+    lastSyncError: string | null;
+    pushStatus: 'NOT_STARTED' | 'ACTIVE' | 'ERROR';
+    needsReconnect: boolean;
+  };
+  drive: { connected: boolean; email: string | null; folderName: string; connectedAt: string | null; needsReconnect: boolean; grnsWithStoredPhotos: number };
   knownAddresses: KnownAddress[];
+  /** Present after Check Mail Now */
+  sync?: { status: string; saved: number; more: boolean };
+}
+
+export type MailCategory = 'RFQ_QUOTE' | 'INVOICE' | 'DELIVERY' | 'QUERY' | 'SPAM' | 'OTHER';
+export type MailLinkKind = 'vendor' | 'purchaseRequisition' | 'rfq' | 'purchaseOrder' | 'invoice';
+
+export interface MailSummary {
+  id: string;
+  direction: 'IN' | 'OUT';
+  threadId: string | null;
+  from: { name: string | null; email: string };
+  to: { name: string | null; email: string }[];
+  subject: string;
+  snippet: string;
+  receivedAt: string;
+  category: MailCategory;
+  categorySource: 'rules' | 'gemini' | 'manual';
+  status: 'NEW' | 'REVIEWED' | 'DISMISSED';
+  unread: boolean;
+  attachmentCount: number;
+  senderVerified: boolean;
+  senderType: 'VENDOR' | 'INTERNAL' | 'EXTERNAL' | 'UNKNOWN';
+  links: { kind: MailLinkKind; id: string; label: string }[];
+  suggestionCount: number;
+  sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | null;
+  audienceLabel: string | null;
+}
+
+export interface MailMessage extends MailSummary {
+  cc: { name: string | null; email: string }[];
+  bodyText: string;
+  summary: string | null;
+  matchMethod: string | null;
+  suggestions: { kind: MailLinkKind; id: string; label: string; source: 'rules' | 'gemini' | 'sender' }[];
+  attachments: { id: string; filename: string; mimeType: string; size: number; savedToDrive: boolean; driveSkipped: string | null }[];
+  event: string | null;
+  lastSendError: string | null;
+}
+
+export interface MailList {
+  items: MailSummary[];
+  total: number;
+  page: number;
+  pageSize: number;
+  canManage: boolean;
+  mailbox: { connected: boolean; needsReconnect: boolean; email: string | null; lastSyncAt: string | null; more: boolean };
 }

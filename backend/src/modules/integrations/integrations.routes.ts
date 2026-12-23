@@ -18,6 +18,7 @@ router.get('/settings/integrations', ...admin, ctrl.status);
 router.put('/settings/known-addresses', ...admin, validate(knownAddressesSchema), ctrl.saveAddresses);
 router.get('/integrations/:kind/connect', ...admin, ctrl.connect);
 router.post('/integrations/gmail/check-now', ...admin, ctrl.checkNow);
+router.post('/integrations/drive/migrate-photos', ...admin, ctrl.migratePhotos);
 router.post('/integrations/:kind/disconnect', ...admin, ctrl.disconnectIntegration);
 
 export default router;

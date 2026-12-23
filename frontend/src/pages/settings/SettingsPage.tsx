@@ -17,7 +17,6 @@ const RESULTS: Record<string, string> = {
   missing_scopes: 'Some permissions were not granted. Connect again and leave every box ticked.',
   failed: 'Google could not be connected. Try again in a moment.',
 };
-const PUSH_LABEL = { NOT_STARTED: 'not started', ACTIVE: 'active', ERROR: 'error' } as const;
 const CATEGORY_LABEL: Record<AddressCategory, string> = { INTERNAL: 'Hospital', VENDOR: 'Vendor', EXTERNAL: 'External' };
 const EMPTY_ADDRESS: KnownAddress = { label: '', category: 'EXTERNAL', email: '', vendor: null, notes: '', active: true };
 
@@ -193,6 +192,19 @@ export function SettingsPage() {
       window.location.assign(url);
     });
 
+  const checkMail = () =>
+    action.run(async () => {
+      const result = await integrationsApi.checkNow();
+      const saved = result.sync?.saved ?? 0;
+      toast(result.sync?.status === 'skipped' ? 'Mail was checked a moment ago.' : `Mail checked: ${saved} new ${saved === 1 ? 'message' : 'messages'}${result.sync?.more ? ', more on the next check' : ''}.`);
+    });
+
+  const movePhotos = () =>
+    action.run(async () => {
+      const result = await integrationsApi.migratePhotos();
+      toast(`${result.photos} photos from ${result.grns} GRNs moved to Drive${result.remaining ? `; ${result.remaining} GRNs left, run it again` : ''}${result.failed ? `; ${result.failed} could not be moved` : ''}.`, result.failed ? 'info' : 'success');
+    });
+
   const disconnect = async (kind: Kind) => {
     const name = kind === 'gmail' ? 'Gmail' : 'Google Drive';
     const sure = await confirmAction(`Disconnect ${name}?`, `Pulse Save will lose access to ${name} and the saved connection is removed. You can connect again at any time.`, 'Disconnect');
@@ -218,7 +230,7 @@ export function SettingsPage() {
             onConnect={connect}
             onDisconnect={disconnect}
             extra={
-              <button className="btn" disabled={action.busy || !data.gmail.connected || data.gmail.needsReconnect} onClick={() => void action.run(() => integrationsApi.checkNow(), 'Gmail connection checked.')}>
+              <button className="btn" disabled={action.busy || !data.gmail.connected || data.gmail.needsReconnect} onClick={() => void checkMail()}>
                 Check Mail Now
               </button>
             }
@@ -227,7 +239,12 @@ export function SettingsPage() {
               {!data.gmail.connected ? 'Not connected' : data.gmail.needsReconnect ? 'Connection lost: reconnect Gmail.' : `Connected as ${data.gmail.email}.`}
             </p>
             <p className="muted small">
-              Last checked: {data.gmail.lastCheckedAt ? formatDateTime(data.gmail.lastCheckedAt) : 'never'} · Push notifications: {PUSH_LABEL[data.gmail.pushStatus]}
+              Last synced: {data.gmail.lastSyncAt ? formatDateTime(data.gmail.lastSyncAt) : 'never'}
+              {data.gmail.lastSyncError && ` · Last attempt failed (${data.gmail.lastSyncError}); it is retried automatically`}
+            </p>
+            <p className="muted small">
+              Sorting: {data.geminiConfigured ? 'built-in rules, then Gemini when unsure' : 'built-in rules (set GEMINI_API_KEY to add Gemini)'} · Workflow emails:{' '}
+              {data.emailProvider === 'gmail' ? 'on, sent from this account' : 'off (EMAIL_PROVIDER=off)'}
             </p>
           </GoogleCard>
 
@@ -235,7 +252,15 @@ export function SettingsPage() {
             <p className="integration-status">
               {!data.drive.connected ? 'Not connected' : data.drive.needsReconnect ? 'Connection lost: reconnect Google Drive.' : data.drive.email ? `Connected as ${data.drive.email}.` : 'Connected.'}
             </p>
-            <p className="muted small">New documents are saved in the "{data.drive.folderName}" folder.</p>
+            <p className="muted small">GRN photos and email attachments are saved in the "{data.drive.folderName}" folder.</p>
+            {data.drive.connected && !data.drive.needsReconnect && data.drive.grnsWithStoredPhotos > 0 && (
+              <p className="muted small">
+                {data.drive.grnsWithStoredPhotos} earlier {data.drive.grnsWithStoredPhotos === 1 ? 'GRN still keeps its' : 'GRNs still keep their'} photos in the database.{' '}
+                <button className="btn btn-sm" disabled={action.busy} onClick={() => void movePhotos()}>
+                  Move them to Drive
+                </button>
+              </p>
+            )}
           </GoogleCard>
 
           <AddressesCard key={JSON.stringify(data.knownAddresses)} initial={data.knownAddresses} reload={reload} />

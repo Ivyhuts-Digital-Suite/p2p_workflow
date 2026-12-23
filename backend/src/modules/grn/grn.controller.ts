@@ -7,6 +7,9 @@ import { GoodsReceipt, IGoodsReceipt } from '../../models/GoodsReceipt';
 import { InventoryItem } from '../../models/InventoryItem';
 import { PurchaseOrder } from '../../models/PurchaseOrder';
 import { IReturnNote, ReturnNote } from '../../models/ReturnNote';
+import { moveGrnPhotosToDrive, readDriveFile } from '../../services/driveStorage.service';
+import { GoogleError } from '../../services/googleGateway.service';
+import { driveReady } from '../../services/integrations.service';
 import { rematchOpenInvoices } from '../../services/matching.service';
 import { refreshReceiptStatus } from '../../services/purchaseOrder.service';
 import { ApiError } from '../../utils/ApiError';
@@ -163,7 +166,38 @@ export const createGrn = asyncHandler(async (req, res) => {
 
   // The vendor's invoice usually came first: match it now that the goods are in.
   await rematchOpenInvoices(po._id, user.id);
-  res.status(201).json(grn);
+
+  // With Drive connected, the photos move there and only their Drive ids stay here. Any Drive problem
+  // leaves them stored as they are: recording the GRN never depends on Drive.
+  let saved = grn;
+  if (grn.photos.length && (await driveReady())) {
+    try {
+      if (await moveGrnPhotosToDrive(grn._id)) saved = (await GoodsReceipt.findById(grn._id)) ?? grn;
+    } catch (err) {
+      console.warn(`[drive] GRN photos kept in the database (${err instanceof GoogleError ? err.code : 'error'})`);
+    }
+  }
+  res.status(201).json(saved);
+});
+
+/** One Drive-stored GRN photo, streamed to a signed-in user who may see the GRN. Drive files themselves stay private. */
+export const grnPhoto = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const filter: FilterQuery<IGoodsReceipt> = { _id: req.params.id };
+  if (user.role === ROLES.VENDOR) filter.vendor = user.vendor;
+  const grn = await GoodsReceipt.findOne(filter).select('photoFiles');
+  const file = grn?.photoFiles[Number(req.params.n)];
+  if (!file) throw ApiError.notFound('Photo');
+  let photo: { data: Buffer; mimeType: string };
+  try {
+    photo = await readDriveFile(file.driveFileId);
+  } catch {
+    throw new ApiError(502, 'The photo could not be fetched from Google Drive right now.');
+  }
+  // Only the image types a GRN accepts are ever served as images.
+  res.setHeader('Content-Type', ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimeType) ? file.mimeType : 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.send(photo.data);
 });
 
 export const listGrns = asyncHandler(async (req, res) => {

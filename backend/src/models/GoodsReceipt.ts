@@ -40,10 +40,20 @@ export interface IGoodsReceipt {
   items: IGrnItem[];
   status: GrnStatus;
   qcRemarks?: string;
-  /** Optional photos of the delivered goods, packaging or delivery challan, as image data URLs */
+  /** Optional photos of the delivered goods, packaging or delivery challan, as image data URLs. Kept when Drive is not connected. */
   photos: string[];
+  /** Photos saved in the app's Drive folder instead: only their Drive id and details are kept here */
+  photoFiles: IGrnPhotoFile[];
   receivedBy: Types.ObjectId;
   receivedAt: Date;
+}
+
+export interface IGrnPhotoFile {
+  driveFileId: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  savedAt: Date;
 }
 
 export type GoodsReceiptDocument = HydratedDocument<IGoodsReceipt>;
@@ -80,10 +90,26 @@ const grnSchema = new Schema<IGoodsReceipt>(
     status: { type: String, enum: enumValues(GRN_STATUS), required: true },
     qcRemarks: String,
     photos: { type: [String], default: [] },
+    photoFiles: {
+      type: [{ _id: false, driveFileId: { type: String, required: true }, name: String, mimeType: String, size: Number, savedAt: Date }],
+      default: [],
+    },
     receivedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     receivedAt: { type: Date, default: Date.now },
   },
-  { timestamps: true },
+  {
+    timestamps: true,
+    toJSON: {
+      // The page keeps reading one list of image sources: stored images first, then a link per Drive photo,
+      // which the API streams to signed-in users with access. The Drive id never leaves the server.
+      transform(_doc, ret: Record<string, unknown>) {
+        const files = (ret.photoFiles as IGrnPhotoFile[] | undefined) ?? [];
+        ret.photos = [...((ret.photos as string[] | undefined) ?? []), ...files.map((_, n) => `/api/grn/${String(ret._id)}/photos/${n}`)];
+        ret.photoFiles = files.map((f) => ({ name: f.name, mimeType: f.mimeType, size: f.size, savedAt: f.savedAt }));
+        return ret;
+      },
+    },
+  },
 );
 
 export const GoodsReceipt = model<IGoodsReceipt>('GoodsReceipt', grnSchema);

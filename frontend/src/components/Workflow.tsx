@@ -6,7 +6,8 @@ import { navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import { useApi } from '../hooks/useApi';
 import type { ChatUnread, JourneyStep, JourneyTrack, PendingAt } from '../types';
-import { formatDate, formatMoney } from '../utils/format';
+import { formatDate, formatDateTime, formatMoney } from '../utils/format';
+import { RecordEmails } from './MailViews';
 import { Modal } from './overlays';
 import { CHAT_READ_EVENT, PrChat, VendorChat } from './PrChat';
 import { Card, Empty, ErrorBanner, Stat } from './ui';
@@ -37,6 +38,34 @@ export function LockBanner({ pendingAt, message }: { pendingAt?: PendingAt | nul
 
 const STATE_LABEL = { done: 'Done', current: 'Pending', blocked: 'Blocked', locked: 'Not started' };
 
+/** "the vendor", "3 vendors", "HOD" */
+const emailRecipients = (e: { to: string; count: number }) => (e.count > 1 && e.to === 'the vendor' ? `${e.count} vendors` : e.to);
+
+/** Roles with a Mailbox, who also see a card's emails next to its conversations */
+const MAIL_ROLES = ['PROCUREMENT', 'FINANCE', 'STORE', 'AUDITOR', 'ADMIN'];
+
+/** The card's conversations, plus an Emails tab for those with a Mailbox. */
+function CardModalBody({ track }: { track: JourneyTrack }) {
+  const { user } = useAuth();
+  const [view, setView] = useState<'chat' | 'emails'>('chat');
+  // The Store sees only mail on purchase orders, so only once the card has one.
+  const emails = !!user && MAIL_ROLES.includes(user.role) && (user.role !== 'STORE' || !!track.poId);
+  if (!emails) return <CardChat track={track} />;
+  return (
+    <>
+      <div className="tabs" role="tablist" aria-label="Conversation or emails">
+        <button type="button" role="tab" aria-selected={view === 'chat'} className={`tab${view === 'chat' ? ' tab-active' : ''}`} onClick={() => setView('chat')}>
+          Conversations
+        </button>
+        <button type="button" role="tab" aria-selected={view === 'emails'} className={`tab${view === 'emails' ? ' tab-active' : ''}`} onClick={() => setView('emails')}>
+          Emails
+        </button>
+      </div>
+      {view === 'chat' ? <CardChat track={track} /> : <RecordEmails ids={{ pr: track.prId, rfq: track.rfqId, po: track.poId }} />}
+    </>
+  );
+}
+
 function Step({ step }: { step: JourneyStep }) {
   return (
     <li className={`journey-step step-${step.state}`} title={`${step.label}: ${step.status}`}>
@@ -50,6 +79,11 @@ function Step({ step }: { step: JourneyStep }) {
         {(step.detail || step.deadline) && (
           <span className="step-detail">{[step.detail, step.deadline && `${step.deadline.label} ${formatDate(step.deadline.at)}`].filter(Boolean).join(' · ')}</span>
         )}
+        {step.emails?.map((e) => (
+          <span key={e.to} className="step-email" title={`Workflow email, last sent ${formatDateTime(e.at)}`}>
+            ✉ Email sent to {emailRecipients(e)} · {formatDate(e.at)}
+          </span>
+        ))}
       </span>
     </li>
   );
@@ -252,7 +286,7 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
           }}
           wide
         >
-          <CardChat track={track} />
+          <CardModalBody track={track} />
         </Modal>
       )}
       <ol className="journey-steps">

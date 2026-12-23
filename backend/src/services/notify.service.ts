@@ -1,0 +1,583 @@
+import { waitUntil } from '@vercel/functions';
+import { Request, RequestHandler } from 'express';
+import { Types } from 'mongoose';
+import { env } from '../config/env';
+import { ROLES, Role } from '../constants/roles';
+import { PAYMENT_STATUS, PO_STATUS, PR_STATUS, RFQ_STATUS, VENDOR_STATUS } from '../constants/status';
+import { EmailMessage, IMailAddress, IMailLinks } from '../models/EmailMessage';
+import { GoodsReceipt } from '../models/GoodsReceipt';
+import { Invoice } from '../models/Invoice';
+import { Payment } from '../models/Payment';
+import { PurchaseOrder } from '../models/PurchaseOrder';
+import { PurchaseRequisition } from '../models/PurchaseRequisition';
+import { RFQ } from '../models/RFQ';
+import { User } from '../models/User';
+import { Vendor } from '../models/Vendor';
+/** INR 1,23,456.00 */
+const formatMoney = (n?: number) => `INR ${(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+import { GoogleError, gateway } from './googleGateway.service';
+import { accessTokenFor, loadSettings } from './integrations.service';
+import { activeRole } from './workflow.service';
+
+/** A send is given up after this many attempts and shown as failed */
+const MAX_ATTEMPTS = 5;
+/** A claimed send with no outcome after this long is assumed lost and tried again */
+const STALE_CLAIM_MS = 2 * 60_000;
+
+export const emailEnabled = () => env.emailProvider === 'gmail';
+
+// ---- Message building ------------------------------------------------------------------------------
+
+const noBreaks = (value: string) => value.replace(/[\r\n]+/g, ' ').trim();
+const encodeWord = (value: string) => (/^[\x20-\x7e]*$/.test(value) ? value : `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`);
+const formatAddress = (a: IMailAddress) => (a.name ? `${encodeWord(`"${noBreaks(a.name).replace(/["\\]/g, '')}"`)} <${a.email}>` : a.email);
+const base64Lines = (text: string) => Buffer.from(text, 'utf8').toString('base64').replace(/.{76}/g, '$&\r\n');
+const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+
+/** A complete MIME message with a plain-text and an HTML part. Header values are stripped of line breaks. */
+export function buildMime(opts: { from: IMailAddress; to: IMailAddress[]; subject: string; text: string; html: string; inReplyTo?: string; references?: string[] }): string {
+  const boundary = `pulse_${new Types.ObjectId().toString()}`;
+  const head = [
+    `From: ${formatAddress(opts.from)}`,
+    `To: ${opts.to.map(formatAddress).join(', ')}`,
+    `Subject: ${encodeWord(noBreaks(opts.subject))}`,
+    'MIME-Version: 1.0',
+    ...(opts.inReplyTo ? [`In-Reply-To: ${noBreaks(opts.inReplyTo)}`] : []),
+    ...(opts.references?.length ? [`References: ${opts.references.map(noBreaks).join(' ')}`] : []),
+    `Content-Type: multipart/alternative; boundary="${boundary}"`,
+  ];
+  return [
+    ...head,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    base64Lines(opts.text),
+    `--${boundary}`,
+    'Content-Type: text/html; charset=UTF-8',
+    'Content-Transfer-Encoding: base64',
+    '',
+    base64Lines(opts.html),
+    `--${boundary}--`,
+    '',
+  ].join('\r\n');
+}
+
+interface Template {
+  heading: string;
+  lines: string[];
+  /** A path in the app, such as /purchase-orders */
+  path?: string;
+}
+
+function render(t: Template) {
+  const url = t.path && env.publicAppUrl ? `${env.publicAppUrl}${t.path}` : undefined;
+  const footer = 'This is an automatic message from Pulse Save. Reply to this email to reach the procurement team.';
+  const text = [t.heading, '', ...t.lines, ...(url ? ['', `Open in Pulse Save: ${url}`] : []), '', footer].join('\n');
+  const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f1630;line-height:1.5">
+<h2 style="color:#4b2a7a;margin:0 0 12px">${escapeHtml(t.heading)}</h2>
+${t.lines.map((l) => (l ? `<p style="margin:0 0 8px">${escapeHtml(l)}</p>` : '<br>')).join('\n')}
+${url ? `<p style="margin:16px 0"><a href="${escapeHtml(url)}" style="background:#f5c542;color:#1a0d2a;padding:8px 14px;border-radius:6px;text-decoration:none;font-weight:bold">Open in Pulse Save</a></p>` : ''}
+<p style="color:#777;font-size:12px;margin-top:20px">${escapeHtml(footer)}</p>
+</body></html>`;
+  return { text, html };
+}
+
+// ---- Queueing --------------------------------------------------------------------------------------
+
+interface Outgoing {
+  event: string;
+  journeyStep: string;
+  audience: 'VENDOR' | 'INTERNAL';
+  audienceLabel: string;
+  to: IMailAddress[];
+  threadKey: string;
+  /** The same for every message in a thread: Gmail threads by subject as well as by headers */
+  threadSubject: string;
+  dedupeKey: string;
+  links: IMailLinks;
+  template: Template;
+}
+
+/** Records an outgoing email once (the dedupe key is unique), ready to send. Returns its id, or null if it was already queued. */
+async function enqueue(out: Outgoing): Promise<Types.ObjectId | null> {
+  const to = out.to.filter((a, i, all) => a.email && all.findIndex((b) => b.email === a.email) === i);
+  if (!to.length) return null;
+  const { text, html } = render(out.template);
+  const settings = await loadSettings();
+  try {
+    const doc = await EmailMessage.create({
+      direction: 'OUT',
+      from: { name: env.emailFromName, email: settings.gmailEmail ?? '' },
+      to,
+      subject: out.threadSubject,
+      snippet: `${out.template.heading}: ${out.template.lines.join(' ')}`.slice(0, 300),
+      bodyText: text,
+      bodyHtml: html,
+      receivedAt: new Date(),
+      senderVerified: true,
+      senderType: 'INTERNAL',
+      links: out.links,
+      matchMethod: 'outbound',
+      category: 'OTHER',
+      status: 'REVIEWED',
+      event: out.event,
+      journeyStep: out.journeyStep,
+      audience: out.audience,
+      audienceLabel: out.audienceLabel,
+      threadKey: out.threadKey,
+      dedupeKey: out.dedupeKey,
+      sendStatus: 'QUEUED',
+    });
+    return doc._id;
+  } catch (err) {
+    if ((err as { code?: number }).code === 11000) return null;
+    throw err;
+  }
+}
+
+/** Sends one queued email, in its record's Gmail thread. A failure is kept for the next try; nothing is thrown. */
+async function sendOne(id: Types.ObjectId, token: string, fromEmail: string): Promise<void> {
+  const now = new Date();
+  const claimed = await EmailMessage.findOneAndUpdate(
+    {
+      _id: id,
+      sendAttempts: { $lt: MAX_ATTEMPTS },
+      $or: [{ sendStatus: 'QUEUED' }, { sendStatus: 'SENDING', sendClaimedAt: { $lt: new Date(now.getTime() - STALE_CLAIM_MS) } }],
+    },
+    { $set: { sendStatus: 'SENDING', sendClaimedAt: now }, $inc: { sendAttempts: 1 } },
+    { new: true },
+  );
+  if (!claimed) return;
+  try {
+    const earlier = await EmailMessage.find({ threadKey: claimed.threadKey, sendStatus: 'SENT', _id: { $ne: claimed._id } }).sort({ sentAt: 1 }).select('gmailThreadId messageIdHeader');
+    const threadId = earlier.find((m) => m.gmailThreadId)?.gmailThreadId;
+    const references = earlier.map((m) => m.messageIdHeader).filter((v): v is string => !!v).slice(-20);
+    const mime = buildMime({
+      from: { name: env.emailFromName, email: fromEmail },
+      to: claimed.to,
+      subject: claimed.subject,
+      text: claimed.bodyText,
+      html: claimed.bodyHtml ?? escapeHtml(claimed.bodyText),
+      inReplyTo: references[references.length - 1],
+      references,
+    });
+    const sent = await gateway().sendMessage(token, mime, threadId);
+    // Gmail sets its own Message-ID; read it back so replies can be recognised.
+    const copy = await gateway().getMessage(token, sent.id).catch(() => null);
+    const messageId = copy?.payload?.headers?.find((h) => h.name.toLowerCase() === 'message-id')?.value?.match(/<[^<>\s]+>/)?.[0];
+    await EmailMessage.updateOne(
+      { _id: claimed._id },
+      { $set: { sendStatus: 'SENT', sentAt: new Date(), gmailId: sent.id, gmailThreadId: sent.threadId, messageIdHeader: messageId, 'from.email': fromEmail }, $unset: { lastSendError: '' } },
+    );
+  } catch (err) {
+    const code = err instanceof GoogleError ? err.code : 'error';
+    console.warn(`[mail] send failed (${code})`);
+    await EmailMessage.updateOne({ _id: claimed._id }, { $set: { sendStatus: claimed.sendAttempts >= MAX_ATTEMPTS ? 'FAILED' : 'QUEUED', lastSendError: code } });
+  }
+}
+
+/**
+ * Sends queued email until the deadline: the given ones, or the oldest waiting. Nothing is sent unless
+ * EMAIL_PROVIDER is gmail and Gmail is connected; queued mail then simply waits.
+ */
+export async function drainOutbox(deadline = Date.now() + 8000, ids?: Types.ObjectId[]): Promise<number> {
+  if (!emailEnabled()) return 0;
+  const settings = await loadSettings();
+  if (!settings.gmailConnectedAt || settings.gmailNeedsReconnect || !settings.gmailEmail) return 0;
+  let token: string;
+  try {
+    token = await accessTokenFor('gmail');
+  } catch {
+    return 0;
+  }
+  const stale = new Date(Date.now() - STALE_CLAIM_MS);
+  const waiting = ids?.length
+    ? ids
+    : (
+        await EmailMessage.find({ direction: 'OUT', sendAttempts: { $lt: MAX_ATTEMPTS }, $or: [{ sendStatus: 'QUEUED' }, { sendStatus: 'SENDING', sendClaimedAt: { $lt: stale } }] })
+          .sort({ createdAt: 1 })
+          .limit(20)
+          .select('_id')
+      ).map((m) => m._id);
+  let sent = 0;
+  for (const id of waiting) {
+    if (Date.now() > deadline) break;
+    await sendOne(id, token, settings.gmailEmail);
+    sent++;
+  }
+  return sent;
+}
+
+// ---- Recipients --------------------------------------------------------------------------------------
+
+const TEAM: Record<string, string> = { HOD: 'HOD', FINANCE: 'Finance', PROCUREMENT: 'Procurement', STORE: 'the Store', REQUESTER: 'the requester' };
+
+async function staff(role: Role, department?: Types.ObjectId | null): Promise<IMailAddress[]> {
+  const filter: Record<string, unknown> = { role: activeRole(role), isActive: true };
+  if (activeRole(role) === ROLES.HOD && department) filter.department = department;
+  const users = await User.find(filter).select('name email').limit(25);
+  return users.map((u) => ({ name: u.name, email: u.email }));
+}
+
+async function person(id?: Types.ObjectId | null): Promise<IMailAddress[]> {
+  if (!id) return [];
+  const user = await User.findById(id).select('name email isActive');
+  return user?.isActive ? [{ name: user.name, email: user.email }] : [];
+}
+
+async function vendorAddress(id?: Types.ObjectId | null): Promise<{ to: IMailAddress[]; name: string }> {
+  if (!id) return { to: [], name: '' };
+  const vendor = await Vendor.findById(id).select('companyName contactPerson email');
+  return vendor ? { to: [{ name: vendor.contactPerson || vendor.companyName, email: vendor.email }], name: vendor.companyName } : { to: [], name: '' };
+}
+
+const approvalLabel = (role: string) => (activeRole(role) === ROLES.HOD ? 'HOD approval' : `${activeRole(role).charAt(0)}${activeRole(role).slice(1).toLowerCase()} approval`);
+const dateText = (d?: Date) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
+
+// ---- Events ------------------------------------------------------------------------------------------
+
+/** Emails for a requisition's current state: its next approver, or the requester once it is decided. */
+async function requisitionEmails(id: string): Promise<Outgoing[]> {
+  const pr = await PurchaseRequisition.findById(id);
+  if (!pr) return [];
+  const thread = { threadKey: `pr:${pr._id}`, threadSubject: `${pr.prNumber}: ${pr.title} | Pulse Save`, audience: 'INTERNAL' as const };
+  const links: IMailLinks = { purchaseRequisition: pr._id, rfq: pr.rfq ?? null, purchaseOrder: pr.purchaseOrder ?? null, vendor: null, invoice: null };
+  // Each submission (a new PR, an edit, a resubmission) routes it afresh, so each one is told once.
+  const rounds = (action: string) => pr.history.filter((h) => h.action === action).length;
+  const submitted = rounds('SUBMITTED');
+  const out: Outgoing[] = [];
+  if (pr.status === PR_STATUS.SUBMITTED) {
+    const chain = pr.approvals?.length ? pr.approvals : [{ level: 1, role: ROLES.HOD, status: 'PENDING' }];
+    const next = chain.find((a) => a.status === 'PENDING');
+    if (next) {
+      out.push({
+        ...thread,
+        event: 'pr.approval',
+        journeyStep: approvalLabel(next.role),
+        audienceLabel: TEAM[activeRole(next.role)] ?? activeRole(next.role),
+        to: await staff(next.role as Role, pr.department),
+        dedupeKey: `pr.approval:${pr._id}:${submitted}:${next.level}`,
+        links,
+        template: {
+          heading: `Requisition ${pr.prNumber} needs your approval`,
+          lines: [`Title: ${pr.title}`, `Estimated value: ${formatMoney(pr.totalEstimate)}`, `Priority: ${pr.priority}`, pr.neededBy ? `Needed by: ${dateText(pr.neededBy)}` : ''].filter(Boolean),
+          path: '/requisitions',
+        },
+      });
+    }
+  }
+  if (pr.status === PR_STATUS.APPROVED) {
+    const last = [...(pr.approvals ?? [])].reverse().find((a) => a.status === 'APPROVED');
+    out.push({
+      ...thread,
+      event: 'pr.approved',
+      journeyStep: last ? approvalLabel(last.role) : 'HOD approval',
+      audienceLabel: 'the requester',
+      to: await person(pr.requester),
+      dedupeKey: `pr.approved:${pr._id}:${submitted}`,
+      links,
+      template: { heading: `Requisition ${pr.prNumber} is approved`, lines: [`Title: ${pr.title}`, 'Procurement will now source it.'], path: '/requisitions' },
+    });
+    out.push({
+      ...thread,
+      event: 'pr.ready',
+      journeyStep: 'RFQ published',
+      audienceLabel: 'Procurement',
+      to: await staff(ROLES.PROCUREMENT),
+      dedupeKey: `pr.ready:${pr._id}:${submitted}`,
+      links,
+      template: { heading: `Requisition ${pr.prNumber} is ready for sourcing`, lines: [`Title: ${pr.title}`, `Estimated value: ${formatMoney(pr.totalEstimate)}`], path: '/requisitions' },
+    });
+  }
+  if (pr.status === PR_STATUS.REJECTED) {
+    const rejected = [...(pr.approvals ?? [])].reverse().find((a) => a.status === 'REJECTED');
+    out.push({
+      ...thread,
+      event: 'pr.rejected',
+      journeyStep: 'PR raised',
+      audienceLabel: 'the requester',
+      to: await person(pr.requester),
+      dedupeKey: `pr.rejected:${pr._id}:${rounds('REJECTED')}`,
+      links,
+      template: { heading: `Requisition ${pr.prNumber} was sent back`, lines: [`Title: ${pr.title}`, rejected?.remarks ? `Reason: ${rejected.remarks}` : '', 'Revise it and submit it again.'].filter(Boolean), path: '/requisitions' },
+    });
+  }
+  return out;
+}
+
+/** A published RFQ goes to each invited vendor on their own (vendors never see each other); an open tender to every approved vendor. */
+async function rfqEmails(id: string): Promise<Outgoing[]> {
+  const rfq = await RFQ.findById(id);
+  if (!rfq) return [];
+  if (rfq.status === RFQ_STATUS.AWARDED && rfq.purchaseOrder) return purchaseOrderEmails(rfq.purchaseOrder.toString());
+  if (rfq.status !== RFQ_STATUS.PUBLISHED || rfq.isEmergency) return [];
+  const vendors = rfq.invitedVendors.length
+    ? await Vendor.find({ _id: { $in: rfq.invitedVendors } }).select('companyName contactPerson email')
+    : await Vendor.find({ status: VENDOR_STATUS.APPROVED }).select('companyName contactPerson email').limit(100);
+  return vendors.map((vendor) => ({
+    event: 'rfq.published',
+    journeyStep: 'RFQ published',
+    audience: 'VENDOR' as const,
+    audienceLabel: 'the vendor',
+    to: [{ name: vendor.contactPerson || vendor.companyName, email: vendor.email }],
+    threadKey: `rfq:${rfq._id}:vendor:${vendor._id}`,
+    threadSubject: `${rfq.rfqNumber}: ${rfq.title} | Pulse Save`,
+    dedupeKey: `rfq.published:${rfq._id}:${vendor._id}`,
+    links: { rfq: rfq._id, vendor: vendor._id, purchaseRequisition: null, purchaseOrder: null, invoice: null },
+    template: {
+      heading: `Request for quotation ${rfq.rfqNumber}`,
+      lines: [
+        `Dear ${vendor.contactPerson || vendor.companyName},`,
+        `You are invited to quote for: ${rfq.title}`,
+        ...rfq.items.slice(0, 15).map((i) => `• ${i.title || i.description}: ${i.quantity} ${i.uom}`),
+        `Bidding closes on ${dateText(rfq.closeAt)}.`,
+        'Submit your bid in the vendor portal.',
+      ],
+      path: '/vendor/rfqs',
+    },
+  }));
+}
+
+/** A PO waiting on approval goes to the approver; an issued PO goes to its vendor. */
+async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
+  const po = await PurchaseOrder.findById(id);
+  if (!po) return [];
+  const rfq = await RFQ.findById(po.rfq).select('title');
+  const title = rfq?.title ?? po.poNumber;
+  const links: IMailLinks = { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null, invoice: null };
+  const out: Outgoing[] = [];
+  if (po.status === PO_STATUS.PENDING_APPROVAL) {
+    const next = po.approvals.find((a) => a.status === 'PENDING');
+    if (next) {
+      out.push({
+        event: 'po.approval',
+        journeyStep: 'PO generated',
+        audience: 'INTERNAL',
+        audienceLabel: TEAM[activeRole(next.role)] ?? activeRole(next.role),
+        to: await staff(next.role as Role, po.department),
+        threadKey: `po:${po._id}:internal`,
+        threadSubject: `${po.poNumber}: ${title} (approval) | Pulse Save`,
+        dedupeKey: `po.approval:${po._id}:${next.level}`,
+        links,
+        template: { heading: `Purchase order ${po.poNumber} needs your approval`, lines: [`For: ${title}`, `Value: ${formatMoney(po.grandTotal)} including tax`], path: '/purchase-orders' },
+      });
+    }
+  }
+  if (([PO_STATUS.ISSUED, PO_STATUS.ACKNOWLEDGED] as string[]).includes(po.status)) {
+    const vendor = await vendorAddress(po.vendor);
+    out.push({
+      event: 'po.issued',
+      journeyStep: 'PO generated',
+      audience: 'VENDOR',
+      audienceLabel: 'the vendor',
+      to: vendor.to,
+      threadKey: `po:${po._id}:vendor`,
+      threadSubject: `${po.poNumber}: ${title} | Pulse Save`,
+      dedupeKey: `po.issued:${po._id}`,
+      links,
+      template: {
+        heading: `Purchase order ${po.poNumber} issued to ${vendor.name}`,
+        lines: [
+          `For: ${title}`,
+          ...po.items.slice(0, 20).map((i) => `• ${i.title || i.description}: ${i.quantity} ${i.uom} at ${formatMoney(i.unitPrice)} + ${i.taxRate}% tax`),
+          `Total: ${formatMoney(po.grandTotal)} including tax`,
+          `Payment terms: ${po.paymentTerms}`,
+          po.expectedDeliveryDate ? `Expected delivery: ${dateText(po.expectedDeliveryDate)}` : '',
+          po.deliveryAddress ? `Deliver to: ${po.deliveryAddress}` : '',
+          `Quote ${po.poNumber} on your invoice and delivery challan.`,
+        ].filter(Boolean),
+        path: '/purchase-orders',
+      },
+    });
+  }
+  return out;
+}
+
+/** The vendor hears what the Store received, accepted and rejected. */
+async function goodsReceiptEmails(id: string): Promise<Outgoing[]> {
+  const grn = await GoodsReceipt.findById(id);
+  if (!grn) return [];
+  const po = await PurchaseOrder.findById(grn.purchaseOrder).select('poNumber rfq requisitions vendor');
+  if (!po) return [];
+  const rfq = await RFQ.findById(po.rfq).select('title');
+  const vendor = await vendorAddress(grn.vendor);
+  return [
+    {
+      event: 'grn.recorded',
+      journeyStep: 'Goods receipt & inspection',
+      audience: 'VENDOR',
+      audienceLabel: 'the vendor',
+      to: vendor.to,
+      threadKey: `po:${po._id}:vendor`,
+      threadSubject: `${po.poNumber}: ${rfq?.title ?? po.poNumber} | Pulse Save`,
+      dedupeKey: `grn.recorded:${grn._id}`,
+      links: { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null, invoice: null },
+      template: {
+        heading: `Goods received against ${po.poNumber}`,
+        lines: [
+          `Goods receipt ${grn.grnNumber}${grn.deliveryNoteNumber ? `, your challan ${grn.deliveryNoteNumber}` : ''}.`,
+          ...grn.items.map((i) => `• ${i.title || i.description}: received ${i.receivedQty}, accepted ${i.acceptedQty}${i.rejectedQty ? `, rejected ${i.rejectedQty}${i.rejectionReason ? ` (${i.rejectionReason})` : ''}` : ''}`),
+        ],
+        path: '/purchase-orders',
+      },
+    },
+  ];
+}
+
+/** A new invoice goes to Finance to verify; a rejected one back to its vendor. */
+async function invoiceEmails(id: string): Promise<Outgoing[]> {
+  const invoice = await Invoice.findById(id);
+  if (!invoice) return [];
+  const po = await PurchaseOrder.findById(invoice.purchaseOrder).select('poNumber rfq requisitions vendor');
+  if (!po) return [];
+  const rfq = await RFQ.findById(po.rfq).select('title');
+  const title = rfq?.title ?? po.poNumber;
+  const links: IMailLinks = { invoice: invoice._id, purchaseOrder: po._id, vendor: invoice.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null };
+  const total = (invoice as unknown as { total?: number }).total;
+  if (invoice.status === 'REJECTED') {
+    const vendor = await vendorAddress(invoice.vendor);
+    return [
+      {
+        event: 'invoice.rejected',
+        journeyStep: 'Invoice',
+        audience: 'VENDOR',
+        audienceLabel: 'the vendor',
+        to: vendor.to,
+        threadKey: `po:${po._id}:vendor`,
+        threadSubject: `${po.poNumber}: ${title} | Pulse Save`,
+        dedupeKey: `invoice.rejected:${invoice._id}`,
+        links,
+        template: {
+          heading: `Invoice ${invoice.invoiceNumber} was not accepted`,
+          lines: [`Against purchase order ${po.poNumber}.`, invoice.rejectionReason ? `Reason: ${invoice.rejectionReason}` : '', 'Correct it and submit a new invoice in the vendor portal.'].filter(Boolean),
+          path: '/purchase-orders',
+        },
+      },
+    ];
+  }
+  if (invoice.status === 'SUBMITTED' || invoice.status === 'MATCHED' || invoice.status === 'EXCEPTION') {
+    return [
+      {
+        event: 'invoice.received',
+        journeyStep: 'Invoice verification & 3-way match',
+        audience: 'INTERNAL',
+        audienceLabel: 'Finance',
+        to: await staff(ROLES.FINANCE),
+        threadKey: `po:${po._id}:internal`,
+        threadSubject: `${po.poNumber}: ${title} (approval) | Pulse Save`,
+        dedupeKey: `invoice.received:${invoice._id}`,
+        links,
+        template: { heading: `Invoice ${invoice.invoiceNumber} received for ${po.poNumber}`, lines: [`Reference ${invoice.internalRef}`, total ? `Amount: ${formatMoney(total)}` : '', 'It is waiting for verification and the 3-way match.'].filter(Boolean), path: '/invoices' },
+      },
+    ];
+  }
+  return [];
+}
+
+/** The vendor gets a remittance advice once a payment is released. */
+async function paymentEmails(id: string): Promise<Outgoing[]> {
+  const payment = await Payment.findById(id);
+  if (!payment || !([PAYMENT_STATUS.PROCESSING, PAYMENT_STATUS.RELEASED] as string[]).includes(payment.status)) return [];
+  const invoice = await Invoice.findById(payment.invoice).select('invoiceNumber purchaseOrder');
+  const po = invoice ? await PurchaseOrder.findById(invoice.purchaseOrder).select('poNumber rfq requisitions vendor') : null;
+  if (!invoice || !po) return [];
+  const rfq = await RFQ.findById(po.rfq).select('title');
+  const vendor = await vendorAddress(payment.vendor);
+  return [
+    {
+      event: 'payment.released',
+      journeyStep: 'Payment release',
+      audience: 'VENDOR',
+      audienceLabel: 'the vendor',
+      to: vendor.to,
+      threadKey: `po:${po._id}:vendor`,
+      threadSubject: `${po.poNumber}: ${rfq?.title ?? po.poNumber} | Pulse Save`,
+      dedupeKey: `payment.released:${payment._id}`,
+      links: { invoice: invoice._id, purchaseOrder: po._id, vendor: payment.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null },
+      template: {
+        heading: `Payment released for invoice ${invoice.invoiceNumber}`,
+        lines: [
+          `Payment reference: ${payment.paymentRef}`,
+          `Gross amount: ${formatMoney(payment.grossAmount)}`,
+          payment.tdsAmount ? `TDS deducted: ${formatMoney(payment.tdsAmount)}` : '',
+          `Net amount: ${formatMoney(payment.netAmount)}`,
+          payment.utr ? `Bank UTR: ${payment.utr}` : 'The bank reference follows once the transfer settles.',
+        ].filter(Boolean),
+        path: '/invoices',
+      },
+    },
+  ];
+}
+
+export const EMAIL_EVENTS = {
+  requisition: requisitionEmails,
+  rfq: rfqEmails,
+  purchaseOrder: purchaseOrderEmails,
+  goodsReceipt: goodsReceiptEmails,
+  invoice: invoiceEmails,
+  payment: paymentEmails,
+};
+export type EmailEventKind = keyof typeof EMAIL_EVENTS;
+
+/** Queues and sends the emails for one record's new state. Never throws: email must not affect the workflow. */
+export async function notifyRecord(kind: EmailEventKind, id: string): Promise<void> {
+  if (!emailEnabled() || !Types.ObjectId.isValid(id)) return;
+  try {
+    const queued: Types.ObjectId[] = [];
+    for (const out of await EMAIL_EVENTS[kind](id)) {
+      const queuedId = await enqueue(out);
+      if (queuedId) queued.push(queuedId);
+    }
+    if (queued.length) await drainOutbox(Date.now() + 10_000, queued);
+  } catch (err) {
+    console.warn(`[mail] ${kind} notification failed (${(err as Error).name})`);
+  }
+}
+
+/** Work started after the response. On Vercel the function stays alive until it finishes; locally it simply runs. */
+export function afterResponse(work: Promise<unknown>) {
+  try {
+    waitUntil(work);
+  } catch {
+    /* not on Vercel */
+  }
+}
+
+type IdOf = (req: Request, body: Record<string, unknown> | undefined) => unknown;
+const idOf = (value: unknown): string | undefined => {
+  if (!value) return undefined;
+  if (typeof value === 'string') return value;
+  if (value instanceof Types.ObjectId) return value.toString();
+  const id = (value as { _id?: unknown })._id;
+  return id ? String(id) : undefined;
+};
+
+/**
+ * Route middleware: after a successful response, emails whoever the record's new state concerns.
+ * It reads only the record id from the response, then reloads the record, so it adds nothing to the
+ * request and works the same whichever way the record changed.
+ */
+export const notifyAfter =
+  (kind: EmailEventKind, pick: IdOf = (req) => req.params.id): RequestHandler =>
+  (req, res, next) => {
+    if (!emailEnabled()) return next();
+    const json = res.json.bind(res);
+    // Started from inside the handler's own call, so the work stays tied to this request on Vercel.
+    res.json = (payload) => {
+      const sent = json(payload);
+      if (res.statusCode < 300) {
+        const id = idOf(pick(req, payload as Record<string, unknown> | undefined));
+        if (id) afterResponse(notifyRecord(kind, id));
+      }
+      return sent;
+    };
+    next();
+  };
+
+export const bodyId: IdOf = (_req, body) => body;
+export const bodyField =
+  (field: string): IdOf =>
+  (_req, body) =>
+    body?.[field];

@@ -688,3 +688,25 @@ Claude changed nothing and offered three options.
 2. **Index migration:** a new start-up step, `ensureUserIndexes()` in `seed/migrate.ts`, drops an old index that still covers ADMIN and rebuilds it. Claude ran it on the live database. A throwaway test confirmed the deployed older code tolerates the new index: index setup logs a conflict, but writes still work and nothing crashes.
 3. **Account:** created `preetamsingh5621@gmail.com` ("Preetam Singh", ADMIN, active, the same DoA limit as the demo admin) through the app's User model, so the password is bcrypt-hashed the same way. The password is not recorded here. `admin@p2p.local` was verified byte-for-byte unchanged.
 4. **Docs and tests:** README updated. Typecheck and build pass, and 723 end-to-end checks pass (10 new). Not committed or pushed.
+
+## Phase 59: Plan the remaining email and Drive features (23 Dec)
+
+The user asked for a plan, with no code, covering everything left: real Gmail sync, a Mailbox page, Gemini classification, automatic workflow emails with journey breadcrumbs, Drive storage for GRN photos and email attachments, and env cleanup. Claude proposed Phases A to F and asked six questions. No files changed.
+
+## Phase 60: Build Phases A to F (23 Dec)
+
+The user approved the plan with these answers:
+1. **Domain:** production is `https://pulsesave.ivyhuts.com`, not `p2p-workflow.vercel.app`. It is used for `APP_BASE_URL` and in docs and links. The user has already set `GOOGLE_REDIRECT_BASE_URL` on Vercel and added the redirect URIs in Google Cloud.
+2. **Vercel plan:** Hobby. Cron jobs run once a day; the main sync happens when the Mailbox opens, on Check Mail Now, and every 60 seconds while the Mailbox is open.
+3. **Mailbox access:** Procurement, Finance and Admin see all mail; the Auditor sees all, read-only; Store sees only PO-matched mail; Requester, HOD and Vendor get no Mailbox.
+4. **Gemini:** approved for trimmed content. Rules run first, Gemini is optional behind `GEMINI_API_KEY`, and it only suggests links for a person to confirm.
+5. **Outbound email:** `EMAIL_PROVIDER=off` by default until the user switches it to `gmail` on Vercel.
+6. **Process:** commit Phases 56 to 58 as a checkpoint first (done: `ea12b0e`), then build A to F continuously and report at the end. Do not push.
+
+## Phase 61: Gemini key, local commit of Phases A to F, final checklist
+
+The user asked for three things, with nothing pushed to GitHub:
+
+1. Add `GEMINI_API_KEY` to the local `backend/.env` (it is already a Production Secret on Vercel). Put a comment above `GEMINI_API_KEY` in both `backend/.env` and `.env.example` explaining that it is used mainly for email segregation: sorting incoming mail into quote, invoice, delivery/GRN, query, spam and other, and suggesting PR/RFQ/PO/vendor links on top of the fixed keyword and attachment rules. It stays strictly a suggestion layer and never links anything without a person confirming.
+2. Commit Phases A to F locally. Do not push.
+3. Give a final status checklist in two parts: the code and repo side (commit hash, clean working tree, nothing pushed) and the remaining manual steps for the user (`APP_BASE_URL`, `CRON_SECRET`, Google Cloud APIs and OAuth production status, testing, push and deploy).

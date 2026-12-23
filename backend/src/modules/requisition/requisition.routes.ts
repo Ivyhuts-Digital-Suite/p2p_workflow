@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ROLES } from '../../constants/roles';
 import { authenticate, authorize } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
+import { bodyId, notifyAfter } from '../../services/notify.service';
 import * as ctrl from './requisition.controller';
 import { createPrSchema, messageSchema, ratifySchema, reasonSchema, remarksSchema, requiredRemarksSchema, updatePrSchema } from './requisition.validation';
 
@@ -17,16 +18,16 @@ const approvers = authorize(ROLES.HOD, ROLES.FINANCE, ROLES.PROCUREMENT);
 
 router.get('/', viewers, ctrl.listRequisitions);
 router.get('/:id', viewers, ctrl.getRequisition);
-router.post('/', requester, validate(createPrSchema), ctrl.createRequisition);
-router.patch('/:id', requester, validate(updatePrSchema), ctrl.updateRequisition);
+router.post('/', requester, validate(createPrSchema), notifyAfter('requisition', bodyId), ctrl.createRequisition);
+router.patch('/:id', requester, validate(updatePrSchema), notifyAfter('requisition'), ctrl.updateRequisition);
 router.get('/:id/journey', viewers, ctrl.requisitionJourney);
 router.get('/:id/messages', chatters, ctrl.listMessages);
 router.post('/:id/messages', chatters, validate(messageSchema), ctrl.postMessage);
-router.post('/:id/submit', requester, ctrl.submitRequisition);
+router.post('/:id/submit', requester, notifyAfter('requisition'), ctrl.submitRequisition);
 
 // Department HOD / Admin actions
-router.post('/:id/approve', approvers, validate(remarksSchema), ctrl.approveRequisition);
-router.post('/:id/reject', approvers, validate(requiredRemarksSchema), ctrl.rejectRequisition);
+router.post('/:id/approve', approvers, validate(remarksSchema), notifyAfter('requisition'), ctrl.approveRequisition);
+router.post('/:id/reject', approvers, validate(requiredRemarksSchema), notifyAfter('requisition'), ctrl.rejectRequisition);
 router.post('/:id/ratify', authorize(ROLES.FINANCE), validate(ratifySchema), ctrl.ratifyEmergency);
 router.post('/:id/cancel', authorize(ROLES.HOD, ROLES.REQUESTER), validate(reasonSchema), ctrl.cancelRequisition);
 

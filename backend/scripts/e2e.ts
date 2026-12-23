@@ -1480,7 +1480,7 @@ async function main() {
   // ---- Admin > Settings: Google connections, encrypted tokens and known addresses --------------------
   {
     const { setGoogleGateway, GOOGLE_SCOPES, GoogleError } = await import('../src/services/googleGateway.service');
-    const { resetDriveCache } = await import('../src/services/integrations.service');
+    const { resetDriveCache, resetAccessCache } = await import('../src/services/integrations.service');
     const { IntegrationSettings } = await import('../src/models/IntegrationSettings');
     const { AuditLog } = await import('../src/models/AuditLog');
     const { encryptSecret, decryptSecret } = await import('../src/utils/secretBox');
@@ -1528,6 +1528,42 @@ async function main() {
       revoke: async (token: string) => {
         fake.calls.revoked.push(token);
       },
+      // A tiny Gmail: inbound messages with a change history, sent mail, attachments; and a tiny Drive.
+      mail: { messages: new Map<string, any>(), historyId: 100, history: [] as { id: number; msgId: string }[], sent: [] as { mime: string; threadId?: string }[], gets: 0 },
+      files: new Map<string, { name: string; mimeType: string; data: Buffer }>(),
+      mailFlags: { historyExpired: false, sendFail: false, uploadFail: false },
+      gmailProfile: async () => ({ email: 'office@hospital.test', historyId: String(fake.mail.historyId) }),
+      listMessages: async () => ({ ids: [...fake.mail.messages.values()].filter((m) => !m.labelIds.includes('SENT')).sort((x, y) => Number(y.internalDate) - Number(x.internalDate)).map((m) => m.id as string) }),
+      listHistory: async (_token: string, start: string) => {
+        if (fake.mailFlags.historyExpired) throw new GoogleError('history_expired');
+        return { ids: fake.mail.history.filter((h) => h.id > Number(start)).map((h) => h.msgId), historyId: String(fake.mail.historyId) };
+      },
+      getMessage: async (_token: string, id: string) => {
+        fake.mail.gets += 1;
+        const message = fake.mail.messages.get(id);
+        if (!message) throw new GoogleError('http_404');
+        return message;
+      },
+      getAttachment: async (_token: string, _messageId: string, attachmentId: string) => Buffer.from(`bytes of ${attachmentId}`),
+      sendMessage: async (_token: string, mime: string, threadId?: string) => {
+        if (fake.mailFlags.sendFail) throw new GoogleError('http_500');
+        const id = `sent-${fake.mail.sent.length + 1}`;
+        const thread = threadId ?? `thread-${id}`;
+        fake.mail.sent.push({ mime, threadId });
+        fake.mail.messages.set(id, { id, threadId: thread, labelIds: ['SENT'], internalDate: String(Date.now()), payload: { headers: [{ name: 'Message-ID', value: `<${id}@mail.gmail.com>` }] } });
+        return { id, threadId: thread };
+      },
+      uploadFile: async (_token: string, _folderId: string, file: { name: string; mimeType: string; data: Buffer }) => {
+        if (fake.mailFlags.uploadFail) throw new GoogleError('http_503');
+        const id = `drive-file-${fake.files.size + 1}`;
+        fake.files.set(id, file);
+        return { id };
+      },
+      downloadFile: async (_token: string, id: string) => {
+        const file = fake.files.get(id);
+        if (!file) throw new GoogleError('http_404');
+        return { data: file.data, mimeType: file.mimeType };
+      },
     };
     setGoogleGateway(fake);
     Object.assign(env, { googleClientId: 'test-client', googleClientSecret: 'test-secret', integrationEncryptionKey: 'ab'.repeat(32) });
@@ -1568,7 +1604,9 @@ async function main() {
     check('settings: check now confirms the connection and records the time', checked.status === 200 && !!checked.body.gmail.lastCheckedAt && fake.calls.accessToken === 1, checked.body);
     await call('POST', '/admin/integrations/gmail/check-now', t.admin);
     check('settings: repeated check now within seconds does not call Google again', fake.calls.accessToken === 1);
-    await IntegrationSettings.updateOne({ key: 'default' }, { $unset: { gmailLastCheckedAt: '' } });
+    check('settings: check now is a real sync', checked.body.sync?.status === 'synced' && !!checked.body.gmail.lastSyncAt, checked.body.sync);
+    await IntegrationSettings.updateOne({ key: 'default' }, { $unset: { gmailLastCheckedAt: '', gmailLastSyncAt: '' } });
+    resetAccessCache();
     fake.flags.reauth = true;
     const revoked = await call('POST', '/admin/integrations/gmail/check-now', t.admin);
     check('settings: a revoked connection asks for a reconnect', revoked.status === 409 && /Reconnect Gmail/.test(revoked.body.message) && (await status()).gmail.needsReconnect === true, revoked.body);
@@ -1601,6 +1639,296 @@ async function main() {
     resetDriveCache();
     check('settings: a revoked drive token shows a reconnect', (await status()).drive.needsReconnect === true);
     fake.flags.reauth = false;
+
+    // ---- Mail: Gmail sync, matching, the Mailbox, classification, workflow emails and Drive storage ----------
+    {
+      const { EmailMessage } = await import('../src/models/EmailMessage');
+      const { GoodsReceipt } = await import('../src/models/GoodsReceipt');
+      const { Vendor } = await import('../src/models/Vendor');
+      const { setGeminiClient } = await import('../src/services/mailClassify.service');
+      const { buildMime, notifyRecord, drainOutbox } = await import('../src/services/notify.service');
+      const { attachEmails } = await import('../src/services/journey.service');
+      const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+      const b64 = (text: string) => Buffer.from(text).toString('base64url');
+      const raw = async (path: string, token?: string) => {
+        const res = await fetch(base + path, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+        return { status: res.status, type: res.headers.get('content-type') ?? '', disposition: res.headers.get('content-disposition') ?? '', bytes: Buffer.from(await res.arrayBuffer()) };
+      };
+      let delivered = 0;
+      /** Puts a message in the fake Gmail inbox and its change history. */
+      const deliver = (m: { from: string; subject: string; body: string; verified?: boolean; inReplyTo?: string; threadId?: string; attachments?: { filename: string; mimeType: string; size: number }[]; labels?: string[]; headers?: Record<string, string> }) => {
+        delivered += 1;
+        const id = `in-${delivered}`;
+        const email = m.from.match(/[^<\s]+@[^>\s]+/)![0];
+        const domain = email.split('@')[1];
+        const headers = [
+          { name: 'From', value: m.from },
+          { name: 'To', value: 'office@hospital.test' },
+          { name: 'Subject', value: m.subject },
+          { name: 'Message-ID', value: `<${id}@sender.test>` },
+          ...(m.inReplyTo ? [{ name: 'In-Reply-To', value: m.inReplyTo }, { name: 'References', value: m.inReplyTo }] : []),
+          // A forged result lower down must never count: only Google's own (the first) is read.
+          { name: 'Authentication-Results', value: m.verified ? `mx.google.com; dkim=pass header.i=@${domain}; spf=pass smtp.mailfrom=${email}; dmarc=pass header.from=${domain}` : `mx.google.com; spf=softfail smtp.mailfrom=${domain}; dmarc=fail` },
+          { name: 'Authentication-Results', value: `evil.test; dmarc=pass header.from=${domain}` },
+          ...Object.entries(m.headers ?? {}).map(([name, value]) => ({ name, value })),
+        ];
+        const parts = [
+          { mimeType: 'text/plain', body: { data: b64(m.body), size: m.body.length } },
+          ...(m.attachments ?? []).map((a, i) => ({ mimeType: a.mimeType, filename: a.filename, body: { attachmentId: `${id}-att-${i}`, size: a.size } })),
+        ];
+        fake.mail.messages.set(id, { id, threadId: m.threadId ?? `thread-${id}`, labelIds: m.labels ?? ['INBOX'], snippet: m.body.slice(0, 80), internalDate: String(Date.now() + delivered), payload: { mimeType: 'multipart/mixed', headers, parts } });
+        fake.mail.historyId += 1;
+        fake.mail.history.push({ id: fake.mail.historyId, msgId: id });
+        return id;
+      };
+      const sync = async (who = 'procurement') => {
+        await IntegrationSettings.updateOne({ key: 'default' }, { $unset: { gmailLastSyncAt: '' } });
+        return call('POST', '/mail/sync', t[who]);
+      };
+      const saved = (gmailId: string) => EmailMessage.findOne({ gmailId });
+      /** Waits until workflow emails started after a response have been queued and sent. */
+      const settled = async () => {
+        await sleep(300);
+        for (let i = 0; i < 50; i++) {
+          if (!(await EmailMessage.countDocuments({ direction: 'OUT', sendStatus: { $in: ['QUEUED', 'SENDING'] } }))) return true;
+          await sleep(100);
+        }
+        return false;
+      };
+
+      const vendor1 = (await call('GET', '/auth/me', t.vendor1)).body.vendor._id as string;
+      const vendor2 = (await call('GET', '/auth/me', t.vendor2)).body.vendor._id as string;
+      const vendor1Email = (await Vendor.findById(vendor1))!.email;
+      const gemini = { calls: [] as { subject: string }[], fail: false };
+      setGeminiClient({
+        isConfigured: () => true,
+        classify: async (input) => {
+          gemini.calls.push(input);
+          if (gemini.fail) throw new Error('gemini_500');
+          return { category: 'QUERY', documentNumbers: [po.poNumber, 'PO-1999-99999'], summary: 'The sender asks about a delivery date.' };
+        },
+      });
+
+      // Who has a Mailbox
+      for (const who of ['requester', 'hod.it', 'vendor1']) check(`mail: ${who} has no mailbox`, (await call('GET', '/mail', t[who])).status === 403);
+      for (const who of ['procurement', 'finance', 'store', 'auditor', 'admin']) check(`mail: ${who} can open the mailbox`, (await call('GET', '/mail', t[who])).status === 200);
+      check('mail: the auditor cannot sync', (await call('POST', '/mail/sync', t.auditor)).status === 403);
+      check('mail: only managers may change mail', (await call('GET', '/mail', t.store)).body.canManage === false && (await call('GET', '/mail', t.procurement)).body.canManage === true);
+
+      // First sync: the initial window, matching and sorting
+      const quote = deliver({ from: `TechNova Sales <${vendor1Email}>`, subject: `Quotation for ${rfq.rfqNumber}`, body: 'Please find our quotation attached.', verified: true, attachments: [{ filename: 'quote.pdf', mimeType: 'application/pdf', size: 2048 }] });
+      const spoof = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Invoice against ${po.poNumber}`, body: 'Pay this invoice to the new bank account.', verified: false });
+      const newsletter = deliver({ from: 'deals@shop.test', subject: 'Limited time offer', body: 'Big sale', headers: { 'List-Unsubscribe': '<mailto:u@shop.test>' } });
+      const ownSent = deliver({ from: 'office@hospital.test', subject: 'Sent by hand', body: 'x', labels: ['SENT'] });
+      const vague = deliver({ from: 'someone@unknown.test', subject: 'Hello', body: 'Regarding our discussion last week, when can we expect it?' });
+      const first = await sync();
+      check('mail: the first sync saves new inbound mail', first.status === 200 && first.body.status === 'synced' && first.body.saved === 4 && first.body.more === false, first.body);
+      check('mail: mail sent from the mailbox itself is skipped', !(await saved(ownSent)));
+      check('mail: a complete sync records the history position', (await IntegrationSettings.findOne({ key: 'default' }))?.gmailHistoryId === String(fake.mail.historyId));
+      const q = await saved(quote);
+      check('mail: a verified sender with a document number in the subject is linked', String(q?.links?.rfq) === String(rfq._id) && q?.matchMethod === 'subject' && q?.senderVerified === true && q?.senderType === 'VENDOR', q?.links);
+      check('mail: a quotation is sorted by the rules, without Gemini', q?.category === 'RFQ_QUOTE' && q?.categorySource === 'rules' && !gemini.calls.some((c) => c.subject.startsWith('Quotation')));
+      const sp = await saved(spoof);
+      check('mail: a forged Authentication-Results header is ignored', sp?.senderVerified === false);
+      check('mail: an unverified sender is never linked, only suggested', !sp?.links?.purchaseOrder && !sp?.links?.vendor && sp?.suggestions.some((s) => s.kind === 'purchaseOrder' && String(s.id) === String(po._id)) === true && sp?.suggestions.some((s) => s.kind === 'vendor' && s.source === 'sender') === true, sp?.suggestions);
+      check('mail: bulk mail from an unknown sender is spam', (await saved(newsletter))?.category === 'SPAM' && !gemini.calls.some((c) => c.subject === 'Limited time offer'));
+      const v = await saved(vague);
+      check('mail: Gemini sorts what the rules cannot, and only suggests real records', v?.category === 'QUERY' && v?.categorySource === 'gemini' && v?.summary === 'The sender asks about a delivery date.' && v?.suggestions.length === 1 && String(v?.suggestions[0].id) === String(po._id) && !v?.links?.purchaseOrder, v);
+      const again = await sync();
+      check('mail: the next sync reads only the change history and saves nothing twice', again.body.saved === 0 && (await EmailMessage.countDocuments({ direction: 'IN' })) === 4);
+      const lastRun = (await IntegrationSettings.findOne({ key: 'default' }))?.gmailLastSyncAt?.getTime();
+      const gets = fake.mail.gets;
+      check('mail: an automatic sync within 30 seconds is skipped', (await call('GET', '/mail?sync=1', t.procurement)).status === 200 && (await IntegrationSettings.findOne({ key: 'default' }))?.gmailLastSyncAt?.getTime() === lastRun && fake.mail.gets === gets);
+      await IntegrationSettings.updateOne({ key: 'default' }, { $set: { gmailSyncLockUntil: new Date(Date.now() + 60_000) }, $unset: { gmailLastSyncAt: '' } });
+      check('mail: a sync already running elsewhere is not started twice', (await call('POST', '/mail/sync', t.procurement)).body.status === 'locked');
+      await IntegrationSettings.updateOne({ key: 'default' }, { $unset: { gmailSyncLockUntil: '' } });
+
+      // Gemini failing: rules now, a retry later
+      gemini.fail = true;
+      const later = deliver({ from: 'other@unknown.test', subject: 'Following up', body: 'Any news on this?' });
+      await sync();
+      check('mail: a failed Gemini call falls back to the rules and is retried later', (await saved(later))?.classifyPending === true && (await saved(later))?.categorySource === 'rules');
+      gemini.fail = false;
+      await sync();
+      check('mail: the retry sorts it', (await saved(later))?.classifyPending === false && (await saved(later))?.categorySource === 'gemini');
+
+      // A history position Gmail no longer has: start again from the window, with no duplicates
+      fake.mailFlags.historyExpired = true;
+      const lost = deliver({ from: 'third@unknown.test', subject: 'Order status?', body: 'Where is my order?' });
+      const recovered = await sync();
+      fake.mailFlags.historyExpired = false;
+      check('mail: an expired history position recovers without duplicates', recovered.body.status === 'synced' && !!(await saved(lost)) && (await EmailMessage.countDocuments({ gmailId: quote })) === 1);
+
+      // The Mailbox list: filters, search, read state
+      const list = (params = '', who = 'procurement') => call('GET', `/mail${params}`, t[who]);
+      const ids = (res: Res) => (res.body.items as { id: string }[]).map((m) => m.id);
+      check('mail: spam is hidden by default and shown when asked', !ids(await list()).includes(String((await saved(newsletter))!._id)) && ids(await list('?category=SPAM')).includes(String((await saved(newsletter))!._id)));
+      check('mail: search finds a message by its words', ids(await list('?q=quotation')).includes(String(q!._id)));
+      check('mail: the not-linked filter leaves linked mail out', !ids(await list('?linked=no')).includes(String(q!._id)) && ids(await list('?linked=yes')).includes(String(q!._id)));
+      check('mail: the unverified filter shows the spoof', ids(await list('?unverified=1')).includes(String(sp!._id)));
+      check('mail: the attachment filter shows the quotation', ids(await list('?attachments=1')).includes(String(q!._id)));
+      const row = (await list()).body.items.find((m: { id: string }) => m.id === String(q!._id));
+      check('mail: a list row has no body and starts unread', row && row.unread === true && row.bodyText === undefined && row.links.some((l: { label: string }) => l.label === rfq.rfqNumber), row);
+      const opened = await call('GET', `/mail/${q!._id}`, t.procurement);
+      check('mail: opening a message shows it as plain text with its attachments', opened.status === 200 && opened.body.bodyText.includes('quotation attached') && opened.body.attachments[0].filename === 'quote.pdf' && opened.body.bodyHtml === undefined, opened.body);
+      check('mail: opening marks it read for that person only', (await list()).body.items.find((m: { id: string }) => m.id === String(q!._id)).unread === false && (await list('', 'finance')).body.items.find((m: { id: string }) => m.id === String(q!._id)).unread === true);
+
+      // The Store sees only mail on purchase orders
+      check('mail: the Store does not see mail that is not on a PO', (await list('', 'store')).body.total === 0 && (await call('GET', `/mail/${q!._id}`, t.store)).status === 404);
+      check('mail: the Store cannot link mail', (await call('POST', `/mail/${sp!._id}/link`, t.store, { kind: 'purchaseOrder', id: String(po._id) })).status === 403);
+      check('mail: the auditor cannot link mail', (await call('POST', `/mail/${sp!._id}/link`, t.auditor, { kind: 'purchaseOrder', id: String(po._id) })).status === 403);
+
+      // People confirm links, sort and review
+      const linked = await call('POST', `/mail/${sp!._id}/link`, t.procurement, { kind: 'purchaseOrder', id: String(po._id) });
+      check('mail: confirming a suggestion links the PO and its vendor', linked.status === 200 && linked.body.links.some((l: { kind: string; label: string }) => l.kind === 'purchaseOrder' && l.label === po.poNumber) && linked.body.links.some((l: { kind: string }) => l.kind === 'vendor') && !linked.body.suggestions.some((s: { id: string }) => s.id === String(po._id)), linked.body);
+      check('mail: now the Store sees it', ids(await list('', 'store')).includes(String(sp!._id)));
+      check('mail: a record that does not exist cannot be linked', (await call('POST', `/mail/${sp!._id}/link`, t.procurement, { kind: 'rfq', id: '0'.repeat(24) })).status === 422);
+      const byNumber = await call('POST', `/mail/${v!._id}/link`, t.finance, { number: po.poNumber.toLowerCase() });
+      check('mail: a typed document number links the record and the ones around it', byNumber.status === 200 && ['purchaseOrder', 'rfq', 'vendor'].every((k) => byNumber.body.links.some((l: { kind: string }) => l.kind === k)) && byNumber.body.matchMethod === 'manual', byNumber.body);
+      check('mail: an unknown document number is refused', (await call('POST', `/mail/${v!._id}/link`, t.finance, { number: 'PO-1999-99999' })).status === 422);
+      const unlinked = await call('POST', `/mail/${v!._id}/unlink`, t.finance, { kind: 'rfq' });
+      check('mail: a link can be removed', unlinked.status === 200 && !unlinked.body.links.some((l: { kind: string }) => l.kind === 'rfq'));
+      const reviewed = await call('POST', `/mail/${q!._id}/status`, t.procurement, { status: 'REVIEWED' });
+      check('mail: a message can be marked reviewed', reviewed.status === 200 && reviewed.body.status === 'REVIEWED');
+      await call('POST', `/mail/${(await saved(lost))!._id}/status`, t.procurement, { status: 'DISMISSED' });
+      check('mail: dismissed mail leaves the default list', !ids(await list()).includes(String((await saved(lost))!._id)) && ids(await list('?status=DISMISSED')).includes(String((await saved(lost))!._id)));
+      const recategorised = await call('POST', `/mail/${q!._id}/category`, t.procurement, { category: 'INVOICE' });
+      check('mail: a person can set the category', recategorised.body.category === 'INVOICE' && recategorised.body.categorySource === 'manual');
+      const resorted = await call('POST', `/mail/${q!._id}/reclassify`, t.procurement);
+      check('mail: re-classify sorts it again', resorted.status === 200 && resorted.body.category === 'RFQ_QUOTE' && resorted.body.categorySource === 'rules');
+      check('mail: mail changes are audited', (await AuditLog.countDocuments({ module: 'mail', action: { $in: ['link', 'status', 'category'] } })) >= 3);
+
+      // Attachments: downloaded, never shown in the page; copied to Drive when Drive is connected
+      const attachmentId = opened.body.attachments[0].id as string;
+      const download = await raw(`/mail/${q!._id}/attachments/${attachmentId}`, t.procurement);
+      check('mail: an attachment downloads as a file, never inline', download.status === 200 && download.type.startsWith('application/octet-stream') && /^attachment;/.test(download.disposition) && download.bytes.toString() === `bytes of ${quote}-att-0`, download.disposition);
+      check('mail: the Store cannot download an attachment off a PO', (await raw(`/mail/${q!._id}/attachments/${attachmentId}`, t.store)).status === 404);
+      check('mail: saving to Drive needs Drive', (await call('POST', `/mail/${q!._id}/attachments/${attachmentId}/drive`, t.procurement)).status === 422);
+      check('mail: drive reconnects', (await rawCallback('drive', { code: 'd4', state: await consentState('drive') })).result === 'connected');
+      const toDrive = await call('POST', `/mail/${q!._id}/attachments/${attachmentId}/drive`, t.procurement);
+      const storedAttachment = (await EmailMessage.findById(q!._id))!.attachments[0];
+      check('mail: an attachment is saved to Drive and only its id is kept', toDrive.status === 200 && toDrive.body.attachments[0].savedToDrive === true && !!storedAttachment.driveFileId && fake.files.has(storedAttachment.driveFileId!) && !JSON.stringify(toDrive.body).includes(storedAttachment.driveFileId!), toDrive.body.attachments);
+      await call('POST', `/mail/${q!._id}/attachments/${attachmentId}/drive`, t.procurement);
+      check('mail: saving the same attachment twice keeps one copy', fake.files.size === 1);
+      const fromDrive = await raw(`/mail/${q!._id}/attachments/${attachmentId}`, t.procurement);
+      check('mail: a saved attachment downloads from Drive', fromDrive.status === 200 && fromDrive.bytes.toString() === `bytes of ${quote}-att-0`);
+      const big = deliver({ from: `TechNova Sales <${vendor1Email}>`, subject: `Scan for ${rfq.rfqNumber}`, body: 'Large scan attached.', verified: true, attachments: [{ filename: 'scan.tif', mimeType: 'image/tiff', size: 40 * 1024 * 1024 }, { filename: 'note.txt', mimeType: 'text/plain', size: 10 }] });
+      await sync();
+      const bigSaved = await saved(big);
+      check('mail: the sync copies attachments of linked mail to Drive, and leaves very large ones in Gmail', bigSaved?.attachments[0].driveSkipped === 'too_large' && !!bigSaved?.attachments[1].driveFileId, bigSaved?.attachments);
+
+      // Workflow emails: off by default
+      const before = await EmailMessage.countDocuments({ direction: 'OUT' });
+      await raisePr('Mail off check', 'GOODS', 1, 10);
+      await sleep(300);
+      check('mail: with EMAIL_PROVIDER off nothing is sent', (await EmailMessage.countDocuments({ direction: 'OUT' })) === before && fake.mail.sent.length === 0);
+
+      // ...and on: one thread per record, vendors only ever see their own
+      env.emailProvider = 'gmail';
+      const flow = await acceptedPo('Mail flow gloves', 'GOODS', 2, 100);
+      check('mail: workflow emails are sent', await settled());
+      const out = await EmailMessage.find({ direction: 'OUT' });
+      const approvalMail = out.find((m) => m.event === 'pr.approval' && String(m.links?.purchaseRequisition) === String(flow.pr._id));
+      check('mail: a submitted PR emails its HOD', approvalMail?.sendStatus === 'SENT' && approvalMail.to.some((a) => a.email === 'hod.it@p2p.local') && approvalMail.journeyStep === 'HOD approval', approvalMail?.to);
+      check('mail: an approved PR emails the requester and Procurement', out.some((m) => m.event === 'pr.approved' && m.to.some((a) => a.email === 'requester@p2p.local')) && out.some((m) => m.event === 'pr.ready' && m.to.some((a) => a.email === 'procurement@p2p.local')));
+      const rfqMails = out.filter((m) => m.event === 'rfq.published' && String(m.links?.rfq) === String(flow.rfq._id));
+      check('mail: a published RFQ goes to each vendor on their own', rfqMails.length >= 2 && rfqMails.every((m) => m.to.length === 1 && m.audience === 'VENDOR') && new Set(rfqMails.map((m) => m.threadKey)).size === rfqMails.length, rfqMails.map((m) => m.to));
+      const issued = out.find((m) => m.event === 'po.issued' && String(m.links?.purchaseOrder) === String(flow.po._id));
+      check('mail: an issued PO goes to its vendor, in the PO thread', issued?.sendStatus === 'SENT' && issued.to[0].email === vendor1Email && issued.threadKey === `po:${flow.po._id}:vendor` && !!issued.gmailThreadId && !!issued.messageIdHeader, issued);
+      check('mail: the vendor email names no staff', !/Harish|Priya|Farhan|budget/i.test(issued?.bodyText ?? ''), issued?.bodyText);
+      check('mail: the email links back to the app', (issued?.bodyText ?? '').includes(`${env.publicAppUrl}/purchase-orders`) || !env.publicAppUrl);
+      const issuedMime = fake.mail.sent[Number(issued!.gmailId!.split('-')[1]) - 1]?.mime ?? '';
+      check('mail: messages are sent from the connected account under the app name', /^From: "Pulse Save" <office@hospital\.test>/m.test(issuedMime) && /^Content-Type: multipart\/alternative/m.test(issuedMime) && issuedMime.includes(`Subject: ${issued!.subject}`), issuedMime.slice(0, 300));
+      await notifyRecord('purchaseOrder', String(flow.po._id));
+      check('mail: the same event never sends twice', (await EmailMessage.countDocuments({ dedupeKey: `po.issued:${flow.po._id}` })) === 1);
+
+      // A send that fails is kept and retried, then joins its thread
+      fake.mailFlags.sendFail = true;
+      const grn = await call('POST', '/grn', t.store, { ...grnFor(flow.po, { receivedQty: 1, acceptedQty: 1, shortageReason: 'Rest next week' }, 'MAIL-GRN-1'), photos: [PHOTO] });
+      await sleep(600);
+      const failed = await EmailMessage.findOne({ dedupeKey: `grn.recorded:${grn.body._id}` });
+      check('mail: a failed send never blocks the GRN and is kept for a retry', grn.status === 201 && failed?.sendStatus === 'QUEUED' && failed.lastSendError === 'http_500' && failed.sendAttempts === 1, { grn: grn.body, failed });
+      fake.mailFlags.sendFail = false;
+      await drainOutbox();
+      const retried = await EmailMessage.findById(failed!._id);
+      const retryMime = fake.mail.sent[fake.mail.sent.length - 1];
+      check('mail: the retry sends it in the same Gmail thread, as a reply', retried?.sendStatus === 'SENT' && retried.gmailThreadId === issued!.gmailThreadId && retryMime.threadId === issued!.gmailThreadId && retryMime.mime.includes(`In-Reply-To: ${issued!.messageIdHeader}`), retryMime.threadId);
+      check('mail: every email in one thread has the same subject', retried?.subject === issued?.subject);
+
+      // The vendor replies: linked to the PO by the reply headers, even though Gmail could not verify it
+      const reply = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Re: ${issued!.subject}`, body: 'We will deliver on Friday.', inReplyTo: issued!.messageIdHeader, threadId: issued!.gmailThreadId });
+      await sync();
+      const replied = await saved(reply);
+      check('mail: a reply to a workflow email is linked to its record', String(replied?.links?.purchaseOrder) === String(flow.po._id) && replied?.matchMethod === 'reply', replied?.links);
+      const thread = await call('GET', `/mail/thread/${issued!.gmailThreadId}`, t.store);
+      check('mail: the thread shows the emails sent and the reply, to the Store too', thread.status === 200 && thread.body.length >= 3 && thread.body.some((m: { direction: string }) => m.direction === 'OUT') && thread.body.some((m: { id: string }) => m.id === String(replied!._id)), thread.body?.length);
+      const onCard = await call('GET', `/mail/record?po=${flow.po._id}`, t.finance);
+      check('mail: the journey card lists its emails', onCard.status === 200 && onCard.body.some((m: { id: string }) => m.id === String(replied!._id)) && onCard.body.some((m: { event: string }) => m.event === 'po.issued'));
+      check('mail: the requester cannot list a card\u2019s emails', (await call('GET', `/mail/record?po=${flow.po._id}`, t.requester)).status === 403);
+
+      // Breadcrumbs on the journey: staff see every email, a vendor only their own
+      const track = (extra: object) => ({ id: 'x', reference: 'x', title: 'x', message: '', yourAction: false, startedAt: new Date(), steps: ['HOD approval', 'RFQ published', 'RFQ received', 'PO generated', 'PO received', 'Goods receipt & inspection'].map((label) => ({ label, status: '', state: 'done' as const })), ...extra });
+      const me = async (who: string) => (await call('GET', '/auth/me', t[who])).body;
+      const staffSees = (await attachEmails([track({ prId: String(flow.pr._id), rfqId: String(flow.rfq._id), poId: String(flow.po._id) })], { ...(await me('procurement')), id: (await me('procurement'))._id }))[0];
+      const stepEmails = (tr: typeof staffSees, label: string) => tr.steps.find((s) => s.label === label)?.emails ?? [];
+      check('journey: staff see an email breadcrumb on each step that sent one', stepEmails(staffSees, 'HOD approval').some((e) => e.to === 'HOD') && stepEmails(staffSees, 'PO generated').some((e) => e.to === 'the vendor') && stepEmails(staffSees, 'Goods receipt & inspection').length === 1 && stepEmails(staffSees, 'RFQ published').some((e) => e.to === 'the vendor' && e.count >= 2), staffSees.steps);
+      const v1 = await me('vendor1');
+      const vendorSees = (await attachEmails([track({ rfqId: String(flow.rfq._id), poId: String(flow.po._id) })], { ...v1, id: v1._id, vendor: vendor1 }))[0];
+      check('journey: a vendor sees only their own emails, under their own step names', stepEmails(vendorSees, 'PO received').length === 1 && stepEmails(vendorSees, 'RFQ received')[0]?.count === 1 && !stepEmails(vendorSees, 'HOD approval').length, vendorSees.steps);
+      const v2 = await me('vendor2');
+      const otherVendor = (await attachEmails([track({ rfqId: String(flow.rfq._id), poId: String(flow.po._id) })], { ...v2, id: v2._id, vendor: vendor2 }))[0];
+      check('journey: another vendor never sees the winner\u2019s emails', !stepEmails(otherVendor, 'PO received').length && stepEmails(otherVendor, 'RFQ received')[0]?.count === 1, otherVendor.steps);
+      check('journey: the API still answers with breadcrumbs added', (await call('GET', '/journey', t.procurement)).status === 200);
+
+      // Header values cannot add headers
+      const mime = buildMime({ from: { name: 'Pulse Save', email: 'office@hospital.test' }, to: [{ name: 'Evil\r\nBcc: x@evil.test', email: 'v@x.test' }], subject: 'Hi\r\nBcc: y@evil.test ₹', text: 't', html: '<b>t</b>' });
+      const head = mime.split('\r\n\r\n')[0];
+      check('mail: line breaks in names and subjects cannot inject headers', !/^Bcc:/im.test(head) && /^Subject: =\?UTF-8\?B\?/m.test(head), head);
+
+      // GRN photos: in Drive when it is connected, streamed only to those who may see the GRN
+      const grnSaved = await GoodsReceipt.findById(grn.body._id);
+      check('grn: with Drive connected the photo moves to Drive', grnSaved?.photos.length === 0 && grnSaved?.photoFiles.length === 1 && grn.body.photos[0] === `/api/grn/${grn.body._id}/photos/0` && !JSON.stringify(grn.body).includes(grnSaved!.photoFiles[0].driveFileId), grn.body.photos);
+      const photo = await raw(`/grn/${grn.body._id}/photos/0`, t.store);
+      check('grn: the Store sees the Drive photo', photo.status === 200 && photo.type.startsWith('image/png') && photo.bytes.equals(Buffer.from(PHOTO.split(',')[1], 'base64')));
+      check('grn: its vendor sees it too', (await raw(`/grn/${grn.body._id}/photos/0`, t.vendor1)).status === 200);
+      check('grn: another vendor cannot', (await raw(`/grn/${grn.body._id}/photos/0`, t.vendor2)).status === 404);
+      check('grn: a requester cannot', (await raw(`/grn/${grn.body._id}/photos/0`, t.requester)).status === 403);
+      check('grn: signed out cannot', (await raw(`/grn/${grn.body._id}/photos/0`)).status === 401);
+      fake.mailFlags.uploadFail = true;
+      const kept = await call('POST', '/grn', t.store, { ...grnFor(flow.po, { receivedQty: 1, acceptedQty: 1 }, 'MAIL-GRN-2'), photos: [PHOTO] });
+      fake.mailFlags.uploadFail = false;
+      check('grn: if Drive fails the GRN is still recorded with its photo kept', kept.status === 201 && kept.body.photos[0] === PHOTO, kept.body.photos);
+
+      // Moving the photos already stored into Drive: in batches, safe to repeat
+      const photoCounts = async () => new Map(((await call('GET', '/grn', t.store)).body as { _id: string; photos: string[] }[]).map((g) => [g._id, g.photos.length]));
+      const countsBefore = await photoCounts();
+      check('grn: the status counts GRNs still keeping photos', (await status()).drive.grnsWithStoredPhotos >= 2);
+      check('grn: only the Admin can move photos', (await call('POST', '/admin/integrations/drive/migrate-photos', t.store)).status === 403);
+      let moved = 0;
+      for (let i = 0; i < 10; i++) {
+        const run = await call('POST', '/admin/integrations/drive/migrate-photos', t.admin);
+        moved += run.body.photos;
+        if (!run.body.remaining) break;
+      }
+      const countsAfter = await photoCounts();
+      check('grn: every stored photo moves to Drive and none is lost', moved >= 3 && (await GoodsReceipt.countDocuments({ 'photos.0': { $exists: true } })) === 0 && [...countsBefore].every(([id, n]) => countsAfter.get(id) === n), { moved });
+      check('grn: moving again does nothing', (await call('POST', '/admin/integrations/drive/migrate-photos', t.admin)).body.photos === 0);
+      check('grn: moved photos are served from Drive', (await raw(`/grn/${kept.body._id}/photos/0`, t.store)).status === 200);
+
+      // The daily cron
+      check('cron: refused without CRON_SECRET set', (await raw('/cron/mail')).status === 401);
+      env.cronSecret = 'cron-test-secret';
+      check('cron: refused with the wrong secret', (await raw('/cron/mail', 'wrong')).status === 401);
+      const cron = await fetch(`${base}/cron/mail`, { headers: { Authorization: 'Bearer cron-test-secret' } });
+      check('cron: runs with the secret', cron.status === 200 && 'sync' in (await cron.json()));
+      env.cronSecret = undefined;
+
+      const finalStatus = await status();
+      check('settings: status shows the sync and the providers', !!finalStatus.gmail.lastSyncAt && finalStatus.emailProvider === 'gmail' && typeof finalStatus.geminiConfigured === 'boolean', finalStatus.gmail);
+      check('mail: no token, key or Drive id is ever in an API answer', !/fake-access|fake-refresh|drive-file-/.test(JSON.stringify([finalStatus, (await list()).body, (await call('GET', `/mail/${q!._id}`, t.procurement)).body])));
+      env.emailProvider = 'off';
+      setGeminiClient();
+    }
 
     // Disconnect revokes at Google and clears the saved token
     const off = await call('POST', '/admin/integrations/gmail/disconnect', t.admin);
