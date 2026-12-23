@@ -60,3 +60,10 @@ export function currentUser(req: Request): AuthUser {
   if (!req.user) throw ApiError.unauthorized();
   return req.user;
 }
+
+/** Only the administrator. Unlike `authorize`, this does not let the Auditor through on reads. */
+export const adminOnly: RequestHandler = (req, _res, next) => {
+  if (!req.user) return next(ApiError.unauthorized());
+  if (req.user.role !== ROLES.ADMIN) return next(ApiError.forbidden('Only the administrator can manage integrations'));
+  next();
+};

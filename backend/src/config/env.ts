@@ -23,6 +23,11 @@ const cleanUri = (value?: string) =>
     .trim() || undefined;
 const mongoUriFromEnv = cleanUri(process.env.MONGO_URI);
 
+const trimmed = (value?: string) => cleanUri(value);
+const stripSlash = (value: string) => value.replace(/\/+$/, '');
+/** Vercel exposes the production domain (no scheme) when "Automatically expose System Environment Variables" is on. */
+const vercelProductionUrl = process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : undefined;
+
 export const env = {
   nodeEnv,
   isProduction: nodeEnv === 'production',
@@ -48,4 +53,16 @@ export const env = {
   bankApiKey: process.env.BANK_API_KEY,
   bankWebhookSecret: process.env.BANK_WEBHOOK_SECRET,
   bankTimeoutMs: Number(process.env.BANK_TIMEOUT_MS ?? 15_000),
+  /** Google sign-in for the Gmail and Drive integrations (Settings page). Without these, the page says so. */
+  googleClientId: trimmed(process.env.GOOGLE_CLIENT_ID),
+  googleClientSecret: trimmed(process.env.GOOGLE_CLIENT_SECRET),
+  /** Where Google sends the browser back to: this server's public address, with no trailing slash */
+  googleRedirectBaseUrl: stripSlash(trimmed(process.env.GOOGLE_REDIRECT_BASE_URL) ?? vercelProductionUrl ?? `http://localhost:${process.env.PORT ?? 5001}`),
+  /** The web app's address, where the browser lands after consent. Empty on Vercel, where the web app is the same origin. */
+  appBaseUrl: stripSlash(trimmed(process.env.APP_BASE_URL) ?? (onVercel ? '' : (process.env.CLIENT_ORIGIN ?? 'http://localhost:5174'))),
+  /** 64 hex characters (32 bytes). Encrypts the saved Google refresh tokens; keep it identical wherever the database is shared. */
+  integrationEncryptionKey: trimmed(process.env.INTEGRATION_ENCRYPTION_KEY),
+  driveFolderName: trimmed(process.env.DRIVE_FOLDER_NAME) ?? 'Pulse Save Documents',
+  /** off | gmail. Only recorded for now; sending and receiving arrive in a later phase. */
+  emailProvider: trimmed(process.env.EMAIL_PROVIDER)?.toLowerCase() ?? 'off',
 };

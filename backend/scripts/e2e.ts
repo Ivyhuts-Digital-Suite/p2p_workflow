@@ -1477,6 +1477,180 @@ async function main() {
   }
   check('Finance stays a single account', storeStillSingle);
 
+  // ---- Admin > Settings: Google connections, encrypted tokens and known addresses --------------------
+  {
+    const { setGoogleGateway, GOOGLE_SCOPES, GoogleError } = await import('../src/services/googleGateway.service');
+    const { resetDriveCache } = await import('../src/services/integrations.service');
+    const { IntegrationSettings } = await import('../src/models/IntegrationSettings');
+    const { AuditLog } = await import('../src/models/AuditLog');
+    const { encryptSecret, decryptSecret } = await import('../src/utils/secretBox');
+    type Kind = 'gmail' | 'drive';
+
+    // Who may open it
+    for (const who of ['auditor', 'requester', 'procurement', 'finance', 'store', 'vendor1']) {
+      check(`settings: ${who} is refused`, (await call('GET', '/admin/settings/integrations', t[who])).status === 403);
+    }
+    check('settings: signed-out request is refused', (await call('GET', '/admin/settings/integrations')).status === 401);
+    check('settings: auditor cannot save addresses', (await call('PUT', '/admin/settings/known-addresses', t.auditor, { addresses: [] })).status === 403);
+    check('settings: auditor cannot start a connection', (await call('GET', '/admin/integrations/gmail/connect', t.auditor)).status === 403);
+
+    // Not set up yet: reported by key name only, and nothing can start
+    Object.assign(env, { googleClientId: undefined, googleClientSecret: undefined, integrationEncryptionKey: undefined });
+    const bare = await call('GET', '/admin/settings/integrations', t.admin);
+    check('settings: missing configuration is named', bare.status === 200 && bare.body.configured === false && ['GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'INTEGRATION_ENCRYPTION_KEY'].every((k) => bare.body.missingConfig.includes(k)), bare.body);
+    check('settings: connect is refused until configured', (await call('GET', '/admin/integrations/gmail/connect', t.admin)).status === 400);
+
+    // A fake Google, so no request leaves this machine
+    const fake = {
+      calls: { accessToken: 0, driveEmail: 0, revoked: [] as string[], savedFolderIds: [] as (string | undefined)[] },
+      flags: { reauth: false, noRefresh: false, dropScope: false, driveEmail: 'drive@hospital.test' },
+      isConfigured: () => true,
+      authUrl: (kind: Kind, state: string) => `https://accounts.example/consent?kind=${kind}&state=${encodeURIComponent(state)}`,
+      exchangeCode: async (kind: Kind, code: string) => ({
+        refreshToken: fake.flags.noRefresh ? undefined : `fake-refresh-token-${kind}-${code}`,
+        accessToken: 'fake-access',
+        scopes: fake.flags.dropScope ? GOOGLE_SCOPES[kind].slice(0, -1) : GOOGLE_SCOPES[kind],
+      }),
+      accessToken: async () => {
+        fake.calls.accessToken += 1;
+        if (fake.flags.reauth) throw new GoogleError('invalid_grant');
+        return 'fake-access';
+      },
+      gmailAddress: async () => 'office@hospital.test',
+      driveAccountEmail: async () => {
+        fake.calls.driveEmail += 1;
+        return fake.flags.driveEmail;
+      },
+      ensureFolder: async (_token: string, name: string, savedId?: string) => {
+        fake.calls.savedFolderIds.push(savedId);
+        return { id: savedId ?? `folder-${fake.calls.savedFolderIds.length}`, name };
+      },
+      revoke: async (token: string) => {
+        fake.calls.revoked.push(token);
+      },
+    };
+    setGoogleGateway(fake);
+    Object.assign(env, { googleClientId: 'test-client', googleClientSecret: 'test-secret', integrationEncryptionKey: 'ab'.repeat(32) });
+
+    const consentState = async (kind: Kind) => new URL((await call('GET', `/admin/integrations/${kind}/connect`, t.admin)).body.url).searchParams.get('state')!;
+    const rawCallback = async (kind: Kind, query: Record<string, string>) => {
+      const res = await fetch(`${base}/admin/integrations/${kind}/callback?${new URLSearchParams(query)}`, { redirect: 'manual' });
+      return { status: res.status, result: new URL(res.headers.get('location') ?? '/', 'http://x').searchParams.get('result') };
+    };
+    const status = async () => (await call('GET', '/admin/settings/integrations', t.admin)).body;
+
+    // Gmail: consent, single-use state, encrypted storage
+    const configured = await status();
+    check('settings: configured once the keys are present', configured.configured === true && configured.gmail.connected === false && configured.drive.connected === false, configured);
+    const state1 = await consentState('gmail');
+    check('settings: a consent state is not a login token', (await call('GET', '/auth/me', state1)).status === 401);
+    check('settings: a tampered state is refused', (await rawCallback('gmail', { code: 'c1', state: `${state1}x` })).result === 'invalid_state');
+    const driveState = await consentState('drive');
+    check('settings: a drive state cannot finish a gmail connection', (await rawCallback('gmail', { code: 'c1', state: driveState })).result === 'invalid_state');
+    const done = await rawCallback('gmail', { code: 'c1', state: state1 });
+    check('settings: callback needs no sign-in and redirects with the outcome', done.status === 302 && done.result === 'connected', done);
+    check('settings: a used state cannot be replayed', (await rawCallback('gmail', { code: 'c1', state: state1 })).result === 'invalid_state');
+
+    const afterGmail = await status();
+    check('settings: gmail shows its account', afterGmail.gmail.connected && afterGmail.gmail.email === 'office@hospital.test' && afterGmail.gmail.pushStatus === 'NOT_STARTED' && !afterGmail.gmail.lastCheckedAt, afterGmail.gmail);
+    check('settings: no token or encrypted field is ever returned', !/fake-refresh-token|Encrypted|refresh/i.test(JSON.stringify(afterGmail)), afterGmail);
+    const stored = await IntegrationSettings.findOne({ key: 'default' }).select('+gmailRefreshTokenEncrypted');
+    check('settings: the token is stored encrypted, not as text', !!stored?.gmailRefreshTokenEncrypted?.startsWith('v1:') && !stored.gmailRefreshTokenEncrypted.includes('fake-refresh-token'));
+    check('settings: the token decrypts only for its own field', decryptSecret(stored!.gmailRefreshTokenEncrypted!, 'gmailRefreshTokenEncrypted') === 'fake-refresh-token-gmail-c1');
+    check('settings: the token is not selected by default', (await IntegrationSettings.findOne({ key: 'default' }))?.gmailRefreshTokenEncrypted === undefined);
+    const sealed = encryptSecret('hello', 'field-a');
+    check('settings: encryption round-trips and uses a fresh IV each time', decryptSecret(sealed, 'field-a') === 'hello' && sealed !== encryptSecret('hello', 'field-a'));
+    check('settings: a ciphertext fails under another field name', (() => { try { decryptSecret(sealed, 'field-b'); return false; } catch { return true; } })());
+    check('settings: an altered ciphertext fails', (() => { try { decryptSecret(`${sealed.slice(0, -2)}AA`, 'field-a'); return false; } catch { return true; } })());
+
+    // Check now: a real connection test, and an honest timestamp
+    const checked = await call('POST', '/admin/integrations/gmail/check-now', t.admin);
+    check('settings: check now confirms the connection and records the time', checked.status === 200 && !!checked.body.gmail.lastCheckedAt && fake.calls.accessToken === 1, checked.body);
+    await call('POST', '/admin/integrations/gmail/check-now', t.admin);
+    check('settings: repeated check now within seconds does not call Google again', fake.calls.accessToken === 1);
+    await IntegrationSettings.updateOne({ key: 'default' }, { $unset: { gmailLastCheckedAt: '' } });
+    fake.flags.reauth = true;
+    const revoked = await call('POST', '/admin/integrations/gmail/check-now', t.admin);
+    check('settings: a revoked connection asks for a reconnect', revoked.status === 409 && /Reconnect Gmail/.test(revoked.body.message) && (await status()).gmail.needsReconnect === true, revoked.body);
+    fake.flags.reauth = false;
+    const reconnected = await rawCallback('gmail', { code: 'c2', state: await consentState('gmail') });
+    check('settings: reconnecting clears the warning', reconnected.result === 'connected' && (await status()).gmail.needsReconnect === false);
+
+    // What Google can return that must not be saved
+    fake.flags.noRefresh = true;
+    check('settings: no refresh token is not saved over a good one', (await rawCallback('gmail', { code: 'c3', state: await consentState('gmail') })).result === 'no_refresh_token' && (await status()).gmail.connected === true);
+    fake.flags.noRefresh = false;
+    fake.flags.dropScope = true;
+    check('settings: a missing permission is refused', (await rawCallback('gmail', { code: 'c4', state: await consentState('gmail') })).result === 'missing_scopes');
+    fake.flags.dropScope = false;
+    check('settings: declining on Google changes nothing', (await rawCallback('gmail', { error: 'access_denied', state: await consentState('gmail') })).result === 'denied' && (await status()).gmail.connected === true);
+
+    // Drive: folder, cached account lookup, revoked token
+    check('settings: drive connects and makes its folder', (await rawCallback('drive', { code: 'd1', state: driveState })).result === 'connected' && fake.calls.savedFolderIds.length === 1);
+    fake.calls.driveEmail = 0;
+    resetDriveCache();
+    const driveA = await status();
+    await status();
+    check('settings: drive shows its account and the lookup is cached', driveA.drive.email === 'drive@hospital.test' && driveA.drive.folderName === 'Pulse Save Documents' && fake.calls.driveEmail === 1, driveA.drive);
+    await rawCallback('drive', { code: 'd2', state: await consentState('drive') });
+    check('settings: the same account keeps its folder', fake.calls.savedFolderIds[1] === 'folder-1');
+    fake.flags.driveEmail = 'other@hospital.test';
+    await rawCallback('drive', { code: 'd3', state: await consentState('drive') });
+    check('settings: a different account gets its own folder', fake.calls.savedFolderIds[2] === undefined);
+    fake.flags.reauth = true;
+    resetDriveCache();
+    check('settings: a revoked drive token shows a reconnect', (await status()).drive.needsReconnect === true);
+    fake.flags.reauth = false;
+
+    // Disconnect revokes at Google and clears the saved token
+    const off = await call('POST', '/admin/integrations/gmail/disconnect', t.admin);
+    const leftover = await IntegrationSettings.findOne({ key: 'default' }).select('+gmailRefreshTokenEncrypted');
+    check('settings: disconnect clears the connection', off.status === 200 && off.body.gmail.connected === false && !leftover?.gmailRefreshTokenEncrypted && !leftover?.gmailEmail, off.body);
+    check('settings: disconnect revokes the token at Google', fake.calls.revoked.includes('fake-refresh-token-gmail-c2'), fake.calls.revoked);
+    check('settings: an unknown integration is a 404', (await call('POST', '/admin/integrations/slack/disconnect', t.admin)).status === 404);
+
+    // Known addresses
+    const vendorLink = { label: 'TechNova', category: 'VENDOR', email: '  Sales@TechNova.test ', vendor: vendor1Id, notes: ' main contact ', active: true };
+    const saved = await call('PUT', '/admin/settings/known-addresses', t.admin, { addresses: [{ label: 'Ops office', category: 'INTERNAL', email: 'ops@hospital.test' }, vendorLink] });
+    check('settings: addresses save, trimmed and lowercased, vendor linked', saved.status === 200 && saved.body.knownAddresses[1].email === 'sales@technova.test' && saved.body.knownAddresses[1].vendor === vendor1Id && saved.body.knownAddresses[1].notes === 'main contact' && saved.body.knownAddresses[0].active === true, saved.body);
+    check('settings: saved addresses come back with the status', (await status()).knownAddresses.length === 2);
+    check('settings: a duplicate email is refused', (await call('PUT', '/admin/settings/known-addresses', t.admin, { addresses: [{ label: 'A', category: 'EXTERNAL', email: 'x@y.test' }, { label: 'B', category: 'EXTERNAL', email: 'X@y.test' }] })).status === 422);
+    check('settings: an invalid email is refused', (await call('PUT', '/admin/settings/known-addresses', t.admin, { addresses: [{ label: 'A', category: 'EXTERNAL', email: 'not-an-email' }] })).status === 422);
+    check('settings: only a Vendor address can link a vendor', (await call('PUT', '/admin/settings/known-addresses', t.admin, { addresses: [{ ...vendorLink, category: 'EXTERNAL' }] })).status === 422);
+    check('settings: a linked vendor must exist', (await call('PUT', '/admin/settings/known-addresses', t.admin, { addresses: [{ ...vendorLink, vendor: '0'.repeat(24) }] })).status === 422);
+    check('settings: a failed save keeps the old list', (await status()).knownAddresses.length === 2);
+    check('settings: connect and address saves are audited', (await AuditLog.countDocuments({ action: { $in: ['integrations.gmail.connect', 'integrations.gmail.callback', 'integrations.drive.callback', 'settings.known-addresses.saved'] } })) >= 4);
+    setGoogleGateway();
+  }
+
+  // ---- More than one Admin: only Store, Finance and Auditor stay single ---------------------------------
+  {
+    const { ensureUserIndexes } = await import('../src/seed/migrate');
+    const users = mongoose.connection.collection('users');
+    const masterIndex = async () => (await users.indexes()).find((i) => i.name === 'single_master_account');
+    const covers = (spec: { partialFilterExpression?: unknown } | undefined, role: string) => JSON.stringify(spec?.partialFilterExpression ?? {}).includes(role);
+
+    check('master index covers Auditor, Finance and Store but not Admin', covers(await masterIndex(), 'AUDITOR') && covers(await masterIndex(), 'FINANCE') && covers(await masterIndex(), 'STORE') && !covers(await masterIndex(), 'ADMIN'));
+    // An index left from when Admin was single is rebuilt without it
+    await users.dropIndex('single_master_account');
+    await users.createIndex({ role: 1 }, { unique: true, name: 'single_master_account', partialFilterExpression: { role: { $in: ['ADMIN', 'AUDITOR', 'FINANCE', 'STORE'] } } });
+    check('the old index covered Admin', covers(await masterIndex(), 'ADMIN'));
+    await ensureUserIndexes();
+    check('the start-up step replaces the old index', !covers(await masterIndex(), 'ADMIN') && covers(await masterIndex(), 'STORE'));
+    await ensureUserIndexes();
+    check('and is safe to run again', !covers(await masterIndex(), 'ADMIN'));
+
+    const second = await call('POST', '/admin/users', t.admin, { name: 'Second Admin', email: 'second.admin@company.test', password: PASSWORD, role: 'ADMIN', doaLimit: Number.MAX_SAFE_INTEGER });
+    check('an Admin can create a second Admin', second.status === 201 && second.body.role === 'ADMIN', second.body);
+    check('the second Admin signs in', (await call('POST', '/auth/login', undefined, { email: 'second.admin@company.test', password: PASSWORD })).status === 200);
+    const admins = (await call('GET', '/admin/users?role=ADMIN', t.admin)).body as { email: string; isActive: boolean }[];
+    check('the first Admin is untouched and both are active', admins.some((u) => u.email === 'admin@p2p.local' && u.isActive) && admins.some((u) => u.email === 'second.admin@company.test' && u.isActive), admins);
+    check('Admin self sign-up stays closed once an Admin exists', (await call('POST', '/auth/register-internal', undefined, { role: 'ADMIN', name: 'Intruder', email: 'intruder@company.test', password: PASSWORD })).status === 409);
+    check('sign-up still shows Admin as taken', (await call('GET', '/auth/signup-options')).body.claimedRoles.includes('ADMIN'));
+    const another = await call('POST', '/admin/users', t.admin, { name: 'Another Auditor', email: 'another.auditor@company.test', password: PASSWORD, role: 'AUDITOR', doaLimit: 0 });
+    check('a second Auditor is still refused', another.status >= 400 && another.status < 500, another);
+  }
+
   // ---- Database outage -------------------------------------------------------------------
   const waitFor = async (condition: () => boolean | Promise<boolean>, timeoutMs: number) => {
     const deadline = Date.now() + timeoutMs;

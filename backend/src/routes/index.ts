@@ -7,6 +7,7 @@ import authRoutes from '../modules/auth/auth.routes';
 import catalogRoutes from '../modules/catalog/catalog.routes';
 import chatRoutes from '../modules/chat/chat.routes';
 import grnRoutes from '../modules/grn/grn.routes';
+import integrationsRoutes from '../modules/integrations/integrations.routes';
 import invoiceRoutes from '../modules/invoice/invoice.routes';
 import journeyRoutes from '../modules/journey/journey.routes';
 import purchaseOrderRoutes from '../modules/purchase-order/purchaseOrder.routes';
@@ -32,6 +33,7 @@ router.get('/health', (_req, res) => {
 });
 
 router.use('/auth', authRoutes);
+router.use('/admin', integrationsRoutes); // Google connections: its own per-route guards, ahead of the shared ones below
 router.use('/admin', adminRoutes);
 router.use('/vendors', vendorRoutes);
 router.use('/requisitions', requisitionRoutes); // Module 1

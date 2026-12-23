@@ -3,7 +3,7 @@ import { currentUser } from '../../middleware/auth';
 import { Department } from '../../models/Department';
 import { User } from '../../models/User';
 import { Vendor } from '../../models/Vendor';
-import { MASTER_ROLES, ROLES, Role } from '../../constants/roles';
+import { ROLES, Role, SINGLE_SIGNUP_ROLES } from '../../constants/roles';
 import { ApiError } from '../../utils/ApiError';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { signToken } from '../../utils/jwt';
@@ -68,7 +68,7 @@ export const registerVendor = asyncHandler(async (req, res) => {
 /** What the sign-up page needs: which master accounts are taken, and the departments to join. */
 export const signupOptions = asyncHandler(async (_req, res) => {
   const [claimedRoles, departments, hods] = await Promise.all([
-    User.distinct('role', { role: { $in: MASTER_ROLES } }),
+    User.distinct('role', { role: { $in: SINGLE_SIGNUP_ROLES } }),
     // Read live on every request, so a department an Admin adds is offered immediately.
     Department.find({ isActive: { $ne: false } }).select('name code').sort({ name: 1 }).lean(),
     User.distinct('department', { role: ROLES.HOD }),
@@ -105,7 +105,7 @@ export const registerInternal = asyncHandler(async (req, res) => {
   if (await User.exists({ email: fields.email })) {
     throw ApiError.conflict('An account with this email already exists');
   }
-  if (MASTER_ROLES.includes(role) && (await User.exists({ role }))) {
+  if (SINGLE_SIGNUP_ROLES.includes(role) && (await User.exists({ role }))) {
     throw ApiError.conflict('Single Master Account Policy: an account already exists for this role');
   }
   if (fields.department && !(await Department.exists({ _id: fields.department, isActive: { $ne: false } }))) {

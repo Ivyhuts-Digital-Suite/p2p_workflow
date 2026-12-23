@@ -589,3 +589,24 @@ export interface BudgetCheck {
   department: string;
   escalation?: string;
 }
+
+export type AddressCategory = 'INTERNAL' | 'VENDOR' | 'EXTERNAL';
+
+export interface KnownAddress {
+  label: string;
+  category: AddressCategory;
+  email: string;
+  /** Vendor record this address belongs to, for a Vendor address */
+  vendor: string | null;
+  notes: string;
+  active: boolean;
+}
+
+export interface IntegrationStatus {
+  configured: boolean;
+  missingConfig: string[];
+  emailProvider: string;
+  gmail: { connected: boolean; email: string | null; connectedAt: string | null; lastCheckedAt: string | null; pushStatus: 'NOT_STARTED' | 'ACTIVE' | 'ERROR'; needsReconnect: boolean };
+  drive: { connected: boolean; email: string | null; folderName: string; connectedAt: string | null; needsReconnect: boolean };
+  knownAddresses: KnownAddress[];
+}

@@ -202,6 +202,17 @@ legend { font-weight: 600; padding: 0 6px; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { border: 1px solid var(--border-strong); background: rgba(255, 255, 255, 0.04); color: var(--text); border-radius: 999px; padding: 3px 11px; font-size: 12px; cursor: pointer; transition: border-color 0.15s, background 0.15s; }
 .chip:hover { background: var(--gold-soft); border-color: var(--gold-line); color: var(--primary); }
+/* ---- settings: Google connections ---- */
+.integration-body { margin-bottom: 12px; }
+.integration-status { margin: 0 0 4px; color: #fff; font-weight: 600; }
+.integration-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
+.save-ok { color: var(--success); font-size: 12.5px; }
+.save-error { color: var(--danger); font-size: 12.5px; flex-basis: 100%; }
+.table-wrap { overflow-x: auto; margin-top: 10px; }
+.table-wrap .table input[type='checkbox'] { width: auto; }
+.address-table th:nth-child(2), .address-table td:nth-child(2) { min-width: 120px; }
+.address-table th:nth-child(4), .address-table td:nth-child(4) { min-width: 170px; }
+.address-table input[type='checkbox'] { accent-color: var(--primary); }
 /* Sign-in page: the same surfaces, gold accents and purple pills as the "Your journey" cards */
 .login { background: radial-gradient(ellipse 70% 55% at 88% 0%, rgba(124, 58, 237, 0.26), transparent 70%), radial-gradient(circle at 15% 10%, rgba(78, 38, 104, 0.4) 0%, transparent 45%), var(--bg); }
 .login .card { background: var(--surface-sunken); border: 1px solid rgba(157, 112, 255, 0.2); }

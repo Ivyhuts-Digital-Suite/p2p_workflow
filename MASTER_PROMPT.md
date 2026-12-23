@@ -652,3 +652,39 @@ Remove the unused "your action" class name (`journey-mine`) from the journey car
 ## Phase 55: Fix `EADDRINUSE :5001` on `npm run dev` (18 Dec)
 
 The user's `npm run dev` failed: the API could not bind port 5001 (`EADDRINUSE`), so the Vite proxy got `ECONNREFUSED` on `/api/auth/login`. Port 5001 was held by the test API Claude had started in Phase 44 and left running (pid 6680 and its children). Claude stopped only that process tree. No code changes.
+
+## Phase 56: Admin > Settings: Gmail and Google Drive connections, known addresses (23 Dec)
+
+Phase 1 of the email work. Settings only: no 30-second poller, Mailbox page or Gemini classification yet. After a review that listed the risks, the user approved the build with all recommended fixes, and answered four questions: put the page at `/settings`, strictly Admin-only; request `gmail.readonly`, `gmail.send` and `drive.file`; include a Disconnect button; keep known addresses as plain emails with an optional vendor link. Not committed or pushed yet.
+1. **Storage:** one `IntegrationSettings` document for the company (the app has no tenants). Refresh tokens are encrypted with AES-256-GCM (fresh IV each time, the field name bound in), and are not selected by default.
+2. **Routes** under `/api/admin`, ahead of the existing admin routes, each with its own guard:
+   - `GET /settings/integrations` (status);
+   - `PUT /settings/known-addresses`;
+   - `GET /integrations/:kind/connect`, which returns `{ url }` as JSON because a redirect cannot carry the bearer token;
+   - `POST /integrations/gmail/check-now` (a real Gmail profile call, then the timestamp);
+   - `POST /integrations/:kind/disconnect` (revokes at Google, then clears);
+   - public `GET /integrations/{gmail,drive}/callback`, trusting only a signed, single-use state.
+3. **Protections:**
+   - A strict Admin guard: unlike `authorize`, it does not let the Auditor through on GET requests.
+   - The consent state uses its own signing key and a `uid` claim, so it cannot be replayed as a login token.
+   - Google errors are reduced to a short code before logging.
+   - A refresh token is never overwritten with nothing, and the granted scopes are checked.
+4. **Drive status:** a 5-second lookup, cached for 6 hours (1 minute after a failure). A revoked token shows "reconnect needed"; any other failure falls back to "Connected.".
+5. **Frontend:** `/settings` with three cards (Gmail, Drive, known addresses), Admin-only in the route guard and the sidebar, in the dark purple + gold theme.
+6. **Env:** new keys in `backend/.env.example` and the local `backend/.env` (generated encryption key, never printed). The `GOOGLE_*` values are left blank for the user.
+7. **Verified:** typecheck and build pass, 713 end-to-end checks pass (48 new, using a fake Google), and the page was checked in a browser.
+
+## Phase 57: Check for restrictions before adding a second Admin (23 Dec)
+
+The user wanted `preetamsingh5621@gmail.com` added as an `ADMIN`, keeping the demo admin, with a check for restrictions first. Claude found the Single Master Account Policy:
+- **Code:** `MASTER_ROLES` covered ADMIN, AUDITOR, FINANCE and STORE, enforced by the unique index `single_master_account` and by the sign-up check.
+- **Database (read-only lookup):** the email did not exist, and `admin@p2p.local` was the only Admin.
+
+Claude changed nothing and offered three options.
+
+## Phase 58: Option B: several Admins allowed; new Admin created (23 Dec)
+
+1. **Roles:** `ADMIN` removed from `MASTER_ROLES`, so the unique index now covers only AUDITOR, FINANCE and STORE. A new `SINGLE_SIGNUP_ROLES` list (Admin plus the master roles) keeps Admin self sign-up closed once an Admin exists, because a self-signed Admin is active at once with no spending limit. Further Admins are created by an Admin.
+2. **Index migration:** a new start-up step, `ensureUserIndexes()` in `seed/migrate.ts`, drops an old index that still covers ADMIN and rebuilds it. Claude ran it on the live database. A throwaway test confirmed the deployed older code tolerates the new index: index setup logs a conflict, but writes still work and nothing crashes.
+3. **Account:** created `preetamsingh5621@gmail.com` ("Preetam Singh", ADMIN, active, the same DoA limit as the demo admin) through the app's User model, so the password is bcrypt-hashed the same way. The password is not recorded here. `admin@p2p.local` was verified byte-for-byte unchanged.
+4. **Docs and tests:** README updated. Typecheck and build pass, and 723 end-to-end checks pass (10 new). Not committed or pushed.

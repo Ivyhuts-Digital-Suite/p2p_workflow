@@ -55,7 +55,7 @@ export async function migrateDatabase(): Promise<void> {
   }
 
   try {
-    await User.createIndexes();
+    await ensureUserIndexes();
   } catch (err) {
     const duplicates = await User.aggregate([
       { $match: { role: { $in: MASTER_ROLES } } },
@@ -67,4 +67,15 @@ export async function migrateDatabase(): Promise<void> {
       duplicates.map((d) => `${d._id}: ${d.emails.join(', ')}`).join(' | ') || (err as Error).message,
     );
   }
+}
+
+/**
+ * The unique indexes on User. The Single Master Account index used to cover ADMIN too; an index left over from
+ * then is dropped so it is rebuilt without it. Safe to run on every start, and from several instances at once.
+ */
+export async function ensureUserIndexes() {
+  const indexes = await User.collection.indexes().catch(() => []);
+  const stale = indexes.find((i) => i.name === 'single_master_account' && JSON.stringify(i.partialFilterExpression ?? {}).includes(ROLES.ADMIN));
+  if (stale) await User.collection.dropIndex('single_master_account').catch(() => undefined);
+  await User.createIndexes();
 }

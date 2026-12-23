@@ -23,6 +23,7 @@ export const NAV_ITEMS: NavItem[] = [
   { path: '/vendor/profile', label: 'Company Profile', roles: ['VENDOR'], vendorOnly: true },
   { path: '/audit', label: 'Audit & Compliance', roles: ['AUDITOR'] },
   { path: '/admin', label: 'Administration', roles: ['ADMIN', 'AUDITOR'] },
+  { path: '/settings', label: 'Settings', roles: ['ADMIN'] },
 ];
 
 /** ADMIN sees every module except the vendor's own screens. */

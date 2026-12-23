@@ -12,6 +12,8 @@ import type {
   DoaRule,
   GoodsReceipt,
   InternalRegistration,
+  IntegrationStatus,
+  KnownAddress,
   InventoryItem,
   Invoice,
   JourneyTrack,
@@ -84,6 +86,15 @@ export const requisitionApi = {
   messages: (id: string) => data<PrMessage[]>(api.get(`/requisitions/${id}/messages`)),
   sendMessage: (id: string, text: string) => data<PrMessage>(api.post(`/requisitions/${id}/messages`, { text })),
   ratify: (id: string, decision: 'RATIFY' | 'REJECT', remarks?: string) => data<Requisition>(api.post(`/requisitions/${id}/ratify`, { decision, remarks })),
+};
+
+export const integrationsApi = {
+  status: () => data<IntegrationStatus>(api.get('/admin/settings/integrations')),
+  /** The Google consent address; the page opens it. A plain redirect could not carry the sign-in token. */
+  connect: (kind: 'gmail' | 'drive') => data<{ url: string }>(api.get(`/admin/integrations/${kind}/connect`)),
+  checkNow: () => data<IntegrationStatus>(api.post('/admin/integrations/gmail/check-now')),
+  disconnect: (kind: 'gmail' | 'drive') => data<IntegrationStatus>(api.post(`/admin/integrations/${kind}/disconnect`)),
+  saveAddresses: (addresses: KnownAddress[]) => data<{ knownAddresses: KnownAddress[] }>(api.put('/admin/settings/known-addresses', { addresses })),
 };
 
 export const vendorApi = {
