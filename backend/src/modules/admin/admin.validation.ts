@@ -55,9 +55,11 @@ const ALLOWED_APPROVERS: Record<string, Role[]> = {
   PR: [ROLES.HOD, ROLES.FINANCE, ROLES.PROCUREMENT, ROLES.ADMIN],
   PAYMENT: [ROLES.HOD, ROLES.ADMIN],
 };
-export const approversAllowed = (r: { documentType?: string; levels?: { role: Role }[] }) => {
+// `role` is optional in this type only so the check fits zod's inferred types in every compiler mode
+// (Vercel type-checks without strictNullChecks). The schemas always require a role.
+export const approversAllowed = (r: { documentType?: string; levels?: { role?: Role }[] }) => {
   const allowed = ALLOWED_APPROVERS[r.documentType ?? 'PO'];
-  return !allowed || !r.levels || r.levels.every((l) => allowed.includes(l.role));
+  return !allowed || !r.levels || r.levels.every((l) => l.role !== undefined && allowed.includes(l.role));
 };
 export const approversMessage = {
   message: 'A PR chain can use HOD, Finance, Procurement and Admin. A payment chain can use HOD and Admin.',

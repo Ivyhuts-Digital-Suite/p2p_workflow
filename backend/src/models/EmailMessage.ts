@@ -125,7 +125,7 @@ const attachmentSchema = new Schema<IMailAttachment>({
   driveSkipped: String,
 });
 
-const ref = (to: string) => ({ type: Schema.Types.ObjectId, ref: to, default: null });
+const ref = (to: string) => ({ type: Schema.Types.ObjectId, ref: to, default: null as Types.ObjectId | null });
 
 const emailMessageSchema = new Schema<IEmailMessage>(
   {

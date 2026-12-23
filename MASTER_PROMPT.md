@@ -710,3 +710,15 @@ The user asked for three things, with nothing pushed to GitHub:
 1. Add `GEMINI_API_KEY` to the local `backend/.env` (it is already a Production Secret on Vercel). Put a comment above `GEMINI_API_KEY` in both `backend/.env` and `.env.example` explaining that it is used mainly for email segregation: sorting incoming mail into quote, invoice, delivery/GRN, query, spam and other, and suggesting PR/RFQ/PO/vendor links on top of the fixed keyword and attachment rules. It stays strictly a suggestion layer and never links anything without a person confirming.
 2. Commit Phases A to F locally. Do not push.
 3. Give a final status checklist in two parts: the code and repo side (commit hash, clean working tree, nothing pushed) and the remaining manual steps for the user (`APP_BASE_URL`, `CRON_SECRET`, Google Cloud APIs and OAuth production status, testing, push and deploy).
+
+## Phase 62: Verify the local Gemini key
+
+The user asked to check `backend/.env` for `GEMINI_API_KEY`, add it with the email segregation comment if it was missing, empty or commented out, check whether any other `.env` file (such as a root `.env`) is needed or read by the backend, and report the exact file and line. No commit or push.
+
+## Phase 63: Fix the Vercel TypeScript error in admin.validation.ts
+
+Vercel deployment logs showed `admin.validation.ts(89,11): error TS2769`: the `levels` type `{ level?: number; role?: Role }[]` is not assignable to `{ role: Role }[]`. Redeploying `8d59261` failed on it. The user asked to check `main` at `2ad627b`, fix the `.refine()` type if the error is still there so typecheck and build pass, and confirm before pushing. Do not push yet.
+
+## Phase 64: Commit the Vercel type fix locally
+
+The user asked to commit the 3 changed files (`admin.validation.ts`, `EmailMessage.ts`, `MASTER_PROMPT.md`) locally as "fix: make approval-chain validation type-check on Vercel". Do not push: they will test locally first and say when to push.
