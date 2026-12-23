@@ -9,6 +9,9 @@ export interface NavItem {
 }
 
 export const NAV_ITEMS: NavItem[] = [
+  // First, and highlighted in the sidebar with its unread total (see Layout)
+  // Admin, Auditor and Procurement see all mail; Requester, HOD, Store and Finance only the mail that concerns them
+  { path: '/mailbox', label: 'Mailbox', roles: ['PROCUREMENT', 'FINANCE', 'STORE', 'AUDITOR', 'REQUESTER', 'HOD'] },
   { path: '/', label: 'Dashboard', roles: ['REQUESTER', 'HOD', 'PROCUREMENT', 'STORE', 'FINANCE', 'AUDITOR', 'VENDOR'] },
   { path: '/requisitions', label: 'Requisitions', roles: ['REQUESTER', 'HOD', 'PROCUREMENT', 'FINANCE', 'AUDITOR'] },
   { path: '/vendors', label: 'Vendors', roles: ['PROCUREMENT', 'AUDITOR'] },
@@ -21,7 +24,6 @@ export const NAV_ITEMS: NavItem[] = [
   { path: '/invoices', label: 'Invoices', roles: ['FINANCE', 'AUDITOR', 'VENDOR'] },
   { path: '/treasury', label: 'Finance', roles: ['FINANCE', 'AUDITOR'] },
   { path: '/vendor/profile', label: 'Company Profile', roles: ['VENDOR'], vendorOnly: true },
-  { path: '/mailbox', label: 'Mailbox', roles: ['PROCUREMENT', 'FINANCE', 'STORE', 'AUDITOR'] },
   { path: '/audit', label: 'Audit & Compliance', roles: ['AUDITOR'] },
   { path: '/admin', label: 'Administration', roles: ['ADMIN', 'AUDITOR'] },
   { path: '/settings', label: 'Settings', roles: ['ADMIN'] },

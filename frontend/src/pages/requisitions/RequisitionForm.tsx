@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { adminApi, requisitionApi } from '../../api/services';
 import { ItemSearch } from '../../components/ItemSearch';
+import { emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
@@ -39,6 +40,7 @@ export function RequisitionForm({ onCreated, onCancel, pr }: { onCreated: () => 
   const [isEmergency, setIsEmergency] = useState(pr?.isEmergency ?? false);
   const [emergencyReason, setEmergencyReason] = useState(pr?.emergencyReason ?? '');
   const { run, error, busy } = useAction(onCreated);
+  const email = useOutboundEmail();
 
   const updateItem = (index: number, patch: Partial<PrItem>) =>
     setItems((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
@@ -57,10 +59,16 @@ export function RequisitionForm({ onCreated, onCancel, pr }: { onCreated: () => 
       isEmergency,
       emergencyReason: isEmergency ? emergencyReason : undefined,
     };
+    let savedId = pr?._id ?? '';
     void run(
-      () => (pr ? requisitionApi.update(pr._id, body) : requisitionApi.create(body)),
+      async () => {
+        const saved = pr ? await requisitionApi.update(pr._id, body) : await requisitionApi.create(body);
+        savedId = saved._id;
+      },
       pr ? `${pr.prNumber} updated and sent for approval again` : 'PR submitted for approval',
-    );
+    ).then((ok) => {
+      if (ok && user) void reportSentEmails('requisition', savedId, user, email);
+    });
   };
 
   return (
@@ -188,7 +196,7 @@ export function RequisitionForm({ onCreated, onCancel, pr }: { onCreated: () => 
           Cancel
         </button>
         <button className="btn btn-primary" disabled={busy}>
-          {pr ? 'Save and resubmit' : 'Submit for approval'}
+          {pr ? emailLabel(email, 'Save and resubmit', 'Resubmit & Notify HOD') : emailLabel(email, 'Submit for approval', 'Submit & Notify HOD')}
         </button>
       </div>
     </form>

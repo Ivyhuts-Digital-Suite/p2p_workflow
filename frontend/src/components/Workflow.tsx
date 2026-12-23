@@ -4,6 +4,7 @@ import { isTransientError } from '../api/client';
 import { chatApi, journeyApi } from '../api/services';
 import { navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
+import { useMailCounts } from '../context/MailCountsContext';
 import { useApi } from '../hooks/useApi';
 import type { ChatUnread, JourneyStep, JourneyTrack, PendingAt } from '../types';
 import { formatDate, formatDateTime, formatMoney } from '../utils/format';
@@ -41,27 +42,25 @@ const STATE_LABEL = { done: 'Done', current: 'Pending', blocked: 'Blocked', lock
 /** "the vendor", "3 vendors", "HOD" */
 const emailRecipients = (e: { to: string; count: number }) => (e.count > 1 && e.to === 'the vendor' ? `${e.count} vendors` : e.to);
 
-/** Roles with a Mailbox, who also see a card's emails next to its conversations */
-const MAIL_ROLES = ['PROCUREMENT', 'FINANCE', 'STORE', 'AUDITOR', 'ADMIN'];
-
-/** The card's conversations, plus an Emails tab for those with a Mailbox. */
-function CardModalBody({ track }: { track: JourneyTrack }) {
-  const { user } = useAuth();
-  const [view, setView] = useState<'chat' | 'emails'>('chat');
-  // The Store sees only mail on purchase orders, so only once the card has one.
-  const emails = !!user && MAIL_ROLES.includes(user.role) && (user.role !== 'STORE' || !!track.poId);
-  if (!emails) return <CardChat track={track} />;
+/**
+ * "View Email Thread" on a journey card, for people with a Mailbox (the server sends `emailCount` only to them). It opens
+ * the card's emails in a drawer; the count and the list come from the same Mailbox scope, so they always agree.
+ */
+function EmailThreadButton({ track }: { track: JourneyTrack }) {
+  const { refresh } = useMailCounts();
+  const [open, setOpen] = useState(false);
+  if (track.emailCount === undefined || (!track.prId && !track.rfqId && !track.poId)) return null;
+  const count = track.emailCount;
   return (
     <>
-      <div className="tabs" role="tablist" aria-label="Conversation or emails">
-        <button type="button" role="tab" aria-selected={view === 'chat'} className={`tab${view === 'chat' ? ' tab-active' : ''}`} onClick={() => setView('chat')}>
-          Conversations
-        </button>
-        <button type="button" role="tab" aria-selected={view === 'emails'} className={`tab${view === 'emails' ? ' tab-active' : ''}`} onClick={() => setView('emails')}>
-          Emails
-        </button>
-      </div>
-      {view === 'chat' ? <CardChat track={track} /> : <RecordEmails ids={{ pr: track.prId, rfq: track.rfqId, po: track.poId }} />}
+      <button type="button" className="btn btn-sm email-thread-btn" onClick={() => setOpen(true)} aria-label={`View email thread for ${track.reference}: ${count} ${count === 1 ? 'email' : 'emails'}`}>
+        ✉ View Email Thread{count > 0 && <span className="email-thread-count">{count > 99 ? '99+' : count}</span>}
+      </button>
+      {open && (
+        <Modal title={`Email thread: ${track.reference} ${track.title}`} onClose={() => setOpen(false)} wide>
+          <RecordEmails ids={{ pr: track.prId, rfq: track.rfqId, po: track.poId }} onRead={refresh} />
+        </Modal>
+      )}
     </>
   );
 }
@@ -273,6 +272,7 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
           </span>
           <span className="journey-actions">
             {track.yourAction && <GoToTask step={track.steps.find((s) => s.state === 'current')?.label} />}
+            <EmailThreadButton track={track} />
             {canChat && <ChatButton count={unread} subject={track.reference} onClick={() => setChatting(true)} />}
           </span>
         </span>
@@ -286,7 +286,7 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
           }}
           wide
         >
-          <CardModalBody track={track} />
+          <CardChat track={track} />
         </Modal>
       )}
       <ol className="journey-steps">

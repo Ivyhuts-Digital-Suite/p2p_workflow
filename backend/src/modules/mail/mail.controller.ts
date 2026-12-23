@@ -11,18 +11,18 @@ import { Vendor } from '../../models/Vendor';
 import { readDriveFile, saveAttachmentToDrive } from '../../services/driveStorage.service';
 import { GoogleError, gateway } from '../../services/googleGateway.service';
 import { accessTokenFor, loadSettings } from '../../services/integrations.service';
+import { mailScope } from '../../services/mailAccess.service';
 import { resolveDocument } from '../../services/mailMatch.service';
 import { reclassify, syncMailbox } from '../../services/mailSync.service';
+import { COMPOSE_KINDS, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
 import { asyncHandler } from '../../utils/asyncHandler';
 
 const PAGE_SIZE = 25;
 
-/** The Store sees only mail about purchase orders; Procurement, Finance, the Admin and the Auditor see it all. */
-function scopeFor(user: AuthUser): FilterQuery<IEmailMessage> {
-  return user.role === ROLES.STORE ? { 'links.purchaseOrder': { $ne: null } } : {};
-}
+/** What this person may see of the mailbox (see mailScope: everything for the Admin, Auditor and Procurement; their own mail for others). */
+const scopeFor = (user: AuthUser) => mailScope(user);
 
 const LINK_POPULATE = [
   { path: 'links.vendor', select: 'companyName vendorCode' },
@@ -86,7 +86,16 @@ function fullView(message: EmailMessageDocument, user: AuthUser) {
     summary: message.summary ?? null,
     matchMethod: message.matchMethod ?? null,
     suggestions: message.suggestions.map((s) => ({ kind: s.kind, id: s.id.toString(), label: s.label, source: s.source })),
-    attachments: message.attachments.map((a) => ({ id: a._id.toString(), filename: a.filename, mimeType: a.mimeType, size: a.size, savedToDrive: !!a.driveFileId, driveSkipped: a.driveSkipped ?? null })),
+    attachments: message.attachments.map((a) => ({
+      id: a._id.toString(),
+      filename: a.filename,
+      mimeType: a.mimeType,
+      size: a.size,
+      savedToDrive: !!a.driveFileId,
+      // Opens in Google Drive for people the Drive folder is shared with; the download button works for everyone
+      driveUrl: a.driveFileId ? `https://drive.google.com/file/d/${encodeURIComponent(a.driveFileId)}/view` : null,
+      driveSkipped: a.driveSkipped ?? null,
+    })),
     event: message.event ?? null,
     lastSendError: message.lastSendError ?? null,
   };
@@ -101,7 +110,7 @@ const asId = (value: unknown) => {
 async function findInScope(req: Request): Promise<EmailMessageDocument> {
   const user = currentUser(req);
   if (!Types.ObjectId.isValid(req.params.id)) throw ApiError.notFound('Email');
-  const message = await EmailMessage.findOne({ $and: [{ _id: req.params.id }, scopeFor(user)] }).populate(LINK_POPULATE);
+  const message = await EmailMessage.findOne({ $and: [{ _id: req.params.id }, await scopeFor(user)] }).populate(LINK_POPULATE);
   if (!message) throw ApiError.notFound('Email');
   return message;
 }
@@ -112,13 +121,16 @@ export const listMail = asyncHandler(async (req, res) => {
   // Opening the page and its 60-second refresh ask for a sync; the server skips it if one ran in the last 30 seconds.
   const sync = req.query.sync === '1' ? await syncMailbox().catch(() => null) : null;
 
-  const and: FilterQuery<IEmailMessage>[] = [scopeFor(user)];
+  const and: FilterQuery<IEmailMessage>[] = [await scopeFor(user)];
   const q = asText(req.query.q);
   if (q) and.push({ $text: { $search: q.slice(0, 200) } });
   const direction = asText(req.query.direction);
   if (direction === 'IN' || direction === 'OUT') and.push({ direction });
   const category = asText(req.query.category);
   if (category && (MAIL_CATEGORIES as readonly string[]).includes(category)) and.push({ category });
+  else if (category === 'ALL') {
+    // Every category, spam included
+  } else if (req.query.work === '1') and.push({ category: { $nin: NOT_WORK } });
   else and.push({ category: { $ne: 'SPAM' } });
   const status = asText(req.query.status);
   if (status === 'NEW' || status === 'REVIEWED' || status === 'DISMISSED') and.push({ status });
@@ -169,6 +181,39 @@ export const listMail = asyncHandler(async (req, res) => {
   });
 });
 
+/** Incoming mail the Received tab hides by default (`work=1`): it shows only work mail until someone asks for the rest. */
+const NOT_WORK = ['OTHER', 'SPAM'];
+
+/**
+ * What counts as unread for each tab, per person. Received matches the Received tab's default view (work mail only,
+ * nothing dismissed); Sent counts emails Pulse Save actually delivered.
+ */
+async function unreadFilters(user: AuthUser) {
+  const scope = await scopeFor(user);
+  const notRead = { readBy: { $ne: new Types.ObjectId(user.id) } };
+  return {
+    IN: { $and: [scope, notRead, { direction: 'IN', category: { $nin: NOT_WORK }, status: { $ne: 'DISMISSED' } }] },
+    OUT: { $and: [scope, notRead, { direction: 'OUT', sendStatus: 'SENT' }] },
+  } as Record<'IN' | 'OUT', FilterQuery<IEmailMessage>>;
+}
+
+/** The unread badges: Received and Sent. `sync=1` (the app's background refresh) first asks for new mail; the server throttles it. */
+export const unreadCounts = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  if (req.query.sync === '1') await syncMailbox().catch(() => null);
+  const filters = await unreadFilters(user);
+  const [received, sent] = await Promise.all([EmailMessage.countDocuments(filters.IN), EmailMessage.countDocuments(filters.OUT)]);
+  res.json({ received, sent, total: received + sent });
+});
+
+/** Marks every unread email on one tab as read, for the caller only. */
+export const markAllRead = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const direction = req.body.direction as 'IN' | 'OUT';
+  const result = await EmailMessage.updateMany((await unreadFilters(user))[direction], { $addToSet: { readBy: new Types.ObjectId(user.id) } });
+  res.json({ updated: result.modifiedCount });
+});
+
 const LINK_FIELDS = ['links.vendor', 'links.purchaseRequisition', 'links.rfq', 'links.purchaseOrder', 'links.invoice'];
 const MANAGERS: string[] = [ROLES.PROCUREMENT, ROLES.FINANCE, ROLES.ADMIN];
 
@@ -184,7 +229,7 @@ export const getMail = asyncHandler(async (req, res) => {
 export const getThread = asyncHandler(async (req, res) => {
   const user = currentUser(req);
   const threadId = String(req.params.threadId).slice(0, 100);
-  const messages = await EmailMessage.find({ $and: [{ gmailThreadId: threadId }, scopeFor(user)] })
+  const messages = await EmailMessage.find({ $and: [{ gmailThreadId: threadId }, await scopeFor(user)] })
     .sort({ receivedAt: 1 })
     .limit(100)
     .populate(LINK_POPULATE);
@@ -204,7 +249,7 @@ export const recordMail = asyncHandler(async (req, res) => {
   if (rfq) or.push({ 'links.rfq': rfq });
   if (po) or.push({ 'links.purchaseOrder': po });
   if (!or.length) return res.json([]);
-  const messages = await EmailMessage.find({ $and: [{ $or: or }, scopeFor(user)] })
+  const messages = await EmailMessage.find({ $and: [{ $or: or }, await scopeFor(user)] })
     .sort({ receivedAt: -1 })
     .limit(50)
     .select('-bodyHtml')
@@ -251,6 +296,34 @@ export const saveToDrive = asyncHandler(async (req, res) => {
     throw new ApiError(502, 'Could not save to Drive right now. Try again in a moment.');
   }
   res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
+});
+
+/** Whether workflow actions send email now, and the shared address they go from */
+export const outboundStatus = asyncHandler(async (_req, res) => {
+  res.json(await outboundStatus_());
+});
+
+const isComposeKind = (value: unknown): value is ComposeKind => typeof value === 'string' && Object.prototype.hasOwnProperty.call(COMPOSE_KINDS, value);
+
+/** The send dialog: recipients, subject and attachable files for one vendor-facing action, for the people who take it. */
+export const outboundPreview = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const kind = req.query.kind;
+  const id = asId(req.query.id);
+  if (!isComposeKind(kind) || !id) throw ApiError.unprocessable('Choose a record');
+  if (user.role !== ROLES.ADMIN && !(COMPOSE_KINDS[kind] as readonly string[]).includes(user.role)) throw ApiError.forbidden('You do not take this action');
+  const preview = await composePreview(kind, id.toString());
+  if (!preview) throw ApiError.notFound('Record');
+  res.json(preview);
+});
+
+/** What the caller's action on a record just emailed, for the confirmation shown after it. Only their own sends. */
+export const outboundRecent = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const kind = req.query.kind;
+  const id = asId(req.query.id);
+  if (!(isComposeKind(kind) || kind === 'requisition') || !id) throw ApiError.unprocessable('Choose a record');
+  res.json(await recentSentBy(user.id, kind, id.toString()));
 });
 
 async function recordExists(kind: LinkKind, id: string): Promise<boolean> {

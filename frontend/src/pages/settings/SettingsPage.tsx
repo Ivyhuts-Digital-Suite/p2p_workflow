@@ -88,8 +88,12 @@ function AddressesCard({ initial, reload }: { initial: KnownAddress[]; reload: (
   };
 
   return (
-    <Card title="Hospital & external email addresses">
-      <p className="muted small">Mail from these addresses is matched to the right place. Link a vendor address to its vendor so its mail can follow that vendor&rsquo;s RFQs and POs.</p>
+    <Card title="Additional email addresses">
+      <p className="muted small">
+        Mail from every registered vendor&rsquo;s email and every active user&rsquo;s email is recognised automatically, so they don&rsquo;t need adding here. Use this list only for
+        additional or alternate addresses, such as a vendor&rsquo;s billing@ address or a shared team inbox. Link a vendor address to its vendor so its mail follows that
+        vendor&rsquo;s RFQs and POs. An address listed here takes priority over the automatic match.
+      </p>
       {rows.length > 0 && (
         <div className="table-wrap">
           <table className="table address-table">

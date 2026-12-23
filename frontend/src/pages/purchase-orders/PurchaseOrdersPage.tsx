@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import { poApi } from '../../api/services';
+import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
@@ -27,6 +28,7 @@ export function PurchaseOrdersPage() {
     [view, myQueue],
   );
   const summary = useApi(() => poApi.summary());
+  const email = useOutboundEmail();
   const action = useAction(async () => {
     await Promise.all([reload(), summary.reload()]);
   });
@@ -57,13 +59,25 @@ export function PurchaseOrdersPage() {
     if (reason) void action.run(() => run(reason), done);
   };
 
+  /** Runs an action, then says which emails it sent (if email is on) */
+  const runAndReport = async (poId: string, fn: () => Promise<unknown>, done: string) => {
+    if ((await action.run(fn, done)) && user) void reportSentEmails('purchaseOrder', poId, user, email);
+  };
+
+  /** Issuing emails the vendor: show who gets it and which files go with it first */
+  const issue = async (po: PurchaseOrder, done: string) => {
+    if (!user) return;
+    const files = await confirmVendorEmail({ kind: 'purchaseOrder', id: po._id, title: `Issue ${po.poNumber} and email the vendor`, confirmLabel: 'Issue & Email Vendor', user, status: email });
+    if (files) await runAndReport(po._id, () => poApi.issue(po._id, files), done);
+  };
+
   const actionsFor = (po: PurchaseOrder) => {
     const step = pendingStep(po);
     const out: JSX.Element[] = [];
     if (isMyApproval(po) && step) {
       out.push(
-        <button key="a" className="btn btn-sm btn-primary" disabled={action.busy} onClick={() => void action.run(() => poApi.approve(po._id), `${po.poNumber}: level ${step.level} approved`)}>
-          Approve L{step.level}
+        <button key="a" className="btn btn-sm btn-primary" disabled={action.busy} onClick={() => void runAndReport(po._id, () => poApi.approve(po._id), `${po.poNumber}: level ${step.level} approved`)}>
+          {emailLabel(email, `Approve L${step.level}`, `Approve L${step.level} & Notify`)}
         </button>,
         <button key="r" className="btn btn-sm" disabled={action.busy} onClick={() => void askAndRun(`Reject ${po.poNumber}`, 'Reject', (r) => poApi.reject(po._id, r), `${po.poNumber} rejected`)}>
           Reject
@@ -78,9 +92,9 @@ export function PurchaseOrdersPage() {
             key="i"
             className="btn btn-sm btn-primary"
             disabled={action.busy}
-            onClick={() => void action.run(() => poApi.issue(po._id), `${po.poNumber} issued to ${po.vendor?.companyName}`)}
+            onClick={() => void issue(po, `${po.poNumber} issued to ${po.vendor?.companyName}`)}
           >
-            Issue to vendor
+            {emailLabel(email, 'Issue to vendor', 'Issue & Email Vendor')}
           </button>,
         );
       }

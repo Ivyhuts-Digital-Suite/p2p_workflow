@@ -1,5 +1,6 @@
 import { Fragment, useState } from 'react';
 import { invoiceApi } from '../../api/services';
+import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
@@ -21,6 +22,7 @@ export function InvoicesPage() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const { data, error, reload } = useApi(() => invoiceApi.list(statusFilter ? { status: statusFilter } : undefined), [statusFilter]);
   const action = useAction(reload);
+  const email = useOutboundEmail();
 
   const financeActions = (inv: Invoice) => {
     const out: JSX.Element[] = [];
@@ -40,11 +42,13 @@ export function InvoicesPage() {
           className="btn btn-sm btn-danger"
           disabled={action.busy}
           onClick={async () => {
-            const reason = await askReason(`Reject ${inv.internalRef}`, 3, 'Reject');
-            if (reason) void action.run(() => invoiceApi.reject(inv._id, reason), `${inv.internalRef} rejected`);
+            const reason = await askReason(`Reject ${inv.internalRef}`, 3, emailLabel(email, 'Reject', 'Continue'));
+            if (!reason || !user) return;
+            const files = await confirmVendorEmail({ kind: 'invoice', id: inv._id, title: `Reject ${inv.internalRef} and email the vendor`, confirmLabel: 'Reject & Email Vendor', user, status: email });
+            if (files && (await action.run(() => invoiceApi.reject(inv._id, reason, files), `${inv.internalRef} rejected`))) void reportSentEmails('invoice', inv._id, user, email);
           }}
         >
-          Reject
+          {emailLabel(email, 'Reject', 'Reject & Email Vendor')}
         </button>,
       );
     }

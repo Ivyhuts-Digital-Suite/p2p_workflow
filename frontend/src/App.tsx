@@ -1,6 +1,7 @@
 import { ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
+import { EmailDialogHost } from './components/outboundEmail';
 import { OverlayHost } from './components/overlays';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
@@ -30,6 +31,7 @@ export default function App() {
   return (
     <AuthProvider>
       <OverlayHost />
+      <EmailDialogHost />
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
@@ -55,7 +57,7 @@ export default function App() {
             <Route path="treasury" element={guard(['FINANCE', 'AUDITOR'], <TreasuryPage />)} />
             <Route path="audit" element={guard(['AUDITOR'], <AuditPage />)} />
             <Route path="admin" element={guard(['ADMIN', 'AUDITOR'], <AdminPage />)} />
-            <Route path="mailbox" element={guard(['PROCUREMENT', 'FINANCE', 'STORE', 'AUDITOR', 'ADMIN'], <MailboxPage />)} />
+            <Route path="mailbox" element={guard(['PROCUREMENT', 'FINANCE', 'STORE', 'AUDITOR', 'ADMIN', 'REQUESTER', 'HOD'], <MailboxPage />)} />
             <Route path="settings" element={guard(['ADMIN'], <SettingsPage />)} />
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />

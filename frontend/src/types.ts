@@ -122,6 +122,8 @@ export interface JourneyTrack {
   rfqId?: string;
   /** The PO behind this track, once there is one */
   poId?: string;
+  /** Emails on this card's PR, RFQ or PO that the viewer may see; only sent to people with a Mailbox */
+  emailCount?: number;
 }
 
 export interface User {
@@ -658,9 +660,53 @@ export interface MailMessage extends MailSummary {
   summary: string | null;
   matchMethod: string | null;
   suggestions: { kind: MailLinkKind; id: string; label: string; source: 'rules' | 'gemini' | 'sender' }[];
-  attachments: { id: string; filename: string; mimeType: string; size: number; savedToDrive: boolean; driveSkipped: string | null }[];
+  attachments: { id: string; filename: string; mimeType: string; size: number; savedToDrive: boolean; driveUrl: string | null; driveSkipped: string | null }[];
   event: string | null;
   lastSendError: string | null;
+}
+
+/** Unread mail for the signed-in person: the Received and Sent tab badges and their sum on the sidebar */
+export interface MailUnread {
+  received: number;
+  sent: number;
+  total: number;
+}
+
+/** Whether workflow actions send email right now, and the shared address they go from */
+export interface OutboundStatus {
+  enabled: boolean;
+  from: { name: string; email: string } | null;
+}
+
+/** The vendor-facing actions that show the send dialog first (for a goods receipt the id is the PO's) */
+export type ComposeKind = 'rfq' | 'purchaseOrder' | 'goodsReceipt' | 'invoice' | 'payment';
+
+export interface ComposeAttachable {
+  key: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  source: 'generated' | 'grn' | 'email';
+  detail?: string;
+  selected: boolean;
+}
+
+export interface ComposePreview {
+  subject: string;
+  recipients: { name: string; email: string; label: string }[];
+  attachables: ComposeAttachable[];
+  maxBytes: number;
+}
+
+export interface RecentSentEmail {
+  id: string;
+  to: { name: string | null; email: string }[];
+  audience: 'VENDOR' | 'INTERNAL' | null;
+  audienceLabel: string | null;
+  sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | null;
+  event: string | null;
+  from: string | null;
+  attachments: string[];
 }
 
 export interface MailList {

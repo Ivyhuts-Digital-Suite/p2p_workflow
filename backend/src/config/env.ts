@@ -73,7 +73,7 @@ export const env = {
   cronSecret: trimmed(process.env.CRON_SECRET),
   /** Optional. Without it, incoming mail is sorted by the built-in rules only. */
   geminiApiKey: trimmed(process.env.GEMINI_API_KEY),
-  geminiModel: trimmed(process.env.GEMINI_MODEL) ?? 'gemini-3.8-flash',
+  geminiModel: trimmed(process.env.GEMINI_MODEL) ?? 'gemini-3.5-flash-lite',
   /** How far back the first Gmail sync reaches */
   mailSyncInitialDays: Math.max(1, Number(process.env.MAIL_SYNC_INITIAL_DAYS ?? 7) || 7),
   /** Messages fetched per sync run, so one run stays well inside a serverless time limit */

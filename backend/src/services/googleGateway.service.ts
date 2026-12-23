@@ -75,6 +75,8 @@ export interface GoogleGateway {
 }
 
 const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
+/** Larger messages (ones with attachments) are sent through the upload endpoint */
+const SMALL_SEND_BYTES = 3 * 1024 * 1024;
 /** Gmail returns bodies and attachments as base64url */
 export const fromBase64Url = (data: string) => Buffer.from(data.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
 const toBase64Url = (data: Buffer | string) => Buffer.from(data).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -185,7 +187,23 @@ const googleGateway: GoogleGateway = {
 
   async sendMessage(accessToken, mime, threadId) {
     try {
-      const { data } = await axios.post<{ id: string; threadId: string }>(`${GMAIL}/messages/send`, { raw: toBase64Url(mime), ...(threadId && { threadId }) }, { headers: authHeader(accessToken), timeout: 15_000 });
+      if (Buffer.byteLength(mime) < SMALL_SEND_BYTES) {
+        const { data } = await axios.post<{ id: string; threadId: string }>(`${GMAIL}/messages/send`, { raw: toBase64Url(mime), ...(threadId && { threadId }) }, { headers: authHeader(accessToken), timeout: 15_000 });
+        return { id: data.id, threadId: data.threadId };
+      }
+      // A message with attachments goes through Gmail's upload endpoint, which takes up to 35 MB.
+      const boundary = `pulse-${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`;
+      const body = Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(threadId ? { threadId } : {})}\r\n--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`),
+        Buffer.from(mime),
+        Buffer.from(`\r\n--${boundary}--`),
+      ]);
+      const { data } = await axios.post<{ id: string; threadId: string }>('https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send', body, {
+        params: { uploadType: 'multipart' },
+        headers: { ...authHeader(accessToken), 'Content-Type': `multipart/related; boundary=${boundary}` },
+        timeout: 60_000,
+        maxBodyLength: Infinity,
+      });
       return { id: data.id, threadId: data.threadId };
     } catch (err) {
       throw safeError(err);

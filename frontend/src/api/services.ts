@@ -1,5 +1,9 @@
 import type {
   ChatUnread,
+  ComposeKind,
+  ComposePreview,
+  OutboundStatus,
+  RecentSentEmail,
   VendorThread,
   AuditLogEntry,
   AwardRecord,
@@ -16,6 +20,7 @@ import type {
   MailCategory,
   MailLinkKind,
   MailList,
+  MailUnread,
   MailMessage,
   KnownAddress,
   InventoryItem,
@@ -41,6 +46,9 @@ import type {
 import { api } from './client';
 
 const data = <T>(p: Promise<{ data: T }>) => p.then((r) => r.data);
+
+/** Files chosen in the send dialog, for a vendor-facing action's email. The server checks each belongs to the record. */
+const emailOpts = (keys?: string[]) => (keys?.length ? { headers: { 'X-Email-Attachments': keys.join(',') } } : undefined);
 
 export const authApi = {
   login: (email: string, password: string, roles?: Role[]) =>
@@ -108,6 +116,8 @@ export const mailApi = {
   thread: (threadId: string) => data<MailMessage[]>(api.get(`/mail/thread/${encodeURIComponent(threadId)}`)),
   forRecord: (ids: { pr?: string; rfq?: string; po?: string }) => data<MailMessage[]>(api.get('/mail/record', { params: ids })),
   sync: () => data<{ status: string; saved: number; more: boolean; lastSyncAt: string | null }>(api.post('/mail/sync')),
+  unread: (sync: boolean) => data<MailUnread>(api.get('/mail/unread', { params: sync ? { sync: '1' } : {} })),
+  markAllRead: (direction: 'IN' | 'OUT') => data<{ updated: number }>(api.post('/mail/read-all', { direction })),
   link: (id: string, kind: MailLinkKind, recordId: string) => data<MailMessage>(api.post(`/mail/${id}/link`, { kind, id: recordId })),
   linkNumber: (id: string, number: string) => data<MailMessage>(api.post(`/mail/${id}/link`, { number })),
   unlink: (id: string, kind: MailLinkKind) => data<MailMessage>(api.post(`/mail/${id}/unlink`, { kind })),
@@ -117,6 +127,9 @@ export const mailApi = {
   saveToDrive: (id: string, attachmentId: string) => data<MailMessage>(api.post(`/mail/${id}/attachments/${attachmentId}/drive`)),
   /** The file, as a download: attachments are never opened inside the app. */
   download: (id: string, attachmentId: string) => api.get<Blob>(`/mail/${id}/attachments/${attachmentId}`, { responseType: 'blob' }).then((r) => r.data),
+  outboundStatus: () => data<OutboundStatus>(api.get('/mail/outbound/status')),
+  outboundPreview: (kind: ComposeKind, id: string) => data<ComposePreview>(api.get('/mail/outbound/preview', { params: { kind, id } })),
+  outboundRecent: (kind: ComposeKind | 'requisition', id: string) => data<RecentSentEmail[]>(api.get('/mail/outbound/recent', { params: { kind, id } })),
 };
 
 /** An image the API serves only to signed-in users (a GRN photo kept in Drive). */
@@ -146,7 +159,7 @@ export const sourcingApi = {
     closeAt: string;
     requiredLicences?: string[];
   }) => data<Rfq>(api.post('/sourcing/rfqs', body)),
-  publish: (id: string) => data<Rfq>(api.post(`/sourcing/rfqs/${id}/publish`)),
+  publish: (id: string, emailAttachments?: string[]) => data<Rfq>(api.post(`/sourcing/rfqs/${id}/publish`, undefined, emailOpts(emailAttachments))),
   close: (id: string) => data<Rfq>(api.post(`/sourcing/rfqs/${id}/close`)),
   cancel: (id: string) => data<Rfq>(api.post(`/sourcing/rfqs/${id}/cancel`)),
   award: (id: string, body: { bidId: string; taxRate?: number; justification?: string; overrunReason?: string }) =>
@@ -172,7 +185,7 @@ export const poApi = {
   createFromBid: (bidId: string) => data<PurchaseOrder>(api.post(`/purchase-orders/from-bid/${bidId}`, {})),
   approve: (id: string, remarks?: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/approve`, { remarks })),
   reject: (id: string, remarks: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/reject`, { remarks })),
-  issue: (id: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/issue`)),
+  issue: (id: string, emailAttachments?: string[]) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/issue`, undefined, emailOpts(emailAttachments))),
   cancel: (id: string, reason: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/cancel`, { reason })),
 };
 
@@ -202,7 +215,7 @@ export const grnApi = {
       expiryDate?: string;
       serialNumbers?: string[];
     }[];
-  }) => data<GoodsReceipt>(api.post('/grn', body)),
+  }, emailAttachments?: string[]) => data<GoodsReceipt>(api.post('/grn', body, emailOpts(emailAttachments))),
 };
 
 export const serviceEntryApi = {
@@ -243,7 +256,7 @@ export const invoiceApi = {
   }) => data<Invoice>(api.post('/invoices', body)),
   match: (id: string) => data<Invoice>(api.post(`/invoices/${id}/match`)),
   book: (id: string) => data<Invoice>(api.post(`/invoices/${id}/book`, {})),
-  reject: (id: string, reason: string) => data<Invoice>(api.post(`/invoices/${id}/reject`, { reason })),
+  reject: (id: string, reason: string, emailAttachments?: string[]) => data<Invoice>(api.post(`/invoices/${id}/reject`, { reason }, emailOpts(emailAttachments))),
   decideException: (id: string, decision: 'ACCEPT' | 'REJECT', reason: string) =>
     data<Invoice>(api.post(`/invoices/${id}/exception-decision`, { decision, reason })),
   addNote: (id: string, type: 'debit' | 'credit', body: { taxableAmount: number; gstAmount: number; reason: string; vendorReference?: string }) =>
@@ -266,7 +279,7 @@ export const treasuryApi = {
       tdsSections: Record<string, { label: string; individualRate: number; otherRate: number }>;
     }>(api.get('/treasury/queue')),
   verifyTax: (invoiceId: string, tdsSection?: string) => data<{ payment: Payment }>(api.post(`/treasury/invoices/${invoiceId}/verify-tax`, { tdsSection })),
-  release: (paymentId: string, mode: string) => data<Payment>(api.post(`/treasury/payments/${paymentId}/release`, { mode })),
+  release: (paymentId: string, mode: string, emailAttachments?: string[]) => data<Payment>(api.post(`/treasury/payments/${paymentId}/release`, { mode }, emailOpts(emailAttachments))),
   payments: () => data<Payment[]>(api.get('/treasury/payments')),
   myApprovals: () => data<Payment[]>(api.get('/treasury/payments/my-approvals')),
   approve: (paymentId: string, remarks?: string) => data<Payment>(api.post(`/treasury/payments/${paymentId}/approve`, { remarks })),

@@ -27,6 +27,11 @@ async function main() {
   process.env.NODE_ENV = 'test';
   process.env.MATCH_PRICE_TOLERANCE_PCT = '2';
   process.env.INTERNAL_SIGNUP_CODE = '';
+  // Whatever the developer's backend/.env says, the run starts with email off and no real Gemini or cron key:
+  // the mail tests switch each on themselves, against fakes.
+  process.env.EMAIL_PROVIDER = 'off';
+  process.env.GEMINI_API_KEY = '';
+  process.env.CRON_SECRET = '';
 
   const { default: mongoose } = await import('mongoose');
   const { connectDatabase, disconnectDatabase } = await import('../src/config/db');
@@ -1710,8 +1715,8 @@ async function main() {
       });
 
       // Who has a Mailbox
-      for (const who of ['requester', 'hod.it', 'vendor1']) check(`mail: ${who} has no mailbox`, (await call('GET', '/mail', t[who])).status === 403);
-      for (const who of ['procurement', 'finance', 'store', 'auditor', 'admin']) check(`mail: ${who} can open the mailbox`, (await call('GET', '/mail', t[who])).status === 200);
+      for (const who of ['vendor1', 'vendor2']) check(`mail: ${who} has no mailbox`, (await call('GET', '/mail', t[who])).status === 403);
+      for (const who of ['procurement', 'finance', 'store', 'auditor', 'admin', 'requester', 'hod.it']) check(`mail: ${who} can open the mailbox`, (await call('GET', '/mail', t[who])).status === 200);
       check('mail: the auditor cannot sync', (await call('POST', '/mail/sync', t.auditor)).status === 403);
       check('mail: only managers may change mail', (await call('GET', '/mail', t.store)).body.canManage === false && (await call('GET', '/mail', t.procurement)).body.canManage === true);
 
@@ -1771,22 +1776,52 @@ async function main() {
       check('mail: a list row has no body and starts unread', row && row.unread === true && row.bodyText === undefined && row.links.some((l: { label: string }) => l.label === rfq.rfqNumber), row);
       const opened = await call('GET', `/mail/${q!._id}`, t.procurement);
       check('mail: opening a message shows it as plain text with its attachments', opened.status === 200 && opened.body.bodyText.includes('quotation attached') && opened.body.attachments[0].filename === 'quote.pdf' && opened.body.bodyHtml === undefined, opened.body);
-      check('mail: opening marks it read for that person only', (await list()).body.items.find((m: { id: string }) => m.id === String(q!._id)).unread === false && (await list('', 'finance')).body.items.find((m: { id: string }) => m.id === String(q!._id)).unread === true);
+      check('mail: opening marks it read for that person only', (await list()).body.items.find((m: { id: string }) => m.id === String(q!._id)).unread === false && (await list('', 'auditor')).body.items.find((m: { id: string }) => m.id === String(q!._id)).unread === true);
+      check('mail: Finance does not see a quote on an RFQ (not its work, not addressed to it)', !ids(await list('', 'finance')).includes(String(q!._id)) && (await call('GET', `/mail/${q!._id}`, t.finance)).status === 404);
 
       // The Store sees only mail on purchase orders
       check('mail: the Store does not see mail that is not on a PO', (await list('', 'store')).body.total === 0 && (await call('GET', `/mail/${q!._id}`, t.store)).status === 404);
       check('mail: the Store cannot link mail', (await call('POST', `/mail/${sp!._id}/link`, t.store, { kind: 'purchaseOrder', id: String(po._id) })).status === 403);
       check('mail: the auditor cannot link mail', (await call('POST', `/mail/${sp!._id}/link`, t.auditor, { kind: 'purchaseOrder', id: String(po._id) })).status === 403);
 
+      // Unread badges: Received and Sent tabs, and their total on the sidebar
+      const counts = async (who: string) => (await call('GET', '/mail/unread', t[who])).body as { received: number; sent: number; total: number };
+      const procCounts = await counts('procurement');
+      check('mail: the Received badge counts what the Received tab shows unread by default', procCounts.received === (await list('?direction=IN&unread=1&work=1')).body.total && procCounts.received > 0, procCounts);
+      check('mail: the sidebar total is Received plus Sent', procCounts.total === procCounts.received + procCounts.sent, procCounts);
+      check('mail: Other, spam and dismissed mail are never counted', procCounts.received === (await EmailMessage.countDocuments({ direction: 'IN', category: { $nin: ['OTHER', 'SPAM'] }, status: { $ne: 'DISMISSED' }, readBy: { $ne: (await User.findOne({ email: 'procurement@p2p.local' }))!._id } })));
+
+      // Received shows work mail by default (work=1); Show Other & Spam lists everything (category=ALL)
+      const otherMail = await EmailMessage.create({ direction: 'IN', gmailId: 'other-1', from: { email: 'hello@friend.test' }, subject: 'Lunch on Friday?', snippet: 'Lunch?', bodyText: 'Lunch?', receivedAt: new Date(), category: 'OTHER', categorySource: 'rules' });
+      const categoriesOf = (res: Res) => new Set((res.body.items as { category: string }[]).map((m) => m.category));
+      const work = await list('?direction=IN&work=1');
+      check('mail: work mail hides Other and Spam', !ids(work).includes(String(otherMail._id)) && !categoriesOf(work).has('OTHER') && !categoriesOf(work).has('SPAM') && work.body.total > 0, [...categoriesOf(work)]);
+      const everything = await list('?direction=IN&category=ALL');
+      check('mail: Show Other & Spam lists every category, spam too', ids(everything).includes(String(otherMail._id)) && ids(everything).includes(String((await saved(newsletter))!._id)));
+      check('mail: a chosen category still wins over the work filter', ids(await list('?direction=IN&work=1&category=OTHER')).includes(String(otherMail._id)));
+      check('mail: the list without work=1 is unchanged (only spam hidden)', ids(await list('?direction=IN')).includes(String(otherMail._id)) && !ids(await list('?direction=IN')).includes(String((await saved(newsletter))!._id)));
+      check('mail: unread Other mail does not raise the Received badge', (await counts('procurement')).received === procCounts.received);
+      await otherMail.deleteOne();
+      check('mail: the Store counts only mail on purchase orders', (await counts('store')).received === 0);
+      check('mail: the auditor gets badges too', (await call('GET', '/mail/unread', t.auditor)).status === 200);
+      check('mail: vendors have no Mailbox, so no badges', (await call('GET', '/mail/unread', t.vendor1)).status === 403 && (await call('GET', '/mail/unread', t.vendor2)).status === 403);
+      const adminBefore = await counts('admin');
+      const readAll = await call('POST', '/mail/read-all', t.admin, { direction: 'IN' });
+      check('mail: marking all received as read clears that badge', readAll.status === 200 && readAll.body.updated === adminBefore.received && (await counts('admin')).received === 0, [adminBefore, readAll.body]);
+      check('mail: marking all read is for that person only', (await counts('procurement')).received === procCounts.received);
+      check('mail: the auditor cannot mark all read (read-only)', (await call('POST', '/mail/read-all', t.auditor, { direction: 'IN' })).status === 403);
+      check('mail: marking all read needs a tab', (await call('POST', '/mail/read-all', t.admin, { direction: 'BOTH' })).status === 422);
+
       // People confirm links, sort and review
       const linked = await call('POST', `/mail/${sp!._id}/link`, t.procurement, { kind: 'purchaseOrder', id: String(po._id) });
       check('mail: confirming a suggestion links the PO and its vendor', linked.status === 200 && linked.body.links.some((l: { kind: string; label: string }) => l.kind === 'purchaseOrder' && l.label === po.poNumber) && linked.body.links.some((l: { kind: string }) => l.kind === 'vendor') && !linked.body.suggestions.some((s: { id: string }) => s.id === String(po._id)), linked.body);
       check('mail: now the Store sees it', ids(await list('', 'store')).includes(String(sp!._id)));
       check('mail: a record that does not exist cannot be linked', (await call('POST', `/mail/${sp!._id}/link`, t.procurement, { kind: 'rfq', id: '0'.repeat(24) })).status === 422);
-      const byNumber = await call('POST', `/mail/${v!._id}/link`, t.finance, { number: po.poNumber.toLowerCase() });
+      const byNumber = await call('POST', `/mail/${v!._id}/link`, t.procurement, { number: po.poNumber.toLowerCase() });
       check('mail: a typed document number links the record and the ones around it', byNumber.status === 200 && ['purchaseOrder', 'rfq', 'vendor'].every((k) => byNumber.body.links.some((l: { kind: string }) => l.kind === k)) && byNumber.body.matchMethod === 'manual', byNumber.body);
-      check('mail: an unknown document number is refused', (await call('POST', `/mail/${v!._id}/link`, t.finance, { number: 'PO-1999-99999' })).status === 422);
+      check('mail: an unknown document number is refused', (await call('POST', `/mail/${v!._id}/link`, t.procurement, { number: 'PO-1999-99999' })).status === 422);
       const unlinked = await call('POST', `/mail/${v!._id}/unlink`, t.finance, { kind: 'rfq' });
+      check('mail: Finance manages mail on a PO it can see', unlinked.status === 200);
       check('mail: a link can be removed', unlinked.status === 200 && !unlinked.body.links.some((l: { kind: string }) => l.kind === 'rfq'));
       const reviewed = await call('POST', `/mail/${q!._id}/status`, t.procurement, { status: 'REVIEWED' });
       check('mail: a message can be marked reviewed', reviewed.status === 200 && reviewed.body.status === 'REVIEWED');
@@ -1807,7 +1842,7 @@ async function main() {
       check('mail: drive reconnects', (await rawCallback('drive', { code: 'd4', state: await consentState('drive') })).result === 'connected');
       const toDrive = await call('POST', `/mail/${q!._id}/attachments/${attachmentId}/drive`, t.procurement);
       const storedAttachment = (await EmailMessage.findById(q!._id))!.attachments[0];
-      check('mail: an attachment is saved to Drive and only its id is kept', toDrive.status === 200 && toDrive.body.attachments[0].savedToDrive === true && !!storedAttachment.driveFileId && fake.files.has(storedAttachment.driveFileId!) && !JSON.stringify(toDrive.body).includes(storedAttachment.driveFileId!), toDrive.body.attachments);
+      check('mail: an attachment is saved to Drive and only its id is kept', toDrive.status === 200 && toDrive.body.attachments[0].savedToDrive === true && !!storedAttachment.driveFileId && fake.files.has(storedAttachment.driveFileId!) && !JSON.stringify(toDrive.body).includes('driveFileId') && toDrive.body.attachments[0].driveUrl === `https://drive.google.com/file/d/${storedAttachment.driveFileId}/view`, toDrive.body.attachments);
       await call('POST', `/mail/${q!._id}/attachments/${attachmentId}/drive`, t.procurement);
       check('mail: saving the same attachment twice keeps one copy', fake.files.size === 1);
       const fromDrive = await raw(`/mail/${q!._id}/attachments/${attachmentId}`, t.procurement);
@@ -1828,6 +1863,10 @@ async function main() {
       const flow = await acceptedPo('Mail flow gloves', 'GOODS', 2, 100);
       check('mail: workflow emails are sent', await settled());
       const out = await EmailMessage.find({ direction: 'OUT' });
+      const sentBadge = (await call('GET', '/mail/unread', t.procurement)).body;
+      check('mail: the Sent badge counts delivered workflow emails', sentBadge.sent === out.filter((m) => m.sendStatus === 'SENT').length && sentBadge.sent > 0, sentBadge);
+      const sentRead = await call('POST', '/mail/read-all', t.procurement, { direction: 'OUT' });
+      check('mail: marking all sent as read clears the Sent badge only', sentRead.status === 200 && (await call('GET', '/mail/unread', t.procurement)).body.sent === 0 && (await call('GET', '/mail/unread', t.procurement)).body.received === sentBadge.received);
       const approvalMail = out.find((m) => m.event === 'pr.approval' && String(m.links?.purchaseRequisition) === String(flow.pr._id));
       check('mail: a submitted PR emails its HOD', approvalMail?.sendStatus === 'SENT' && approvalMail.to.some((a) => a.email === 'hod.it@p2p.local') && approvalMail.journeyStep === 'HOD approval', approvalMail?.to);
       check('mail: an approved PR emails the requester and Procurement', out.some((m) => m.event === 'pr.approved' && m.to.some((a) => a.email === 'requester@p2p.local')) && out.some((m) => m.event === 'pr.ready' && m.to.some((a) => a.email === 'procurement@p2p.local')));
@@ -1860,11 +1899,54 @@ async function main() {
       await sync();
       const replied = await saved(reply);
       check('mail: a reply to a workflow email is linked to its record', String(replied?.links?.purchaseOrder) === String(flow.po._id) && replied?.matchMethod === 'reply', replied?.links);
-      const thread = await call('GET', `/mail/thread/${issued!.gmailThreadId}`, t.store);
-      check('mail: the thread shows the emails sent and the reply, to the Store too', thread.status === 200 && thread.body.length >= 3 && thread.body.some((m: { direction: string }) => m.direction === 'OUT') && thread.body.some((m: { id: string }) => m.id === String(replied!._id)), thread.body?.length);
-      const onCard = await call('GET', `/mail/record?po=${flow.po._id}`, t.finance);
+      const thread = await call('GET', `/mail/thread/${issued!.gmailThreadId}`, t.procurement);
+      check('mail: the thread shows the emails sent and the reply', thread.status === 200 && thread.body.length >= 3 && thread.body.some((m: { direction: string }) => m.direction === 'OUT') && thread.body.some((m: { id: string }) => m.id === String(replied!._id)), thread.body?.length);
+      const storeThread = await call('GET', `/mail/thread/${issued!.gmailThreadId}`, t.store);
+      const toStore = (m: { to: { email: string }[] }) => m.to.some((a) => a.email === 'store@p2p.local');
+      // The Store recorded the GRN, so the "goods received" email its action sent is in its Sent view; the PO and approval emails are not.
+      check('mail: the Store sees the PO reply and the email its own GRN sent, nothing else sent on the PO', storeThread.status === 200 && storeThread.body.some((m: { id: string }) => m.id === String(replied!._id)) && storeThread.body.some((m: { event: string }) => m.event === 'grn.recorded') && storeThread.body.every((m: { direction: string; event: string; to: { email: string }[] }) => m.direction === 'IN' || m.event === 'grn.recorded' || toStore(m)), storeThread.body?.map((m: any) => [m.direction, m.event]));
+      const onCard = await call('GET', `/mail/record?po=${flow.po._id}`, t.procurement);
       check('mail: the journey card lists its emails', onCard.status === 200 && onCard.body.some((m: { id: string }) => m.id === String(replied!._id)) && onCard.body.some((m: { event: string }) => m.event === 'po.issued'));
-      check('mail: the requester cannot list a card\u2019s emails', (await call('GET', `/mail/record?po=${flow.po._id}`, t.requester)).status === 403);
+      const financeCard = (await call('GET', `/mail/record?po=${flow.po._id}`, t.finance)).body as { id: string; event: string | null }[];
+      check('mail: Finance sees mail received on the PO, not a vendor email it did not send', financeCard.some((m) => m.id === String(replied!._id)) && !financeCard.some((m) => m.event === 'po.issued'));
+      const requesterCard = await call('GET', `/mail/record?po=${flow.po._id}`, t.requester);
+      check('mail: the requester sees mail received on their own PR\u2019s PO, but not emails sent to the vendor', requesterCard.status === 200 && requesterCard.body.some((m: { id: string }) => m.id === String(replied!._id)) && !requesterCard.body.some((m: { event: string }) => m.event === 'po.issued'));
+      check('mail: a vendor cannot list a card\u2019s emails', (await call('GET', `/mail/record?po=${flow.po._id}`, t.vendor1)).status === 403);
+
+      // Per-person Mailbox: the Sent tab holds what your own action sent or what was sent to you; Received, mail on your records
+      const outIds = async (who: string) => ids(await list('?direction=OUT', who));
+      const prApproval = out.find((m) => m.event === 'pr.approval' && String(m.links?.purchaseRequisition) === String(flow.pr._id))!;
+      const requesterUser = (await User.findOne({ email: 'requester@p2p.local' }))!;
+      check('mail: an email records who triggered it', String(prApproval.triggeredBy) === String(requesterUser._id), prApproval.triggeredBy);
+      check('mail: the requester\u2019s Sent tab has the approval request their PR sent', (await outIds('requester')).includes(String(prApproval._id)));
+      check('mail: the HOD it went to sees it too', (await outIds('hod.it')).includes(String(prApproval._id)));
+      check('mail: another department\u2019s HOD does not', !(await outIds('hod.ops')).includes(String(prApproval._id)) && (await call('GET', `/mail/${prApproval._id}`, t['hod.ops'])).status === 404);
+      check('mail: the Store does not see an approval request it had no part in', !(await outIds('store')).includes(String(prApproval._id)));
+      check('mail: another department\u2019s HOD cannot read the PO reply', !ids(await list('?direction=IN', 'hod.ops')).includes(String(replied!._id)) && (await call('GET', `/mail/${replied!._id}`, t['hod.ops'])).status === 404);
+      check('mail: the HOD of the PR\u2019s department can', ids(await list('?direction=IN', 'hod.it')).includes(String(replied!._id)));
+      const requesterId = requesterUser._id;
+      const visibleUnreadSent = await EmailMessage.countDocuments({ direction: 'OUT', sendStatus: 'SENT', readBy: { $ne: requesterId }, $or: [{ triggeredBy: requesterId }, { 'to.email': 'requester@p2p.local' }, { 'cc.email': 'requester@p2p.local' }] });
+      const requesterBadge = (await call('GET', '/mail/unread', t.requester)).body;
+      check('mail: the requester\u2019s Sent badge counts only their own emails', requesterBadge.sent === visibleUnreadSent && requesterBadge.sent < (await EmailMessage.countDocuments({ direction: 'OUT', sendStatus: 'SENT' })), [requesterBadge, visibleUnreadSent]);
+      check('mail: the requester cannot change mail', (await call('POST', `/mail/${replied!._id}/status`, t.requester, { status: 'REVIEWED' })).status === 403);
+
+      // Senders are recognised from registered vendors and active users automatically; the Settings list is for extra addresses
+      const { matchSender } = await import('../src/services/mailMatch.service');
+      const vendorRecord = (await Vendor.findOne({ email: vendor1Email.toLowerCase() }))!;
+      check('mail: a registered vendor\u2019s own email is recognised without being listed', ((await matchSender(vendor1Email, [])).vendor?.toString()) === String(vendorRecord._id));
+      check('mail: an active user\u2019s email is recognised as internal', (await matchSender('hod.it@p2p.local', [])).type === 'INTERNAL');
+      await User.updateOne({ email: 'hod.ops@p2p.local' }, { $set: { isActive: false } });
+      check('mail: a deactivated user\u2019s email is no longer trusted', (await matchSender('hod.ops@p2p.local', [])).type === 'UNKNOWN');
+      await User.updateOne({ email: 'hod.ops@p2p.local' }, { $set: { isActive: true } });
+
+      // "View Email Thread (n)" on journey cards: the count is the emails the drawer lists, for that person
+      const cardFor = async (who: string) => (await call('GET', `/requisitions/${flow.pr._id}/journey`, t[who])).body;
+      const procCard = await cardFor('procurement');
+      check('mail: a journey card carries its email count', procCard && procCard.emailCount === (await call('GET', `/mail/record?pr=${procCard.prId}&rfq=${procCard.rfqId}&po=${procCard.poId}`, t.procurement)).body.length && procCard.emailCount > 0, procCard?.emailCount);
+      const reqCard = await cardFor('requester');
+      check('mail: the requester\u2019s card counts only what they may see', reqCard && reqCard.emailCount === (await call('GET', `/mail/record?pr=${reqCard.prId}&rfq=${reqCard.rfqId}&po=${reqCard.poId}`, t.requester)).body.length && reqCard.emailCount < procCard.emailCount, [reqCard?.emailCount, procCard?.emailCount]);
+      const vendorCard = ((await call('GET', '/journey', t.vendor1)).body.tracks as any[]).find((tr) => tr.poId === String(flow.po._id));
+      check('mail: vendors get no email count on their cards', !vendorCard || vendorCard.emailCount === undefined, vendorCard?.emailCount);
 
       // Breadcrumbs on the journey: staff see every email, a vendor only their own
       const track = (extra: object) => ({ id: 'x', reference: 'x', title: 'x', message: '', yourAction: false, startedAt: new Date(), steps: ['HOD approval', 'RFQ published', 'RFQ received', 'PO generated', 'PO received', 'Goods receipt & inspection'].map((label) => ({ label, status: '', state: 'done' as const })), ...extra });
@@ -1915,6 +1997,67 @@ async function main() {
       check('grn: moving again does nothing', (await call('POST', '/admin/integrations/drive/migrate-photos', t.admin)).body.photos === 0);
       check('grn: moved photos are served from Drive', (await raw(`/grn/${kept.body._id}/photos/0`, t.store)).status === 200);
 
+      // ---- The send dialog: email status, preview, attachments chosen in the browser, and the confirmation after ----
+      const callWith = async (method: string, path: string, token: string, body: unknown, headers: Record<string, string>) => {
+        const res = await fetch(base + path, { method, headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...headers }, body: JSON.stringify(body) });
+        const text = await res.text();
+        return { status: res.status, body: text ? JSON.parse(text) : null };
+      };
+      const outStatus = await call('GET', '/mail/outbound/status', t.store);
+      check('send: staff learn that actions email, and from which address', outStatus.status === 200 && outStatus.body.enabled === true && outStatus.body.from.email === 'office@hospital.test' && outStatus.body.from.name === 'Pulse Save', outStatus.body);
+      check('send: vendors cannot ask', (await call('GET', '/mail/outbound/status', t.vendor1)).status === 403);
+
+      const attachFlow = await acceptedPo('Mail attach gauze', 'GOODS', 2, 50);
+      await settled();
+      const attachIssued = (await EmailMessage.findOne({ event: 'po.issued', 'links.purchaseOrder': attachFlow.po._id }))!;
+      const challan = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Re: ${attachIssued.subject}`, body: 'Challan attached.', inReplyTo: attachIssued.messageIdHeader, threadId: attachIssued.gmailThreadId, attachments: [{ filename: 'challan.pdf', mimeType: 'application/pdf', size: 120 }] });
+      await sync();
+      const challanMail = (await saved(challan))!;
+      check('send: the vendor\u2019s reply with a file is linked to the PO', String(challanMail.links?.purchaseOrder) === String(attachFlow.po._id), challanMail.links);
+      const challanKey = `mail:${challanMail._id}:${challanMail.attachments[0]._id}`;
+      const quoteKey = `mail:${q!._id}:${q!.attachments[0]._id}`;
+
+      const preview = await call('GET', `/mail/outbound/preview?kind=goodsReceipt&id=${attachFlow.po._id}`, t.store);
+      const offered = (preview.body?.attachables ?? []) as { key: string; name: string; selected: boolean; size: number }[];
+      check('send: the preview names the vendor, the subject and the files that can go', preview.status === 200 && preview.body.recipients[0].email === vendor1Email && preview.body.subject === attachIssued.subject && offered.some((a) => a.key === 'pdf:po' && a.selected && a.size > 500) && offered.some((a) => a.key === 'grn:photos') && offered.some((a) => a.key === challanKey && !a.selected), preview.body);
+      check('send: another record\u2019s files (an RFQ quotation) are never offered', !offered.some((a) => a.key === quoteKey));
+      check('send: only the person who takes the action may preview it', (await call('GET', `/mail/outbound/preview?kind=goodsReceipt&id=${attachFlow.po._id}`, t.procurement)).status === 403 && (await call('GET', `/mail/outbound/preview?kind=purchaseOrder&id=${attachFlow.po._id}`, t.procurement)).status === 200);
+      const rfqPreview = await call('GET', `/mail/outbound/preview?kind=rfq&id=${attachFlow.rfq._id}`, t.procurement);
+      check('send: an RFQ preview offers the RFQ PDF, and only that', rfqPreview.status === 200 && rfqPreview.body.attachables.length === 1 && rfqPreview.body.attachables[0].key === 'pdf:rfq' && rfqPreview.body.recipients.length >= 1, rfqPreview.body);
+
+      const grnCount = await GoodsReceipt.countDocuments();
+      const badKeys = await callWith('POST', '/grn', t.store, { ...grnFor(attachFlow.po, { receivedQty: 1, acceptedQty: 1 }, 'ATT-GRN-0') }, { 'X-Email-Attachments': '../../etc/passwd' });
+      check('send: a malformed attachment list is refused before anything is recorded', badKeys.status === 422 && (await GoodsReceipt.countDocuments()) === grnCount, badKeys.body);
+
+      const attachGrn = await callWith('POST', '/grn', t.store, { ...grnFor(attachFlow.po, { receivedQty: 1, acceptedQty: 1, shortageReason: 'Rest later' }, 'ATT-GRN-1'), photos: [PHOTO] }, { 'X-Email-Attachments': `pdf:po,grn:photos,${challanKey},${quoteKey}` });
+      check('send: the GRN is recorded with files chosen', attachGrn.status === 201, attachGrn.body);
+      await settled();
+      const grnMail = (await EmailMessage.findOne({ dedupeKey: `grn.recorded:${attachGrn.body._id}` }))!;
+      const names = grnMail.outAttachments.map((a) => a.name);
+      check('send: the email keeps the PO PDF, the photos and the vendor\u2019s file, and drops the other record\u2019s quotation', grnMail.sendStatus === 'SENT' && names.includes(`${attachFlow.po.poNumber}.pdf`) && names.some((n) => n.includes('photos (1)')) && names.includes('challan.pdf') && !names.includes('quote.pdf'), names);
+      const lastMime = fake.mail.sent[fake.mail.sent.length - 1].mime;
+      check('send: it goes as multipart/mixed with the files attached', /^Content-Type: multipart\/mixed/m.test(lastMime) && lastMime.includes(`filename="${attachFlow.po.poNumber}.pdf"`) && lastMime.includes('filename="challan.pdf"') && lastMime.includes('JVBERi0xLj') && !lastMime.includes('quote.pdf'), lastMime.slice(0, 400));
+      check('send: the vendor\u2019s file is the real bytes from Gmail or Drive', lastMime.includes(Buffer.from(`bytes of ${challan}-att-0`).toString('base64')) && lastMime.includes(PHOTO.split(',')[1].slice(0, 40)));
+
+      const recent = await call('GET', `/mail/outbound/recent?kind=goodsReceipt&id=${attachFlow.po._id}`, t.store);
+      check('send: the confirmation lists what the Store\u2019s action just sent', recent.status === 200 && recent.body.some((e: { id: string; sendStatus: string; to: { email: string }[]; attachments: string[] }) => e.id === String(grnMail._id) && e.sendStatus === 'SENT' && e.to[0].email === vendor1Email && e.attachments.includes('challan.pdf')), recent.body);
+      const othersRecent = await call('GET', `/mail/outbound/recent?kind=goodsReceipt&id=${attachFlow.po._id}`, t.procurement);
+      check('send: nobody else\u2019s sends are reported to them', othersRecent.status === 200 && !othersRecent.body.some((e: { id: string }) => e.id === String(grnMail._id)));
+      const noFiles = await call('POST', '/grn', t.store, grnFor(attachFlow.po, { receivedQty: 1, acceptedQty: 1 }, 'ATT-GRN-2'));
+      await settled();
+      check('send: without the header nothing is attached, as before', ((await EmailMessage.findOne({ dedupeKey: `grn.recorded:${noFiles.body._id}` }))?.outAttachments.length ?? -1) === 0 && /^Content-Type: multipart\/alternative/m.test(fake.mail.sent[fake.mail.sent.length - 1].mime));
+
+      // The generated PDF is a well-formed file: every offset in its cross-reference table points at its object
+      const { buildPdf, purchaseOrderPdf } = await import('../src/services/pdf.service');
+      const poPdf = (await purchaseOrderPdf(String(attachFlow.po._id)))!;
+      const pdfText = poPdf.data.toString('latin1');
+      const xrefAt = Number(pdfText.match(/startxref\n(\d+)/)?.[1]);
+      const offsets = [...pdfText.slice(xrefAt).matchAll(/^(\d{10}) 00000 n $/gm)].map((m) => Number(m[1]));
+      check('pdf: a PO PDF is a valid PDF with a correct cross-reference table', pdfText.startsWith('%PDF-1.4') && pdfText.trimEnd().endsWith('%%EOF') && pdfText.slice(xrefAt).startsWith('xref') && offsets.length >= 6 && offsets.every((o, i) => pdfText.slice(o).startsWith(`${i + 1} 0 obj`)) && pdfText.includes(attachFlow.po.poNumber), offsets);
+      const longPdf = buildPdf('Long (test) \\ ₹', Array.from({ length: 150 }, (_, i) => ({ text: `Line ${i} (with brackets) and a backslash \\ and ₹ rupees` })));
+      const longText = longPdf.toString('latin1');
+      check('pdf: long documents run onto more pages, and special characters are escaped', /\/Count [3-9]/.test(longText) && longText.includes('\\(with brackets\\)') && longText.includes('INR ') && !/[^\x00-\xff]/.test(longText));
+
       // The daily cron
       check('cron: refused without CRON_SECRET set', (await raw('/cron/mail')).status === 401);
       env.cronSecret = 'cron-test-secret';
@@ -1925,7 +2068,7 @@ async function main() {
 
       const finalStatus = await status();
       check('settings: status shows the sync and the providers', !!finalStatus.gmail.lastSyncAt && finalStatus.emailProvider === 'gmail' && typeof finalStatus.geminiConfigured === 'boolean', finalStatus.gmail);
-      check('mail: no token, key or Drive id is ever in an API answer', !/fake-access|fake-refresh|drive-file-/.test(JSON.stringify([finalStatus, (await list()).body, (await call('GET', `/mail/${q!._id}`, t.procurement)).body])));
+      check('mail: no token, key or raw Drive id field is ever in an API answer', !/fake-access|fake-refresh|driveFileId/.test(JSON.stringify([finalStatus, (await list()).body, (await call('GET', `/mail/${q!._id}`, t.procurement)).body])));
       env.emailProvider = 'off';
       setGeminiClient();
     }

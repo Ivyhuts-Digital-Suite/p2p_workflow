@@ -23,14 +23,14 @@ const listeners = new Set<() => void>();
 const notify = () => listeners.forEach((listener) => listener());
 
 /** A brief, non-blocking confirmation of something that just happened. */
-export function toast(message: string, tone: Toast['tone'] = 'success') {
+export function toast(message: string, tone: Toast['tone'] = 'success', ms = 5000) {
   const id = nextId++;
   toasts = [...toasts, { id, message, tone }];
   notify();
   window.setTimeout(() => {
     toasts = toasts.filter((t) => t.id !== id);
     notify();
-  }, 5000);
+  }, ms);
 }
 
 const open = (next: Omit<Dialog, 'resolve'>) =>

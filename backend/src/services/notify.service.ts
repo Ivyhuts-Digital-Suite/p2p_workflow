@@ -17,6 +17,7 @@ import { Vendor } from '../models/Vendor';
 const formatMoney = (n?: number) => `INR ${(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 import { GoogleError, gateway } from './googleGateway.service';
 import { accessTokenFor, loadSettings } from './integrations.service';
+import { ATTACHMENTS_HEADER, Attachable, LoadedFile, MAX_EMAIL_ATTACHMENTS, listAttachables, loadAttachment, parseAttachmentKeys, resolveAttachments } from './outboundAttachments.service';
 import { activeRole } from './workflow.service';
 
 /** A send is given up after this many attempts and shown as failed */
@@ -34,9 +35,18 @@ const formatAddress = (a: IMailAddress) => (a.name ? `${encodeWord(`"${noBreaks(
 const base64Lines = (text: string) => Buffer.from(text, 'utf8').toString('base64').replace(/.{76}/g, '$&\r\n');
 const escapeHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** A complete MIME message with a plain-text and an HTML part. Header values are stripped of line breaks. */
-export function buildMime(opts: { from: IMailAddress; to: IMailAddress[]; subject: string; text: string; html: string; inReplyTo?: string; references?: string[] }): string {
+const base64Buffer = (data: Buffer) => data.toString('base64').replace(/.{76}/g, '$&\r\n');
+/** A file name safe inside a quoted MIME parameter */
+const mimeFileName = (name: string) => encodeWord(noBreaks(name).replace(/["\\]/g, '_').slice(0, 150) || 'attachment');
+const mimeType = (value: string) => (/^[\w.+-]+\/[\w.+-]+$/.test(value) ? value : 'application/octet-stream');
+
+/**
+ * A complete MIME message with a plain-text and an HTML part, and any attached files (then multipart/mixed).
+ * Header values are stripped of line breaks.
+ */
+export function buildMime(opts: { from: IMailAddress; to: IMailAddress[]; subject: string; text: string; html: string; inReplyTo?: string; references?: string[]; attachments?: LoadedFile[] }): string {
   const boundary = `pulse_${new Types.ObjectId().toString()}`;
+  const files = opts.attachments ?? [];
   const head = [
     `From: ${formatAddress(opts.from)}`,
     `To: ${opts.to.map(formatAddress).join(', ')}`,
@@ -44,21 +54,38 @@ export function buildMime(opts: { from: IMailAddress; to: IMailAddress[]; subjec
     'MIME-Version: 1.0',
     ...(opts.inReplyTo ? [`In-Reply-To: ${noBreaks(opts.inReplyTo)}`] : []),
     ...(opts.references?.length ? [`References: ${opts.references.map(noBreaks).join(' ')}`] : []),
-    `Content-Type: multipart/alternative; boundary="${boundary}"`,
   ];
-  return [
-    ...head,
-    '',
-    `--${boundary}`,
+  const alternative = (b: string) => [
+    `--${b}`,
     'Content-Type: text/plain; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
     '',
     base64Lines(opts.text),
-    `--${boundary}`,
+    `--${b}`,
     'Content-Type: text/html; charset=UTF-8',
     'Content-Transfer-Encoding: base64',
     '',
     base64Lines(opts.html),
+    `--${b}--`,
+  ];
+  if (!files.length) return [...head, `Content-Type: multipart/alternative; boundary="${boundary}"`, '', ...alternative(boundary), ''].join('\r\n');
+  const inner = `${boundary}_alt`;
+  return [
+    ...head,
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    `Content-Type: multipart/alternative; boundary="${inner}"`,
+    '',
+    ...alternative(inner),
+    ...files.flatMap((f) => [
+      `--${boundary}`,
+      `Content-Type: ${mimeType(f.mimeType)}; name="${mimeFileName(f.name)}"`,
+      `Content-Disposition: attachment; filename="${mimeFileName(f.name)}"`,
+      'Content-Transfer-Encoding: base64',
+      '',
+      base64Buffer(f.data),
+    ]),
     `--${boundary}--`,
     '',
   ].join('\r\n');
@@ -98,14 +125,23 @@ interface Outgoing {
   dedupeKey: string;
   links: IMailLinks;
   template: Template;
+  /** The goods receipt it reports, so its photos can be attached */
+  grn?: Types.ObjectId;
 }
 
-/** Records an outgoing email once (the dedupe key is unique), ready to send. Returns its id, or null if it was already queued. */
-async function enqueue(out: Outgoing): Promise<Types.ObjectId | null> {
+/**
+ * Records an outgoing email once (the dedupe key is unique), ready to send. Returns its id, or null if it was already queued.
+ * Files chosen in the send dialog go on vendor emails only, and only those that belong to the email's own records.
+ */
+async function enqueue(out: Outgoing, triggeredBy?: string, attachmentKeys: string[] = []): Promise<Types.ObjectId | null> {
   const to = out.to.filter((a, i, all) => a.email && all.findIndex((b) => b.email === a.email) === i);
   if (!to.length) return null;
   const { text, html } = render(out.template);
   const settings = await loadSettings();
+  const outAttachments =
+    out.audience === 'VENDOR' && attachmentKeys.length
+      ? await resolveAttachments(attachmentKeys, { purchaseOrder: out.links.purchaseOrder, rfq: out.links.rfq, invoice: out.links.invoice, grn: out.grn })
+      : [];
   try {
     const doc = await EmailMessage.create({
       direction: 'OUT',
@@ -128,7 +164,9 @@ async function enqueue(out: Outgoing): Promise<Types.ObjectId | null> {
       audienceLabel: out.audienceLabel,
       threadKey: out.threadKey,
       dedupeKey: out.dedupeKey,
+      triggeredBy: triggeredBy && Types.ObjectId.isValid(triggeredBy) ? new Types.ObjectId(triggeredBy) : null,
       sendStatus: 'QUEUED',
+      outAttachments,
     });
     return doc._id;
   } catch (err) {
@@ -154,6 +192,22 @@ async function sendOne(id: Types.ObjectId, token: string, fromEmail: string): Pr
     const earlier = await EmailMessage.find({ threadKey: claimed.threadKey, sendStatus: 'SENT', _id: { $ne: claimed._id } }).sort({ sentAt: 1 }).select('gmailThreadId messageIdHeader');
     const threadId = earlier.find((m) => m.gmailThreadId)?.gmailThreadId;
     const references = earlier.map((m) => m.messageIdHeader).filter((v): v is string => !!v).slice(-20);
+    // Files are fetched now, not when queued. A file that cannot be read yet fails this try (the next one retries);
+    // on the last try the email goes without it rather than not at all. The size limit is checked on the real bytes.
+    const files: LoadedFile[] = [];
+    let total = 0;
+    for (const a of claimed.outAttachments ?? []) {
+      try {
+        for (const file of await loadAttachment(a)) {
+          if (total + file.data.length > MAX_EMAIL_ATTACHMENTS) continue;
+          total += file.data.length;
+          files.push(file);
+        }
+      } catch (err) {
+        if (claimed.sendAttempts < MAX_ATTEMPTS) throw err;
+        console.warn(`[mail] attachment left out (${err instanceof GoogleError ? err.code : 'error'})`);
+      }
+    }
     const mime = buildMime({
       from: { name: env.emailFromName, email: fromEmail },
       to: claimed.to,
@@ -162,6 +216,7 @@ async function sendOne(id: Types.ObjectId, token: string, fromEmail: string): Pr
       html: claimed.bodyHtml ?? escapeHtml(claimed.bodyText),
       inReplyTo: references[references.length - 1],
       references,
+      attachments: files,
     });
     const sent = await gateway().sendMessage(token, mime, threadId);
     // Gmail sets its own Message-ID; read it back so replies can be recognised.
@@ -413,6 +468,7 @@ async function goodsReceiptEmails(id: string): Promise<Outgoing[]> {
       threadKey: `po:${po._id}:vendor`,
       threadSubject: `${po.poNumber}: ${rfq?.title ?? po.poNumber} | Pulse Save`,
       dedupeKey: `grn.recorded:${grn._id}`,
+      grn: grn._id,
       links: { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null, invoice: null },
       template: {
         heading: `Goods received against ${po.poNumber}`,
@@ -521,13 +577,16 @@ export const EMAIL_EVENTS = {
 };
 export type EmailEventKind = keyof typeof EMAIL_EVENTS;
 
-/** Queues and sends the emails for one record's new state. Never throws: email must not affect the workflow. */
-export async function notifyRecord(kind: EmailEventKind, id: string): Promise<void> {
+/**
+ * Queues and sends the emails for one record's new state. Never throws: email must not affect the workflow.
+ * `triggeredBy` is the person whose action caused it, so the emails show in their Sent tab.
+ */
+export async function notifyRecord(kind: EmailEventKind, id: string, triggeredBy?: string, attachmentKeys: string[] = []): Promise<void> {
   if (!emailEnabled() || !Types.ObjectId.isValid(id)) return;
   try {
     const queued: Types.ObjectId[] = [];
     for (const out of await EMAIL_EVENTS[kind](id)) {
-      const queuedId = await enqueue(out);
+      const queuedId = await enqueue(out, triggeredBy, attachmentKeys);
       if (queuedId) queued.push(queuedId);
     }
     if (queued.length) await drainOutbox(Date.now() + 10_000, queued);
@@ -563,18 +622,123 @@ export const notifyAfter =
   (kind: EmailEventKind, pick: IdOf = (req) => req.params.id): RequestHandler =>
   (req, res, next) => {
     if (!emailEnabled()) return next();
+    // Checked before the action runs, so a malformed list is refused instead of half-applied
+    let attachmentKeys: string[];
+    try {
+      attachmentKeys = parseAttachmentKeys(req.get(ATTACHMENTS_HEADER));
+    } catch (err) {
+      return next(err);
+    }
     const json = res.json.bind(res);
     // Started from inside the handler's own call, so the work stays tied to this request on Vercel.
     res.json = (payload) => {
       const sent = json(payload);
       if (res.statusCode < 300) {
         const id = idOf(pick(req, payload as Record<string, unknown> | undefined));
-        if (id) afterResponse(notifyRecord(kind, id));
+        if (id) afterResponse(notifyRecord(kind, id, req.user?.id, attachmentKeys));
       }
       return sent;
     };
     next();
   };
+
+// ---- The send dialog and the confirmation after it ----------------------------------------------------
+
+/** Whether workflow actions send email right now, and from which address. */
+export async function outboundStatus() {
+  const settings = await loadSettings();
+  const enabled = emailEnabled() && !!settings.gmailConnectedAt && !settings.gmailNeedsReconnect && !!settings.gmailEmail;
+  return { enabled, from: enabled ? { name: env.emailFromName, email: settings.gmailEmail ?? '' } : null };
+}
+
+/** The vendor-facing actions the send dialog appears before, and who may take each one */
+export const COMPOSE_KINDS = {
+  rfq: [ROLES.PROCUREMENT],
+  purchaseOrder: [ROLES.PROCUREMENT],
+  goodsReceipt: [ROLES.STORE],
+  invoice: [ROLES.FINANCE],
+  payment: [ROLES.FINANCE],
+} as const;
+export type ComposeKind = keyof typeof COMPOSE_KINDS;
+
+export interface ComposePreview {
+  subject: string;
+  recipients: { name: string; email: string; label: string }[];
+  attachables: Attachable[];
+  maxBytes: number;
+}
+
+/**
+ * What an action is about to send: to whom, the subject and the files that can go with it. For a goods
+ * receipt the id is the purchase order's, as the receipt does not exist yet. Null when the record does not exist.
+ */
+export async function composePreview(kind: ComposeKind, id: string): Promise<ComposePreview | null> {
+  const vendorRecipients = async (vendorId?: Types.ObjectId | null) => (await vendorAddress(vendorId)).to.map((a) => ({ name: a.name ?? '', email: a.email, label: 'Vendor' }));
+  const poSubject = async (po: { poNumber: string; rfq: Types.ObjectId }) => `${po.poNumber}: ${(await RFQ.findById(po.rfq).select('title'))?.title ?? po.poNumber} | Pulse Save`;
+  const base = { maxBytes: MAX_EMAIL_ATTACHMENTS };
+  if (kind === 'rfq') {
+    const rfq = await RFQ.findById(id);
+    if (!rfq) return null;
+    const vendors = rfq.invitedVendors.length
+      ? await Vendor.find({ _id: { $in: rfq.invitedVendors } }).select('companyName contactPerson email')
+      : await Vendor.find({ status: VENDOR_STATUS.APPROVED }).select('companyName contactPerson email').limit(100);
+    return {
+      ...base,
+      subject: `${rfq.rfqNumber}: ${rfq.title} | Pulse Save`,
+      recipients: vendors.map((v) => ({ name: v.contactPerson || v.companyName, email: v.email, label: `Vendor · ${v.companyName}` })),
+      attachables: await listAttachables({ rfq: rfq._id }, { rfqPdf: true }),
+    };
+  }
+  if (kind === 'purchaseOrder' || kind === 'goodsReceipt') {
+    const po = await PurchaseOrder.findById(id).select('poNumber rfq vendor');
+    if (!po) return null;
+    return {
+      ...base,
+      subject: await poSubject(po),
+      recipients: await vendorRecipients(po.vendor),
+      attachables: await listAttachables({ purchaseOrder: po._id, rfq: po.rfq }, { poPdf: true, grnPhotos: kind === 'goodsReceipt' }),
+    };
+  }
+  const invoice = kind === 'invoice' ? await Invoice.findById(id).select('purchaseOrder vendor') : null;
+  const payment = kind === 'payment' ? await Payment.findById(id).select('invoice vendor') : null;
+  const invoiceId = invoice?._id ?? payment?.invoice;
+  const inv = invoice ?? (invoiceId ? await Invoice.findById(invoiceId).select('purchaseOrder vendor') : null);
+  const po = inv ? await PurchaseOrder.findById(inv.purchaseOrder).select('poNumber rfq vendor') : null;
+  if (!inv || !po) return null;
+  return {
+    ...base,
+    subject: await poSubject(po),
+    recipients: await vendorRecipients(payment?.vendor ?? inv.vendor),
+    // The PO is offered, unticked: the vendor already has it, but it can help with a dispute
+    attachables: (await listAttachables({ purchaseOrder: po._id, invoice: inv._id }, { poPdf: true })).map((a) => (a.key === 'pdf:po' ? { ...a, selected: false } : a)),
+  };
+}
+
+/** Emails this person's action just queued for a record, newest first: what the confirmation after an action reports. */
+export async function recentSentBy(userId: string, kind: ComposeKind | 'requisition', id: string) {
+  const field = { rfq: 'links.rfq', purchaseOrder: 'links.purchaseOrder', goodsReceipt: 'links.purchaseOrder', invoice: 'links.invoice', payment: 'links.invoice', requisition: 'links.purchaseRequisition' }[kind];
+  let recordId = new Types.ObjectId(id);
+  if (kind === 'payment') {
+    const payment = await Payment.findById(id).select('invoice');
+    if (!payment) return [];
+    recordId = payment.invoice;
+  }
+  const since = new Date(Date.now() - 2 * 60_000);
+  const messages = await EmailMessage.find({ direction: 'OUT', triggeredBy: new Types.ObjectId(userId), [field]: recordId, createdAt: { $gte: since } })
+    .sort({ createdAt: -1 })
+    .limit(50)
+    .select('to audience audienceLabel sendStatus event outAttachments from');
+  return messages.map((m) => ({
+    id: m.id,
+    to: m.to.map((a) => ({ name: a.name ?? null, email: a.email })),
+    audience: m.audience ?? null,
+    audienceLabel: m.audienceLabel ?? null,
+    sendStatus: m.sendStatus ?? null,
+    event: m.event ?? null,
+    from: m.from.email || null,
+    attachments: (m.outAttachments ?? []).map((a) => a.name),
+  }));
+}
 
 export const bodyId: IdOf = (_req, body) => body;
 export const bodyField =

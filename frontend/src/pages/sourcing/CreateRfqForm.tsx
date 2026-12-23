@@ -1,6 +1,9 @@
 import { FormEvent, useState } from 'react';
 import { sourcingApi, vendorApi } from '../../api/services';
+import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { toast } from '../../components/overlays';
 import { ErrorBanner } from '../../components/ui';
+import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
 import type { Requisition } from '../../types';
 import { formatMoney, productName } from '../../utils/format';
@@ -21,6 +24,8 @@ export function CreateRfqForm({ onCreated, onCancel, fromPr }: { onCreated: () =
   const [vendorIds, setVendorIds] = useState<string[]>([]);
   const [closeAt, setCloseAt] = useState(defaultClose);
   const { run, error, busy } = useAction(onCreated);
+  const { user } = useAuth();
+  const email = useOutboundEmail();
 
   const toggle = (id: string) => setVendorIds((list) => (list.includes(id) ? list.filter((x) => x !== id) : [...list, id]));
 
@@ -28,18 +33,32 @@ export function CreateRfqForm({ onCreated, onCancel, fromPr }: { onCreated: () =
     e.preventDefault();
     // Which button sent the form, read from the event: state set in the same click would not be visible yet.
     const toSelected = ((e.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === 'selected';
-    void run(
-      async () => {
-        const rfq = await sourcingApi.createRfq({
-          title,
-          requisitionIds: [fromPr._id],
-          invitedVendorIds: toSelected ? vendorIds : [],
-          closeAt: new Date(closeAt).toISOString(),
-        });
-        await sourcingApi.publish(rfq._id);
-      },
-      toSelected ? `RFQ sent privately to ${vendorIds.length} vendor${vendorIds.length === 1 ? '' : 's'}` : 'RFQ published to all vendors: bidding is live',
-    );
+    let rfqId = '';
+    let draftNumber = '';
+    let published = false;
+    void run(async () => {
+      const rfq = await sourcingApi.createRfq({
+        title,
+        requisitionIds: [fromPr._id],
+        invitedVendorIds: toSelected ? vendorIds : [],
+        closeAt: new Date(closeAt).toISOString(),
+      });
+      rfqId = rfq._id;
+      draftNumber = rfq.rfqNumber;
+      // With email on, show who is emailed (and the RFQ PDF) before it goes live. Cancelling keeps it as a draft.
+      const files = user ? await confirmVendorEmail({ kind: 'rfq', id: rfq._id, title: `Publish ${rfq.rfqNumber} and email the vendors`, confirmLabel: 'Publish & Email Vendors', user, status: email }) : [];
+      if (files === null) return;
+      await sourcingApi.publish(rfq._id, files);
+      published = true;
+    }).then((ok) => {
+      if (!ok) return;
+      if (!published) {
+        toast(`${draftNumber} saved as a draft. Publish it from Sourcing when you are ready.`, 'info');
+        return;
+      }
+      toast(toSelected ? `RFQ sent privately to ${vendorIds.length} vendor${vendorIds.length === 1 ? '' : 's'}` : 'RFQ published to all vendors: bidding is live');
+      if (user) void reportSentEmails('rfq', rfqId, user, email);
+    });
   };
 
   return (
@@ -102,10 +121,10 @@ export function CreateRfqForm({ onCreated, onCancel, fromPr }: { onCreated: () =
           Cancel
         </button>
         <button className="btn" value="selected" disabled={busy || vendorIds.length === 0} title={vendorIds.length ? '' : 'Select at least one vendor above'}>
-          Send to selected vendors ({vendorIds.length})
+          {emailLabel(email, 'Send to selected vendors', 'Publish & Email Selected Vendors')} ({vendorIds.length})
         </button>
         <button className="btn btn-primary" value="all" disabled={busy}>
-          Publish to all vendors
+          {emailLabel(email, 'Publish to all vendors', 'Publish & Email Vendors')}
         </button>
       </div>
     </form>

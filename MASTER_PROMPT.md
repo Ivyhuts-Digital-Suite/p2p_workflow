@@ -722,3 +722,98 @@ Vercel deployment logs showed `admin.validation.ts(89,11): error TS2769`: the `l
 ## Phase 64: Commit the Vercel type fix locally
 
 The user asked to commit the 3 changed files (`admin.validation.ts`, `EmailMessage.ts`, `MASTER_PROMPT.md`) locally as "fix: make approval-chain validation type-check on Vercel". Do not push: they will test locally first and say when to push.
+
+## Phase 65: Mailbox at the top of the sidebar, Received and Sent tabs, unread badges
+
+The user asked for three things:
+
+1. Move `Mailbox` from between Finance and Audit & Compliance to the top of the sidebar, between the Pulse Save brand header and Dashboard, with a distinct highlighted style that fits the royal plum and gold theme.
+2. Give the Mailbox page two tabs, **Received** and **Sent**, each with an unread badge. The count goes up when an email is received or sent, and clears or updates when the user views emails or marks them as read.
+3. Show the total (`receivedUnread + sentUnread`) as a badge on the sidebar `Mailbox` item. It should be visible on every page that shows the sidebar and update as counts change.
+
+Keep existing workflows and tests working, run typecheck and build, and do not commit or push until the user has reviewed and tested locally.
+
+## Phase 66: Mailbox UI clean-up (HTML entities, work mail by default, structured toolbar)
+
+The user asked for three Mailbox improvements without changing existing backend workflows:
+
+1. Decode HTML entities (`You&#39;ve`, `&amp;`, `&quot;`, `&lt;`, `&gt;`, `&nbsp;`) in email previews, snippets and subjects before rendering, safely and without `dangerouslySetInnerHTML`.
+2. On the Received tab, hide `Other` and `Spam` by default so only work mail (Quote, Invoice, Delivery/GRN, Query) shows. Add a toggle such as "Show Other" or "Include Other & Spam", and keep the unread badge consistent with the default view.
+3. Restructure the cluttered header and filter toolbar to fit the royal plum and gold theme:
+   - Row 1: title, status subtitle and Check now.
+   - Row 2: Received and Sent tabs with badges, and Mark all as read on the right.
+   - Row 3: search, Search button, Category and Status dropdowns.
+   - Row 4: compact filter chips (Unread, Not linked, With attachments, Unverified sender on Received only, Show Other) with a collapsible or right-aligned date range.
+
+Keep all tests passing, run typecheck, build and tests, and do not commit or push until the user has reviewed locally.
+
+## Phase 67: Sidebar layout so the sign-out button stays on screen
+
+After the highlighted Mailbox item was added, the sign-out button at the bottom of the sidebar was pushed off-screen. The user asked to fix `Layout.tsx` and `styles.css` by making the sidebar a fixed-height flex column (`height: 100dvh; display: flex; flex-direction: column; overflow: hidden;`) in three parts:
+
+1. A fixed top (`flex-shrink: 0`) with the Pulse Save header and the highlighted Mailbox link.
+2. A scrollable middle (`flex: 1; min-height: 0; overflow-y: auto;`) with the links from Dashboard down to Settings and a subtle matching scrollbar.
+3. A fixed bottom (`flex-shrink: 0`) with the user block and the sign-out button.
+
+Run typecheck and build afterwards. Do not commit or push.
+
+## Phase 68: Sidebar pinning, automatic sender matching, per-user Mailbox, "View Email Thread" on journey cards
+
+The user asked for four updates, without breaking existing workflows, security rules or tests:
+
+1. **Sidebar layout:** a fixed-height flex column (`100dvh`) with the Pulse Save header and highlighted Mailbox pinned at the top, the links from Dashboard to Settings scrolling independently with a subtle plum and gold scrollbar, and the user block and sign-out button pinned at the bottom. (Already done in Phase 67.)
+2. **Automatic email matching:** match incoming mail against the primary email of every registered vendor and every active internal user automatically. Keep the Settings list only for additional or alternate addresses (such as `billing@vendor.com`) linked to a vendor or team.
+3. **Per-user Mailbox:** Admin, Owner and Auditor keep full visibility. Other roles (for example Requester, HOD, Store and Finance) get a Mailbox showing only mail relevant to them:
+   - Sent: emails triggered or sent by that user, or matching their email address.
+   - Received: emails addressed to their email, or linked to PRs, POs or RFQs they own or are involved in.
+   - Unread badges count only what that user can see, and no user can view another user's private emails.
+4. **"View Email Thread" on journey cards (PR, PO, RFQ):** a button with a count badge (for example `View Email Thread (3)`) that opens a drawer or modal listing the linked Received and Sent emails in chronological order. Opening an email shows the sender, recipients, time, subject, plain-text body with decoded entities, and attachments with preview and download links (including Google Drive links).
+
+Run typecheck, build and tests. Do not commit or push until the user has reviewed and tested locally.
+
+## Phase 69: Plan first: toolbar cleanup, outgoing email UX, API health check, engineering feedback
+
+The user asked for a plan only (no code until they approve; never commit or push), covering:
+
+1. **Mailbox toolbar cleanup:**
+   - Keep the Search button.
+   - Remove the "Show Other & Spam" chip and keep Other, Spam and All categories in the category dropdown, with "All work mail" as the default.
+   - Remove the "Unverified sender" chip, keeping Unread, Not linked, With attachments and Date range.
+   - Rename "Open (not dismissed)" to "Active" or "Open".
+2. **Outgoing workflow email UX:**
+   - Before a workflow email is sent (RFQ, PO, GRN discrepancy, invoice notice), list the record's stored documents (Drive or MongoDB), pre-checked, so the sender can untick any.
+   - Use short combined labels on buttons that both act and email (such as "Approve & Send PO", "Issue & Email Vendor", "Send RFQ").
+   - After sending, show a toast with sender, recipient and roles, for example `Email sent: From admin@hospital.com (Admin) → To ps123@gmail.com (Vendor)`.
+3. **Full API and integration health check:** Gemini (key loaded, calls succeeding, actually used when rules are unsure), Gmail (token decryption, sync, parsing, `EMAIL_PROVIDER`), Drive (OAuth, the "Pulse Save Documents" folder, uploads going to Drive), MongoDB, internal routes and other integrations, presented as a status table.
+4. **Engineering feedback:** drawbacks and weak spots, missing pieces for real hospital procurement, and prioritised improvements.
+
+## Phase 70: Build the approved plan: toolbar, outgoing email UX, Gemini, Drive check, database separation
+
+The user approved the Phase 69 report with these decisions ("proceed with development for everything you can fix in code"). The message says both "still NO commit or push" and, at the end, "commit and push to git", so committing waits for an explicit confirmation:
+
+1. **Toolbar (A):**
+   - Keep the Search button.
+   - Remove the "Show Other & Spam" and "Unverified sender" chips.
+   - Rename "Open (not dismissed)" to "Active".
+   - Keep "All work mail" as the category default, with "All categories", "Other" and "Spam" in the dropdown.
+2. **Outgoing email UX, built in the order B2, B3, B1:**
+   - **B2:** combined button labels, shown only while email is on: `Publish & Email Vendors`, `Issue & Email Vendor`, `Submit & Notify HOD`, `Approve & Notify`, `Record GRN & Email Vendor`, `Reject & Email Vendor`, `Release & Email Vendor`.
+   - **B3:** a toast after sending, naming the shared inbox and the person and role it was sent for, e.g. `Email sent: From procurement.inbox@... (Pulse Save, for Priya · Procurement) → To ps123@gmail.com (Vendor)`.
+   - **B1:** a send dialog before vendor-facing actions only (RFQ publish, PO issue, GRN record, invoice reject, payment release), with basic generated PO and RFQ PDFs next to GRN photos and linked email attachments. The ~15 MB cap and a server-side ownership check apply.
+3. **Gemini:**
+   - Default model `gemini-3.5-flash-lite`.
+   - Re-classify the 2 emails filed as "Other", or provide a one-time command to run locally if the shared Atlas database should not be touched.
+4. **Drive:** a safe test upload to "Pulse Save Documents", deleted straight after, or a script to verify it.
+5. **Local database separation:** `.env.example` and notes, so local development can point at a separate database name or URI.
+6. Run typecheck, build and the tests, then commit and push.
+
+## Phase 71: Commit and push Phases 65–70, then a final verification and audit
+
+The user approved committing everything from Phases 65–70 to `main` as one commit and pushing it to GitHub. After the push (and the deployment, if it can be checked), they asked for a checklist report:
+1. **Git:** everything committed and pushed to `main`, `backend/.env` not committed, no secrets leaked.
+2. **Integrations and API health:**
+   - MongoDB Atlas is healthy, and the 2 old "Other" emails are now Spam (the user ran `npm run mail:reclassify -- --apply` locally).
+   - Gemini (`gemini-3.5-flash-lite`) answers without a 503 or timeout.
+   - Gmail and Drive tokens and connections are valid, and the Drive folder check passes.
+   - The live `https://pulsesave.ivyhuts.com/api/cron/mail` no longer returns 404, and answers properly with and without `CRON_SECRET`.
+3. **Anything pending:** what is left to test in the browser, env var mismatches, and recommended next steps.

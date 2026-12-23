@@ -28,6 +28,21 @@ npm run test:e2e                  # sign-up, RBAC and the full Pulse Save lifecy
 
 On every start the API runs `src/seed/migrate.ts`, which brings an existing database up to the current access model without deleting anything.
 
+**Keep local development off the production database.** If `backend/.env` holds the production Atlas `MONGO_URI`, every local click, `npm run seed` (which wipes data) and maintenance script changes real data. Locally, use one of these instead:
+- the local MongoDB that `npm run dev` starts (`mongodb://127.0.0.1:27017/p2p`);
+- the same Atlas cluster with a different database name in the URI path, e.g. `…mongodb.net/p2p-dev?…`;
+- a separate free Atlas cluster.
+
+A fresh development database has no Google connection, so connect Gmail and Drive again in Settings, with the `localhost` redirect URIs listed in `.env.example`. Also keep `EMAIL_PROVIDER=off` locally unless you mean to send real email from the shared inbox.
+
+Maintenance scripts. Both use the database in `backend/.env`, so check `MONGO_URI` first. Neither prints keys or tokens.
+
+```bash
+npm run drive:check                       # uploads a tiny file to the Drive folder, reads it back, deletes it
+npm run mail:reclassify                   # dry run: what received mail filed as "Other" would become with Gemini
+npm run mail:reclassify -- --apply        # ...and save it (a category a person chose is never changed)
+```
+
 ## Accounts and access
 
 The login and sign-up pages use one role card per team. A selected card must match the account's role.
@@ -274,8 +289,17 @@ How sending works:
 - A failed send is retried by the next sync or the cron, up to five attempts. Email never affects the workflow itself.
 - Vendor emails name no staff and show no budgets.
 - Each sent email shows as "Email sent to …" on its journey step. A vendor sees only the emails sent to their own company.
-- The journey card's conversation window has an **Emails** tab for the Mailbox roles.
+- Journey cards have a **View Email Thread (n)** button for the Mailbox roles.
 - Links in emails use `APP_BASE_URL`, so set it to `https://pulsesave.ivyhuts.com` on Vercel.
+
+In the app, while email is on (`GET /api/mail/outbound/status`):
+- Buttons that send email say so: **Publish & Email Vendors**, **Issue & Email Vendor**, **Submit & Notify HOD**, **Approve & Notify**, **Record GRN & Email Vendor**, **Reject & Email Vendor**, **Release & Email Vendor**. With email off they keep their plain labels.
+- Before a vendor-facing action (RFQ publish, PO issue, GRN record, invoice reject, payment release), a **send dialog** shows the shared address it goes from ("for <person> · <role>"), each recipient, the subject and the files that can go with it:
+  - a PDF of the RFQ or PO, generated from the record (no extra dependency);
+  - the GRN's photos;
+  - files from emails received about the same PO or invoice. RFQ mail is never offered, because it holds other vendors' quotations.
+- The browser sends only file keys (`X-Email-Attachments` header). The server checks each one belongs to that email's own records, attaches files to vendor emails only, and caps the total at 15 MB. Files are fetched from Drive or Gmail when the email is sent.
+- After the action, a confirmation names what was sent: `Email sent: From <shared inbox> (Pulse Save, for Priya · Procurement) → To <address> (Vendor)`.
 
 Gmail allows about 500 sent messages a day on a personal account, and 2,000 on Workspace.
 

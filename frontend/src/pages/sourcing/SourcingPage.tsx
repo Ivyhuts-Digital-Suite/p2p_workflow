@@ -2,6 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { sourcingApi } from '../../api/services';
 import { Link, useSearchParams } from 'react-router-dom';
 import { confirmAction } from '../../components/overlays';
+import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
@@ -10,7 +11,8 @@ import { formatDateTime, formatMoney, productName } from '../../utils/format';
 import { RfqBidsPanel } from './RfqBidsPanel';
 
 export function SourcingPage() {
-  const { hasRole } = useAuth();
+  const { hasRole, user } = useAuth();
+  const email = useOutboundEmail();
   const canManage = hasRole('PROCUREMENT');
   const [params] = useSearchParams();
   // Opened from a PR's "View RFQ": that RFQ starts expanded and is scrolled into view.
@@ -88,8 +90,16 @@ export function SourcingPage() {
                   </td>
                   <td className="row-actions">
                     {canManage && rfq.status === 'DRAFT' && (
-                      <button className="btn btn-sm btn-primary" onClick={() => void action.run(() => sourcingApi.publish(rfq._id), `${rfq.rfqNumber} published`)}>
-                        Publish
+                      <button
+                        className="btn btn-sm btn-primary"
+                        disabled={action.busy}
+                        onClick={async () => {
+                          if (!user) return;
+                          const files = await confirmVendorEmail({ kind: 'rfq', id: rfq._id, title: `Publish ${rfq.rfqNumber} and email the vendors`, confirmLabel: 'Publish & Email Vendors', user, status: email });
+                          if (files && (await action.run(() => sourcingApi.publish(rfq._id, files), `${rfq.rfqNumber} published`))) void reportSentEmails('rfq', rfq._id, user, email);
+                        }}
+                      >
+                        {emailLabel(email, 'Publish', 'Publish & Email Vendors')}
                       </button>
                     )}
                     {canManage && rfq.status === 'PUBLISHED' && (

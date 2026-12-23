@@ -14,7 +14,9 @@
     "start": "cd backend && node dist/server.js",
     "seed": "cd backend && tsx src/seed/seed.ts",
     "typecheck": "tsc -p backend --noEmit && tsc -p frontend && tsc -p tsconfig.json",
-    "test:e2e": "cd backend && tsx scripts/e2e.ts"
+    "test:e2e": "cd backend && tsx scripts/e2e.ts",
+    "mail:reclassify": "cd backend && tsx scripts/reclassify-other.ts",
+    "drive:check": "cd backend && tsx scripts/drive-check.ts"
   },
   "dependencies": {
     "@vercel/functions": "^2.2.13",

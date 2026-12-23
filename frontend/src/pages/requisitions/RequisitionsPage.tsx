@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { requisitionApi, sourcingApi, vendorApi } from '../../api/services';
+import { emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
 import { CreateRfqForm } from '../sourcing/CreateRfqForm';
 import { PrDetail } from './PrDetail';
@@ -133,6 +134,7 @@ export function RequisitionsPage() {
     [statusFilter],
   );
   const action = useAction(reload);
+  const email = useOutboundEmail();
 
   const isHod = hasRole('HOD');
   const canRaise = user?.role === 'REQUESTER';
@@ -150,18 +152,22 @@ export function RequisitionsPage() {
   const actionsFor = (pr: Requisition) => {
     const own = pr.requester._id === user?._id;
     const buttons: JSX.Element[] = [];
-    const add = (label: string, run: () => Promise<unknown>, done: string, tone = '') =>
+    /** Runs an action; for one that emails (`notifies`), then says what was sent */
+    const runIt = async (run: () => Promise<unknown>, done: string, notifies: boolean) => {
+      if ((await action.run(run, done)) && notifies && user) void reportSentEmails('requisition', pr._id, user, email);
+    };
+    const add = (label: string, run: () => Promise<unknown>, done: string, tone = '', notifies = false) =>
       buttons.push(
         <button
           key={label}
           className={`btn btn-sm ${tone}`}
           disabled={action.busy}
-          onClick={() => void action.run(run, done)}
+          onClick={() => void runIt(run, done, notifies)}
         >
           {label}
         </button>,
       );
-    const addWithReason = (label: string, title: string, run: (reason: string) => Promise<unknown>, done: string, tone = '', confirmLabel = label) =>
+    const addWithReason = (label: string, title: string, run: (reason: string) => Promise<unknown>, done: string, tone = '', confirmLabel = label, notifies = false) =>
       buttons.push(
         <button
           key={label}
@@ -169,14 +175,14 @@ export function RequisitionsPage() {
           disabled={action.busy}
           onClick={async () => {
             const reason = await askReason(title, 3, confirmLabel);
-            if (reason) void action.run(() => run(reason), done);
+            if (reason) void runIt(() => run(reason), done, notifies);
           }}
         >
           {label}
         </button>,
       );
 
-    if (own && pr.status === 'DRAFT') add('Submit', () => requisitionApi.submit(pr._id), `${pr.prNumber} submitted for approval`, 'btn-primary');
+    if (own && pr.status === 'DRAFT') add(emailLabel(email, 'Submit', 'Submit & Notify HOD'), () => requisitionApi.submit(pr._id), `${pr.prNumber} submitted for approval`, 'btn-primary', true);
     if (own && isEditable(pr)) {
       buttons.push(
         <button key="edit" className="btn btn-sm" disabled={action.busy} onClick={() => setEditing(pr)}>
@@ -188,8 +194,9 @@ export function RequisitionsPage() {
       addWithReason('Cancel', `Cancel ${pr.prNumber}`, (r) => requisitionApi.cancel(pr._id, r), `${pr.prNumber} cancelled`, 'btn-danger', 'Cancel PR');
     }
     if (isMyStep(pr) && !own) {
-      add('Approve', () => requisitionApi.approve(pr._id), `${pr.prNumber} approved`, 'btn-primary');
-      addWithReason('Reject', `Reject ${pr.prNumber}`, (r) => requisitionApi.reject(pr._id, r), `${pr.prNumber} rejected`);
+      add(emailLabel(email, 'Approve', 'Approve & Notify'), () => requisitionApi.approve(pr._id), `${pr.prNumber} approved`, 'btn-primary', true);
+      const reject = emailLabel(email, 'Reject', 'Reject & Notify');
+      addWithReason(reject, `Reject ${pr.prNumber}`, (r) => requisitionApi.reject(pr._id, r), `${pr.prNumber} rejected`, '', reject, true);
     }
     if (pr.rfq && hasRole('PROCUREMENT', 'AUDITOR')) {
       // The RFQ exists: say so, and open that exact RFQ instead of offering a second one.

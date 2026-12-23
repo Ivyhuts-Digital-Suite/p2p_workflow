@@ -1,6 +1,8 @@
 import { ChangeEvent, FormEvent, useState } from 'react';
 import { grnApi } from '../../api/services';
+import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
+import { useAuth } from '../../context/AuthContext';
 import { useAction } from '../../hooks/useApi';
 import type { InvoiceToReceive, PurchaseOrder } from '../../types';
 import { BATCH_TRACKED, ITEM_TYPE_LABELS, SERIAL_TRACKED } from '../../types';
@@ -66,6 +68,8 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
   const [photos, setPhotos] = useState<string[]>([]);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const action = useAction(onDone);
+  const { user } = useAuth();
+  const email = useOutboundEmail();
 
   const lineFor = (id: string): LineInput => lines[id] ?? EMPTY_LINE;
   const setLine = (id: string, patch: Partial<LineInput>) => setLines((l) => ({ ...l, [id]: { ...lineFor(id), ...patch } }));
@@ -88,8 +92,21 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
     }
   };
 
-  const onSubmit = (e: FormEvent) => {
+  const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    // With email on, the vendor is told what was received: show to whom and which files go with it first.
+    const files = user
+      ? await confirmVendorEmail({
+          kind: 'goodsReceipt',
+          id: po._id,
+          title: `Record the GRN for ${po.poNumber} and email the vendor`,
+          confirmLabel: 'Record GRN & Email Vendor',
+          photos: { count: photos.length, bytes: photos.reduce((n, p) => n + Math.floor((p.length * 3) / 4), 0) },
+          user,
+          status: email,
+        })
+      : [];
+    if (files === null) return;
     const items = goodsLines
       .map((i) => ({ poItemId: i._id, ...lineFor(i._id) }))
       .filter((l) => l.receivedQty > 0)
@@ -101,23 +118,27 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
         expiryDate: l.expiryDate || undefined,
         serialNumbers: serials.split(/[\s,]+/).filter(Boolean),
       }));
-    void action.run(
+    const ok = await action.run(
       () =>
-        grnApi.create({
-          purchaseOrderId: po._id,
-          warehouse,
-          deliveryNoteNumber: invoice.invoiceNumber,
-          physicalCheck: { boxesExpected, boxesCounted },
-          qcRemarks: remarks || undefined,
-          photos,
-          items,
-        }),
+        grnApi.create(
+          {
+            purchaseOrderId: po._id,
+            warehouse,
+            deliveryNoteNumber: invoice.invoiceNumber,
+            physicalCheck: { boxesExpected, boxesCounted },
+            qcRemarks: remarks || undefined,
+            photos,
+            items,
+          },
+          files,
+        ),
       `GRN posted for ${po.poNumber}. Accepted goods are now in stock.`,
     );
+    if (ok && user) void reportSentEmails('goodsReceipt', po._id, user, email);
   };
 
   return (
-    <form className="form" onSubmit={onSubmit}>
+    <form className="form" onSubmit={(e) => void onSubmit(e)}>
       <ErrorBanner message={action.error} onClose={action.clearError} />
       <div className="grid-3">
         <label>
@@ -280,7 +301,7 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
           Cancel
         </button>
         <button className="btn btn-primary" disabled={action.busy}>
-          Post MW GRN
+          {emailLabel(email, 'Post MW GRN', 'Record GRN & Email Vendor')}
         </button>
       </div>
     </form>

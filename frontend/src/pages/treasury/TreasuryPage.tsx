@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { invoiceApi, requisitionApi, sourcingApi, treasuryApi } from '../../api/services';
+import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Card, Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
@@ -12,7 +13,8 @@ const itemsOf = (p: Payment) => p.invoice?.items?.map(productName).join(', ') ||
 const OVERRIDABLE = ['PRICE_VARIANCE', 'TAX_RATE_MISMATCH', 'TOTAL_MISMATCH'];
 
 export function TreasuryPage() {
-  const { hasRole } = useAuth();
+  const { hasRole, user } = useAuth();
+  const email = useOutboundEmail();
   const canAct = hasRole('FINANCE');
   const queue = useApi(() => treasuryApi.queue());
   const payments = useApi(() => treasuryApi.payments());
@@ -320,9 +322,13 @@ export function TreasuryPage() {
                         <button
                           className="btn btn-sm btn-primary"
                           disabled={action.busy || locked}
-                          onClick={() => void action.run(() => treasuryApi.release(p._id, modeFor(p._id)), `${p.paymentRef} sent to the bank`)}
+                          onClick={async () => {
+                            if (!user) return;
+                            const files = await confirmVendorEmail({ kind: 'payment', id: p._id, title: `Release ${p.paymentRef} and email the vendor`, confirmLabel: 'Release & Email Vendor', user, status: email });
+                            if (files && (await action.run(() => treasuryApi.release(p._id, modeFor(p._id), files), `${p.paymentRef} sent to the bank`))) void reportSentEmails('payment', p._id, user, email);
+                          }}
                         >
-                          Release
+                          {emailLabel(email, 'Release', 'Release & Email Vendor')}
                         </button>
                       )}
                       {locked && <LockBanner pendingAt={p.pendingAt} />}

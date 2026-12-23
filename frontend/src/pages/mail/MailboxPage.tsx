@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, isTransientError } from '../../api/client';
 import { mailApi } from '../../api/services';
-import { CATEGORY_LABEL, MailBadges, MessageBody, senderText } from '../../components/MailViews';
+import { CATEGORY_LABEL, MailBadges, MessageBody, decodeEntities, senderText } from '../../components/MailViews';
 import { toast } from '../../components/overlays';
 import { Card, Empty, ErrorBanner, Page } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
+import { CountBadge, useMailCounts } from '../../context/MailCountsContext';
 import type { MailCategory, MailList, MailMessage } from '../../types';
-import { formatDateTime } from '../../utils/format';
+import { formatDate, formatDateTime } from '../../utils/format';
 
 /** The list refreshes (and asks the server to sync) this often while the page is open and visible. */
 const POLL_MS = 60_000;
@@ -14,29 +15,34 @@ const CATEGORIES = Object.keys(CATEGORY_LABEL) as MailCategory[];
 
 interface Filters {
   q: string;
-  direction: '' | 'IN' | 'OUT';
-  category: '' | MailCategory;
+  /** Received only: '' = all work mail (no Other or Spam), 'ALL' = every category, or one category */
+  category: '' | 'ALL' | MailCategory;
   status: '' | 'NEW' | 'REVIEWED' | 'DISMISSED' | 'ALL';
   unread: boolean;
   unlinked: boolean;
   attachments: boolean;
-  unverified: boolean;
   from: string;
   to: string;
 }
-const NO_FILTERS: Filters = { q: '', direction: '', category: '', status: '', unread: false, unlinked: false, attachments: false, unverified: false, from: '', to: '' };
+const NO_FILTERS: Filters = { q: '', category: '', status: '', unread: false, unlinked: false, attachments: false, from: '', to: '' };
 
-function toParams(f: Filters, page: number, sync: boolean): Record<string, string> {
-  const p: Record<string, string> = { page: String(page) };
+/** The two Mailbox sections: Received (incoming) and Sent (by Pulse Save) */
+type Tab = 'IN' | 'OUT';
+
+function toParams(tab: Tab, f: Filters, page: number, sync: boolean): Record<string, string> {
+  const p: Record<string, string> = { page: String(page), direction: tab };
   if (sync) p.sync = '1';
   if (f.q.trim()) p.q = f.q.trim();
-  if (f.direction) p.direction = f.direction;
-  if (f.category) p.category = f.category;
+  // On Received the default is work mail only (no Other or Spam); "All categories" or one category widens it.
+  // Sent mail is not sorted, so the category control applies to Received only.
+  if (tab === 'IN') {
+    if (f.category) p.category = f.category;
+    else p.work = '1';
+  }
   if (f.status) p.status = f.status;
   if (f.unread) p.unread = '1';
   if (f.unlinked) p.linked = 'no';
   if (f.attachments) p.attachments = '1';
-  if (f.unverified) p.unverified = '1';
   if (f.from) p.from = f.from;
   if (f.to) p.to = f.to;
   return p;
@@ -151,10 +157,17 @@ function MessageActions({ message, onChange }: { message: MailMessage; onChange:
 }
 
 /** The selected message with the rest of its thread above it, oldest first. */
-function ThreadView({ id, canManage, onChanged }: { id: string; canManage: boolean; onChanged: () => void }) {
+function ThreadView({ id, canManage, onChanged, onRead }: { id: string; canManage: boolean; onChanged: () => void; onRead: () => void }) {
   const [messages, setMessages] = useState<MailMessage[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<string>(id);
+  // Opening a thread marks it read on the server; the list and the unread badges then catch up.
+  const readRef = useRef(onRead);
+  readRef.current = onRead;
+
+  useEffect(() => {
+    if (messages) readRef.current();
+  }, [messages === null]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     let live = true;
@@ -178,7 +191,7 @@ function ThreadView({ id, canManage, onChanged }: { id: string; canManage: boole
   const selected = messages.find((m) => m.id === id) ?? messages[messages.length - 1];
   return (
     <div className="mail-thread">
-      <h2 className="mail-thread-subject">{selected.subject || '(no subject)'}</h2>
+      <h2 className="mail-thread-subject">{decodeEntities(selected.subject) || '(no subject)'}</h2>
       {messages.length > 1 && <p className="muted small">{messages.length} messages in this conversation</p>}
       {messages.map((m) =>
         m.id === expanded ? (
@@ -195,8 +208,8 @@ function ThreadView({ id, canManage, onChanged }: { id: string; canManage: boole
           </MessageBody>
         ) : (
           <button key={m.id} type="button" className="mail-collapsed" onClick={() => setExpanded(m.id)}>
-            <strong>{m.direction === 'OUT' ? 'Pulse Save' : m.from.name ?? m.from.email}</strong>
-            <span className="muted small">{m.snippet}</span>
+            <strong>{m.direction === 'OUT' ? 'Pulse Save' : m.from.name ? decodeEntities(m.from.name) : m.from.email}</strong>
+            <span className="muted small">{decodeEntities(m.snippet)}</span>
             <span className="muted small">{formatDateTime(m.receivedAt)}</span>
           </button>
         ),
@@ -207,6 +220,8 @@ function ThreadView({ id, canManage, onChanged }: { id: string; canManage: boole
 
 export function MailboxPage() {
   const { user } = useAuth();
+  const { counts, refresh: refreshCounts } = useMailCounts();
+  const [tab, setTab] = useState<Tab>('IN');
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [draft, setDraft] = useState(NO_FILTERS.q);
   const [page, setPage] = useState(1);
@@ -214,13 +229,14 @@ export function MailboxPage() {
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  const [datesOpen, setDatesOpen] = useState(false);
   const latest = useRef(0);
 
   const load = useCallback(
     async (sync: boolean) => {
       const ticket = ++latest.current;
       try {
-        const result = await mailApi.list(toParams(filters, page, sync));
+        const result = await mailApi.list(toParams(tab, filters, page, sync));
         if (ticket === latest.current) {
           setList(result);
           setError(null);
@@ -230,7 +246,7 @@ export function MailboxPage() {
         if (ticket === latest.current && !isTransientError(err)) setError(errorMessage(err));
       }
     },
-    [filters, page],
+    [tab, filters, page],
   );
 
   useEffect(() => {
@@ -256,6 +272,7 @@ export function MailboxPage() {
       const result = await mailApi.sync();
       toast(result.status === 'skipped' ? 'Mail was checked a moment ago.' : `${result.saved} new ${result.saved === 1 ? 'message' : 'messages'}${result.more ? ', more on the next check' : ''}.`);
       await load(false);
+      refreshCounts();
     } catch (err) {
       toast(errorMessage(err), 'info');
     } finally {
@@ -263,12 +280,36 @@ export function MailboxPage() {
     }
   };
 
+  const markAllRead = async () => {
+    try {
+      await mailApi.markAllRead(tab);
+      await load(false);
+      refreshCounts();
+    } catch (err) {
+      toast(errorMessage(err), 'info');
+    }
+  };
+
+  const switchTab = (next: Tab) => {
+    setPage(1);
+    setSelected(null);
+    setTab(next);
+  };
+  const tabUnread = tab === 'IN' ? counts?.received : counts?.sent;
+
   const set = (patch: Partial<Filters>) => {
     setPage(1);
     setFilters((f) => ({ ...f, ...patch }));
   };
   const box = list?.mailbox;
   const pages = list ? Math.max(1, Math.ceil(list.total / list.pageSize)) : 1;
+  const received = tab === 'IN';
+  const dateText = filters.from || filters.to ? `${filters.from ? formatDate(filters.from) : 'Any'} – ${filters.to ? formatDate(filters.to) : 'Any'}` : 'Date range';
+  const toggles = [
+    ['unread', 'Unread'],
+    ['unlinked', 'Not linked'],
+    ['attachments', 'With attachments'],
+  ] as const;
 
   return (
     <Page
@@ -279,6 +320,12 @@ export function MailboxPage() {
         </button>
       }
     >
+      {box?.connected && (
+        <p className="muted small mail-sync-line">
+          {box.email} · last synced {box.lastSyncAt ? formatDateTime(box.lastSyncAt) : 'never'}
+          {box.more && ' · more mail is still arriving'} · refreshes every minute
+        </p>
+      )}
       <ErrorBanner message={error} onClose={() => setError(null)} />
       {box && !box.connected && (
         <div className="alert alert-warning" role="status">
@@ -290,79 +337,107 @@ export function MailboxPage() {
           <span>Gmail access has expired. An administrator needs to reconnect it in Settings.</span>
         </div>
       )}
-      {box?.connected && (
-        <p className="muted small mail-sync-line">
-          {box.email} · last synced {box.lastSyncAt ? formatDateTime(box.lastSyncAt) : 'never'}
-          {box.more && ' · more mail is still arriving'} · refreshes every minute while this page is open
-        </p>
-      )}
+
+      <div className="tabs mail-tabs" role="tablist" aria-label="Mailbox sections">
+        {(
+          [
+            ['IN', 'Received', counts?.received],
+            ['OUT', 'Sent', counts?.sent],
+          ] as const
+        ).map(([key, label, count]) => (
+          <button key={key} type="button" role="tab" aria-selected={tab === key} className={`tab${tab === key ? ' tab-active' : ''}`} onClick={() => switchTab(key)}>
+            {label}
+            <CountBadge count={count} label={`unread ${label.toLowerCase()}`} />
+          </button>
+        ))}
+        {!!tabUnread && user?.role !== 'AUDITOR' && (
+          <button type="button" className="btn btn-sm mail-read-all" onClick={() => void markAllRead()}>
+            Mark all as read
+          </button>
+        )}
+      </div>
 
       <Card>
-        <form
-          className="mail-filters"
-          onSubmit={(e) => {
-            e.preventDefault();
-            set({ q: draft });
-          }}
-        >
-          <input className="input" type="search" placeholder="Search subject, sender and text" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Search mail" />
-          <button className="btn">Search</button>
-          <select className="input" value={filters.direction} onChange={(e) => set({ direction: e.target.value as Filters['direction'] })} aria-label="Direction">
-            <option value="">Incoming and sent</option>
-            <option value="IN">Incoming</option>
-            <option value="OUT">Sent by Pulse Save</option>
-          </select>
-          <select className="input" value={filters.category} onChange={(e) => set({ category: e.target.value as Filters['category'] })} aria-label="Category">
-            <option value="">All categories (no spam)</option>
-            {CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {CATEGORY_LABEL[c]}
-              </option>
-            ))}
-          </select>
-          <select className="input" value={filters.status} onChange={(e) => set({ status: e.target.value as Filters['status'] })} aria-label="Status">
-            <option value="">Open (not dismissed)</option>
-            <option value="NEW">New</option>
-            <option value="REVIEWED">Reviewed</option>
-            <option value="DISMISSED">Dismissed</option>
-            <option value="ALL">Everything</option>
-          </select>
-          <label className="small">
-            From <input className="input input-sm" type="date" value={filters.from} onChange={(e) => set({ from: e.target.value })} />
-          </label>
-          <label className="small">
-            To <input className="input input-sm" type="date" value={filters.to} onChange={(e) => set({ to: e.target.value })} />
-          </label>
-          {(
-            [
-              ['unread', 'Unread'],
-              ['unlinked', 'Not linked'],
-              ['attachments', 'With attachments'],
-              ['unverified', 'Unverified sender'],
-            ] as const
-          ).map(([key, label]) => (
-            <label key={key} className="mail-check small">
-              <input type="checkbox" checked={filters[key]} onChange={(e) => set({ [key]: e.target.checked })} /> {label}
-            </label>
-          ))}
-          {JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => {
-                setDraft('');
-                set(NO_FILTERS);
-              }}
-            >
-              Clear filters
-            </button>
+        <div className="mail-toolbar">
+          <form
+            className="mail-search-row"
+            onSubmit={(e) => {
+              e.preventDefault();
+              set({ q: draft });
+            }}
+          >
+            <input className="input mail-search" type="search" placeholder={received ? 'Search subject, sender and text' : 'Search subject, recipient and text'} value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Search mail" />
+            <button className="btn">Search</button>
+            {received && (
+              <select className="input" value={filters.category} onChange={(e) => set({ category: e.target.value as Filters['category'] })} aria-label="Category">
+                <option value="">All work mail</option>
+                <option value="ALL">All categories</option>
+                {CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {CATEGORY_LABEL[c]}
+                  </option>
+                ))}
+              </select>
+            )}
+            <select className="input" value={filters.status} onChange={(e) => set({ status: e.target.value as Filters['status'] })} aria-label="Status">
+              <option value="">Active</option>
+              <option value="NEW">New</option>
+              <option value="REVIEWED">Reviewed</option>
+              <option value="DISMISSED">Dismissed</option>
+              <option value="ALL">Everything</option>
+            </select>
+          </form>
+
+          <div className="mail-filter-row">
+            <div className="mail-toggles" role="group" aria-label="Filters">
+              {toggles.map(([key, label]) => (
+                <label key={key} className={`mail-toggle${filters[key] ? ' mail-toggle-on' : ''}`}>
+                  <input type="checkbox" checked={filters[key]} onChange={(e) => set({ [key]: e.target.checked })} />
+                  {label}
+                </label>
+              ))}
+            </div>
+            <div className="mail-filter-end">
+              {JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    setDraft('');
+                    setDatesOpen(false);
+                    set(NO_FILTERS);
+                  }}
+                >
+                  Clear filters
+                </button>
+              )}
+              <button type="button" className={`mail-toggle mail-date-toggle${filters.from || filters.to ? ' mail-toggle-on' : ''}`} aria-expanded={datesOpen} onClick={() => setDatesOpen((o) => !o)}>
+                📅 {dateText}
+              </button>
+            </div>
+          </div>
+
+          {datesOpen && (
+            <div className="mail-date-row">
+              <label className="small">
+                From <input className="input input-sm" type="date" value={filters.from} max={filters.to || undefined} onChange={(e) => set({ from: e.target.value })} />
+              </label>
+              <label className="small">
+                To <input className="input input-sm" type="date" value={filters.to} min={filters.from || undefined} onChange={(e) => set({ to: e.target.value })} />
+              </label>
+              {(filters.from || filters.to) && (
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => set({ from: '', to: '' })}>
+                  Any date
+                </button>
+              )}
+            </div>
           )}
-        </form>
+        </div>
       </Card>
 
       <div className="mailbox">
         <section className="mail-list" aria-label="Messages">
-          {list && !list.items.length && <Empty>No messages match.</Empty>}
+          {list && !list.items.length && <Empty>{tab === 'IN' ? 'No received messages match.' : 'No sent messages match.'}</Empty>}
           {!list && !error && <p className="muted">Loading…</p>}
           <ul>
             {list?.items.map((m) => (
@@ -372,8 +447,8 @@ export function MailboxPage() {
                     <span className="mail-row-from">{m.direction === 'OUT' ? `To ${m.audienceLabel ?? m.to[0]?.email ?? ''}` : senderText(m)}</span>
                     <span className="muted small">{formatDateTime(m.receivedAt)}</span>
                   </span>
-                  <span className="mail-row-subject">{m.subject || '(no subject)'}</span>
-                  <span className="mail-row-snippet muted small">{m.snippet}</span>
+                  <span className="mail-row-subject">{decodeEntities(m.subject) || '(no subject)'}</span>
+                  <span className="mail-row-snippet muted small">{decodeEntities(m.snippet)}</span>
                   <MailBadges message={m} />
                 </button>
               </li>
@@ -394,7 +469,19 @@ export function MailboxPage() {
           )}
         </section>
         <section className="mail-detail" aria-label="Message">
-          {selected ? <ThreadView id={selected} canManage={!!list?.canManage} onChanged={() => void load(false)} /> : <Empty>Select a message to read it.</Empty>}
+          {selected ? (
+            <ThreadView
+              id={selected}
+              canManage={!!list?.canManage}
+              onChanged={() => void load(false)}
+              onRead={() => {
+                void load(false);
+                refreshCounts();
+              }}
+            />
+          ) : (
+            <Empty>Select a message to read it.</Empty>
+          )}
         </section>
       </div>
     </Page>

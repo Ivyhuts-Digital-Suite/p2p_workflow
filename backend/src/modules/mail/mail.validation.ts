@@ -10,3 +10,4 @@ export const linkSchema = z
 export const unlinkSchema = z.object({ kind: z.enum(LINK_KINDS) });
 export const statusSchema = z.object({ status: z.enum(['NEW', 'REVIEWED', 'DISMISSED']) });
 export const categorySchema = z.object({ category: z.enum(MAIL_CATEGORIES) });
+export const readAllSchema = z.object({ direction: z.enum(['IN', 'OUT']) });

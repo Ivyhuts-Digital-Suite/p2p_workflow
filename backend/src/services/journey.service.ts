@@ -22,6 +22,7 @@ import { Payment, PaymentDocument } from '../models/Payment';
 import { RFQ, RfqDocument } from '../models/RFQ';
 import { ServiceEntry } from '../models/ServiceEntry';
 import { AuthUser } from '../types/auth';
+import { FULL_MAILBOX_ROLES, SCOPED_MAILBOX_ROLES, mailScope } from './mailAccess.service';
 import { Directory, PendingAt, activeRole, loadDirectory } from './workflow.service';
 import { vendorRfqStatus } from './vendorRfq.service';
 
@@ -93,6 +94,8 @@ export interface JourneyTrack {
   rfqId?: string;
   /** The PO behind this track, once there is one */
   poId?: string;
+  /** Emails linked to this track's PR, RFQ or PO that the viewer may see (only for those with a Mailbox) */
+  emailCount?: number;
   startedAt: Date;
 }
 
@@ -470,9 +473,9 @@ export async function trackForRequisition(pr: PurchaseRequisitionDocument, user:
   const at = await loadDirectory(user);
   const po = pr.purchaseOrder ? await PurchaseOrder.findById(pr.purchaseOrder) : null;
   const rfq = await RFQ.findById(po?.rfq ?? pr.rfq);
-  if (po) return poTrack(po, pr, rfq ?? undefined, (await loadPoRecords([po]))(po), at, user);
-  const bids = rfq ? (await liveBidCounts([rfq._id])).get(rfq._id.toString()) ?? 0 : 0;
-  return prTrack(pr, rfq ?? undefined, at, user, bids);
+  const bids = !po && rfq ? (await liveBidCounts([rfq._id])).get(rfq._id.toString()) ?? 0 : 0;
+  const track = po ? poTrack(po, pr, rfq ?? undefined, (await loadPoRecords([po]))(po), at, user) : prTrack(pr, rfq ?? undefined, at, user, bids);
+  return (await attachEmailCounts([track], user).catch(() => [track]))[0];
 }
 
 async function internalTracks(user: AuthUser): Promise<JourneyTrack[]> {
@@ -612,10 +615,36 @@ export async function attachEmails(tracks: JourneyTrack[], user: AuthUser): Prom
   });
 }
 
+const trackRecordFilter = (track: JourneyTrack): FilterQuery<IEmailMessage>[] => [
+  ...(track.prId ? [{ 'links.purchaseRequisition': new Types.ObjectId(track.prId) }] : []),
+  ...(track.rfqId ? [{ 'links.rfq': new Types.ObjectId(track.rfqId) }] : []),
+  ...(track.poId ? [{ 'links.purchaseOrder': new Types.ObjectId(track.poId) }] : []),
+];
+
+/**
+ * The "View Email Thread (n)" count on each card: the emails on its PR, RFQ or PO that this person may see, exactly
+ * the ones the card's email drawer lists (GET /mail/record, same scope). People without a Mailbox get no count.
+ */
+export async function attachEmailCounts(tracks: JourneyTrack[], user: AuthUser): Promise<JourneyTrack[]> {
+  if (!tracks.length || ![...FULL_MAILBOX_ROLES, ...SCOPED_MAILBOX_ROLES].includes(user.role)) return tracks;
+  const or = tracks.flatMap(trackRecordFilter);
+  if (!or.length) return tracks;
+  const rows = await EmailMessage.find({ $and: [{ $or: or }, await mailScope(user)] })
+    .select('links')
+    .limit(2000)
+    .lean();
+  return tracks.map((track) => {
+    const has = (id: unknown, want?: string) => !!want && !!id && String(id) === want;
+    const emailCount = rows.filter((m) => has(m.links?.purchaseRequisition, track.prId) || has(m.links?.rfq, track.rfqId) || has(m.links?.purchaseOrder, track.poId)).length;
+    return { ...track, emailCount };
+  });
+}
+
 export async function buildJourney(user: AuthUser) {
   const built = user.role === ROLES.VENDOR ? await vendorTracks(user) : await internalTracks(user);
-  // Breadcrumbs are a nicety: a failure to load them never breaks the journey.
-  const tracks = await attachEmails(built, user).catch(() => built);
+  // Breadcrumbs and counts are a nicety: a failure to load them never breaks the journey.
+  const withEmails = await attachEmails(built, user).catch(() => built);
+  const tracks = await attachEmailCounts(withEmails, user).catch(() => withEmails);
   return { tracks, yourActions: tracks.filter((t) => t.yourAction).length };
 }
 

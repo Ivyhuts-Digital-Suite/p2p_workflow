@@ -103,12 +103,27 @@ export interface IEmailMessage {
   threadKey?: string;
   /** Stops the same event sending twice, even if the request is retried */
   dedupeKey?: string;
+  /** The person whose action caused this email (submitting, approving, issuing…), for their Sent tab */
+  triggeredBy?: Types.ObjectId | null;
   sendStatus?: SendStatus;
   sendAttempts: number;
   sendClaimedAt?: Date;
   lastSendError?: string;
   sentAt?: Date;
   bodyHtml?: string;
+  /**
+   * Files chosen in the send dialog, by reference only (the bytes are fetched when it is sent):
+   * pdf:po:<id>, pdf:rfq:<id>, grn:<id> (that GRN's photos) or mail:<messageId>:<attachmentId>.
+   */
+  outAttachments: IOutAttachment[];
+}
+
+export interface IOutAttachment {
+  key: string;
+  name: string;
+  mimeType: string;
+  /** Known or estimated size in bytes */
+  size: number;
 }
 
 export type EmailMessageDocument = HydratedDocument<IEmailMessage>;
@@ -171,12 +186,14 @@ const emailMessageSchema = new Schema<IEmailMessage>(
     audience: { type: String, enum: ['VENDOR', 'INTERNAL'] },
     threadKey: { type: String, index: true },
     dedupeKey: String,
+    triggeredBy: { type: Schema.Types.ObjectId, ref: 'User', default: null, index: true },
     sendStatus: { type: String, enum: SEND_STATUSES },
     sendAttempts: { type: Number, default: 0 },
     sendClaimedAt: Date,
     lastSendError: String,
     sentAt: Date,
     bodyHtml: String,
+    outAttachments: { type: [{ _id: false, key: String, name: String, mimeType: String, size: Number }], default: [] },
   },
   { timestamps: true },
 );

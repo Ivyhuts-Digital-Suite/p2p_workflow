@@ -59,14 +59,17 @@ export interface SenderMatch {
   label?: string;
 }
 
-/** Who sent it: a known address first (the Admin's own list), then a vendor's email, then a user account. */
+/**
+ * Who sent it. Registered vendors and active user accounts are recognised automatically by their own email; the
+ * Admin's list in Settings adds alternate addresses (billing@vendor…) and takes priority when it names the address.
+ */
 export async function matchSender(email: string, known: IKnownAddress[]): Promise<SenderMatch> {
   const address = email.trim().toLowerCase();
   const entry = known.find((a) => a.active && a.email === address);
   if (entry) return { type: entry.category === 'INTERNAL' ? 'INTERNAL' : entry.category === 'VENDOR' ? 'VENDOR' : 'EXTERNAL', vendor: entry.vendor ?? null, label: entry.label };
   const vendor = await Vendor.findOne({ email: address }).select('_id companyName');
   if (vendor) return { type: 'VENDOR', vendor: vendor._id, label: vendor.companyName };
-  const user = await User.findOne({ email: address }).select('role vendor name');
+  const user = await User.findOne({ email: address, isActive: true }).select('role vendor name');
   if (user) return user.role === ROLES.VENDOR ? { type: 'VENDOR', vendor: user.vendor ?? null, label: user.name } : { type: 'INTERNAL', label: user.name };
   return { type: 'UNKNOWN' };
 }
