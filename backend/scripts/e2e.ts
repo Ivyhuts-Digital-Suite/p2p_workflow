@@ -2251,9 +2251,30 @@ async function main() {
         await User.updateOne({ _id: procUser._id }, { $set: { doaLimit: ownLimit } });
         await User.deleteMany({ _id: { $in: [buyerA._id, buyerB._id] } });
 
-        // Phase 92: the vendor sees "Invoice received via email" on the PO row and the card; Submit Invoice stays
-        const vendorRow = ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(docFlow.po._id));
-        check('invoice by email: the vendor’s PO row says it was received', !!vendorRow?.invoiceEmailAt && vendorRow.canInvoice === true, { at: vendorRow?.invoiceEmailAt, canInvoice: vendorRow?.canInvoice });
+        // Phase 94: an emailed invoice completes the Invoice step only once OCR has verified it against the PO
+        const emailedInvoice = (await saved(finalInvoice))!;
+        const poTotal = (await PurchaseOrder.findById(docFlow.po._id))!.grandTotal;
+        const setOcr = (ocr: object) => EmailMessage.updateOne({ _id: emailedInvoice._id }, { $set: { ocr: { confidence: 'high', filename: 'invoice-890.pdf', at: new Date(), referenceIds: [], ...ocr } } });
+        const invoiceStepNow = async () => (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body.steps.find((st: any) => st.label === 'Invoice');
+        const rowNow = async () => ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(docFlow.po._id));
+        const unread = await invoiceStepNow();
+        check('invoice check: not read by OCR yet, the step waits with "Needs review"', unread?.state === 'current' && /^Needs review/.test(unread.invoiceEmailNote ?? '') && !unread.invoiceEmailAt, unread);
+        const unreadRow = await rowNow();
+        check('invoice check: the PO row says so too, and Submit Invoice stays', !unreadRow?.invoiceEmailAt && /^Needs review/.test(unreadRow?.invoiceEmailNote ?? '') && unreadRow?.canInvoice === true, unreadRow);
+        await setOcr({ documentType: 'INVOICE', referenceIds: ['PO-1999-00001'], grandTotal: poTotal });
+        const wrongPo = await invoiceStepNow();
+        check('invoice check: another PO number is an "Invoice mismatch" and the step waits', wrongPo?.state === 'current' && /^Invoice mismatch: it names PO-1999-00001/.test(wrongPo.invoiceEmailNote ?? ''), wrongPo);
+        await setOcr({ documentType: 'INVOICE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal + 500 });
+        const wrongTotal = await invoiceStepNow();
+        check('invoice check: a clearly different total is a mismatch', wrongTotal?.state === 'current' && /^Invoice mismatch: total/.test(wrongTotal.invoiceEmailNote ?? ''), wrongTotal);
+        await setOcr({ documentType: 'QUOTE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal });
+        check('invoice check: a document that is not an invoice is a mismatch', /not an invoice/.test((await invoiceStepNow())?.invoiceEmailNote ?? ''));
+        await setOcr({ documentType: 'INVOICE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal });
+        await setOcr({ documentType: 'INVOICE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal, vendorName: 'Acme Medical Supplies' });
+        check('invoice check: an invoice issued by someone else is a mismatch', /issued by Acme/.test((await invoiceStepNow())?.invoiceEmailNote ?? ''));
+        await setOcr({ documentType: 'INVOICE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal + 0.4, vendorName: 'TechNova Systems Pvt. Ltd.' });
+        const vendorRow = await rowNow();
+        check('invoice check: verified (rounding allowed), the vendor\u2019s PO row shows it, Submit Invoice stays', !!vendorRow?.invoiceEmailAt && !vendorRow.invoiceEmailNote && vendorRow.canInvoice === true, vendorRow);
         const staffCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body;
         const invoiceStep = staffCard.steps.find((st: any) => st.label === 'Invoice');
         check('invoice by email: staff see the Invoice step done, "Invoice received via email", with its date', invoiceStep?.state === 'done' && invoiceStep.status === 'Invoice received via email' && !!invoiceStep.invoiceEmailAt, invoiceStep);
@@ -2698,10 +2719,13 @@ async function main() {
         const before = ocrCalls;
         await sync();
         check('ocr mail: an email is read once only', ocrCalls === before);
+        ocrAnswer = { documentType: { value: 'INVOICE', confidence: 'high' }, referenceIds: [{ value: ocrFlow.po.poNumber, confidence: 'high' }], grandTotal: { value: String((await PurchaseOrder.findById(ocrFlow.po._id))!.grandTotal), confidence: 'high' } };
         const words = deliver({ from: `Vendor <${ocrVendorEmail}>`, subject: `Invoice for ${ocrFlow.po.poNumber}`, body: 'Attached.', verified: true, attachments: [{ filename: 'inv.pdf', mimeType: 'application/pdf', size: 4096 }] });
         const callsBeforeWords = ocrCalls;
         await sync();
-        check('ocr mail: when the subject already says it, no OCR is needed', (await saved(words))?.document?.type === 'INVOICE' && !(await saved(words))?.document?.via && ocrCalls === callsBeforeWords);
+        check('ocr mail: when the subject already says it, OCR is not needed to place it, only read once to check it', (await saved(words))?.document?.type === 'INVOICE' && !(await saved(words))?.document?.via && ocrCalls === callsBeforeWords + 1 && !!(await saved(words))?.ocr);
+        const ocrCard = (await call('GET', `/requisitions/${ocrFlow.pr._id}/journey`, t.procurement)).body.steps.find((st: any) => st.label === 'Invoice');
+        check('ocr mail: the invoice read and verified completes the card\u2019s Invoice step', ocrCard?.state === 'done' && ocrCard.status === 'Invoice received via email' && !!ocrCard.invoiceEmailAt, ocrCard);
         setOcrClient({ isConfigured: () => false, read: async () => ({}) });
       }
       setGeminiClient();

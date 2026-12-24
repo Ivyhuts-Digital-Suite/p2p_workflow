@@ -27,7 +27,7 @@ import { loadDirectory, poPendingAt } from '../../services/workflow.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
 import { overrideRemarks } from '../../utils/adminOverride';
-import { emailGuide, GuideKind, invoiceEmailsByPo } from '../../services/emailGuide.service';
+import { emailGuide, GuideKind, InvoiceEmailCheck, invoiceEmailsByPo } from '../../services/emailGuide.service';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { round2 } from '../../utils/money';
 import { oid } from '../../utils/objectId';
@@ -190,6 +190,9 @@ function viewFilter(view: unknown): FilterQuery<IPurchaseOrder> {
   return {};
 }
 
+/** An emailed invoice on a PO row: when it was verified, or why it was not */
+const invoiceEmailFields = (c?: InvoiceEmailCheck) => ({ invoiceEmailAt: c?.state === 'verified' ? c.at : null, invoiceEmailNote: c && c.state !== 'verified' ? c.note : undefined });
+
 export const listPurchaseOrders = asyncHandler(async (req, res) => {
   const user = currentUser(req);
   const conditions: FilterQuery<IPurchaseOrder>[] = [visibilityScope(user), viewFilter(req.query.view)];
@@ -217,7 +220,7 @@ export const listPurchaseOrders = asyncHandler(async (req, res) => {
   const billingByPo = new Map(billing.map((b) => [b._id.toString(), b]));
   const directory = await loadDirectory(user);
   const invoicesOf = await liveInvoicesByPo(pos);
-  const invoiceEmails = await invoiceEmailsByPo(pos.map((po) => po._id)).catch(() => new Map<string, Date>());
+  const invoiceEmails = await invoiceEmailsByPo(pos.map((po) => po._id)).catch(() => new Map<string, InvoiceEmailCheck>());
   res.json(
     pos.map((po) => {
       const billed = billingByPo.get(po._id.toString());
@@ -235,7 +238,7 @@ export const listPurchaseOrders = asyncHandler(async (req, res) => {
           ...(user.role === ROLES.STORE && { invoices: (invoicesOf.get(po._id.toString()) ?? []).map(invoiceView) }),
           invoicedAmount: billed?.invoiced ?? 0,
           paidAmount: billed?.paid ?? 0,
-          invoiceEmailAt: invoiceEmails.get(po._id.toString()) ?? null,
+          ...invoiceEmailFields(invoiceEmails.get(po._id.toString())),
           pendingAt: poPendingAt({ ...po.toObject(), department: department?._id } as IPurchaseOrder, directory),
         },
         user,

@@ -15,7 +15,7 @@ import {
 } from '../constants/status';
 import { Bid } from '../models/Bid';
 import { EmailMessage, IEmailMessage } from '../models/EmailMessage';
-import { invoiceEmailsByPo } from './emailGuide.service';
+import { InvoiceEmailCheck, invoiceEmailsByPo } from './emailGuide.service';
 import { Invoice, InvoiceDocument } from '../models/Invoice';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
 import { EMAIL_APPROVAL_REMARK, FOLLOW_UP_COOLDOWN_MS, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
@@ -54,8 +54,10 @@ interface RawStep {
   deadline?: StepDeadline;
   /** An approval or sign-off Admin may take over ("Do it myself"): what it is and its record */
   override?: AdminTask;
-  /** The Invoice step, done because the vendor's invoice came in by email: when it was filed */
+  /** The Invoice step, done because the vendor's invoice came in by email and OCR verified it: when it was filed */
   invoiceEmailAt?: Date;
+  /** An emailed invoice OCR could not verify: why the step still waits */
+  invoiceEmailNote?: string;
 }
 
 /** An approval or sign-off Admin can take over, with a reason, from the journey card */
@@ -87,8 +89,10 @@ export interface JourneyStep {
   deadline?: StepDeadline;
   /** Workflow emails sent at this step, by who they went to ("the vendor", "HOD") */
   emails?: StepEmail[];
-  /** On the Invoice step: when the vendor's final invoice came in by email */
+  /** On the Invoice step: when the vendor's final invoice came in by email, verified by OCR */
   invoiceEmailAt?: Date;
+  /** On the Invoice step: an emailed invoice OCR could not verify ("Needs review: ...", "Invoice mismatch: ...") */
+  invoiceEmailNote?: string;
   /** How, by whom and when a requisition approval was given. `emailId` (the reply) is sent to Auditors only. */
   approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** An emailed "Approved" reply that could not be applied, and why */
@@ -204,7 +208,7 @@ function toTrack(id: string, reference: string, title: string, raw: RawStep[], u
   const current = raw[currentIndex];
   const steps = raw.map((s, index): JourneyStep => {
     const [doneText, pendingText] = stepWords(s);
-    const shown = { label: s.label, detail: s.detail, group: s.group, deadline: s.deadline };
+    const shown = { label: s.label, detail: s.detail, group: s.group, deadline: s.deadline, ...(s.invoiceEmailNote && { invoiceEmailNote: s.invoiceEmailNote }) };
     if (s.done && s.invoiceEmailAt) return { ...shown, state: 'done', status: user.role === ROLES.VENDOR ? 'Invoice sent via email' : 'Invoice received via email', invoiceEmailAt: s.invoiceEmailAt };
     if (s.done) return { ...shown, state: 'done', status: doneText };
     if (index === currentIndex) {
@@ -241,7 +245,7 @@ interface PoRecords {
   /** The oldest sign-off waiting for the HOD, for Admin's "Do it myself" */
   signOffEntry?: string;
   /** When the vendor's final invoice came in by email (an incoming email filed as Document = Invoice) */
-  invoiceEmailAt?: Date;
+  invoiceEmail?: InvoiceEmailCheck;
 }
 
 const PAST_BOOKING: string[] = [INVOICE_STATUS.BOOKED, INVOICE_STATUS.TAX_VERIFIED, INVOICE_STATUS.PAID];
@@ -261,8 +265,12 @@ function deliveryAndPaymentSteps(po: IPurchaseOrder, records: PoRecords, at: Dir
 
   // The vendor invoices on dispatch, before the goods are received and inspected.
   // An invoice emailed in (filed as Document = Invoice) completes it too; the portal form stays available.
-  const emailed = !billedInFull && !invoices.length ? records.invoiceEmailAt : undefined;
-  const steps: RawStep[] = [{ label: 'Invoice', kind: 'Task', done: billedInFull || invoices.length > 0 || !!emailed, owner: at(ROLES.VENDOR), invoiceEmailAt: emailed }];
+  // Only once OCR has verified it against the PO; otherwise the step waits, with why ("Needs review", "Invoice mismatch").
+  const emailed = !billedInFull && !invoices.length ? records.invoiceEmail : undefined;
+  const verified = emailed?.state === 'verified';
+  const steps: RawStep[] = [
+    { label: 'Invoice', kind: 'Task', done: billedInFull || invoices.length > 0 || verified, owner: at(ROLES.VENDOR), invoiceEmailAt: verified ? emailed.at : undefined, invoiceEmailNote: verified ? undefined : emailed?.note },
+  ];
   if (goods.length) {
     const received = goods.reduce((s, i) => s + i.receivedQty, 0);
     const ordered = goods.reduce((s, i) => s + i.quantity, 0);
@@ -439,7 +447,7 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
     ServiceEntry.find({ purchaseOrder: { $in: ids }, status: SERVICE_ENTRY_STATUS.PENDING }).select('purchaseOrder').sort({ createdAt: 1 }),
   ]);
   const payments = await Payment.find({ invoice: { $in: invoices.map((i) => i._id) } });
-  const invoiceEmails = await invoiceEmailsByPo(ids).catch(() => new Map<string, Date>());
+  const invoiceEmails = await invoiceEmailsByPo(ids).catch(() => new Map<string, InvoiceEmailCheck>());
   const signOff = new Map<string, string>();
   for (const e of pendingSignOff) if (!signOff.has(e.purchaseOrder.toString())) signOff.set(e.purchaseOrder.toString(), e._id.toString());
   return (po: PurchaseOrderDocument): PoRecords => {
@@ -450,7 +458,7 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
       payments: payments.filter((p) => invoiceIds.has(p.invoice.toString())),
       pendingSignOff: signOff.has(po._id.toString()),
       signOffEntry: signOff.get(po._id.toString()),
-      invoiceEmailAt: invoiceEmails.get(po._id.toString()),
+      invoiceEmail: invoiceEmails.get(po._id.toString()),
     };
   };
 }

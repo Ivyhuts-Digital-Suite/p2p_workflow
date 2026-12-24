@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import { ROLES } from '../constants/roles';
 import { EmailMessage } from '../models/EmailMessage';
+import { PurchaseOrder } from '../models/PurchaseOrder';
 import { User } from '../models/User';
 import { Vendor } from '../models/Vendor';
 import { loadSettings } from './integrations.service';
@@ -45,20 +46,60 @@ export function guideLine(what: string, g: EmailGuide, extra = ''): string | nul
   return `How to send by email: ${what} To: ${g.to.join(', ')} · CC: ${g.cc} · Subject: ${g.subject}.${extra ? ` ${extra}` : ''}`;
 }
 
+/** An emailed invoice checked against its PO: only a verified one completes the card's Invoice step */
+export interface InvoiceEmailCheck {
+  at: Date;
+  state: 'verified' | 'review' | 'mismatch';
+  /** Why it was not verified, in plain words */
+  note?: string;
+}
+
+const squash = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
+const money = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+
 /**
- * POs whose final invoice came in by email (an incoming email filed as Document = Invoice), with when it was filed.
- * Shown as "Invoice received via email"; the Submit Invoice form stays available for the structured entry.
+ * Checks what Gemini read from the attachment against the PO: an invoice, naming this PO's number, for its total
+ * (within ₹1 or 0.5% for rounding), from its vendor when a name was read. Unread or unclear stays "Needs review".
  */
-export async function invoiceEmailsByPo(poIds: Types.ObjectId[]): Promise<Map<string, Date>> {
+export function checkInvoiceEmail(
+  ocr: { documentType: string; referenceIds: string[]; vendorName?: string | null; grandTotal?: number | null } | undefined,
+  po: { poNumber: string; grandTotal: number; vendorName?: string },
+  at: Date,
+): InvoiceEmailCheck {
+  if (!ocr) return { at, state: 'review', note: 'Needs review: the attachment has not been read yet' };
+  if (ocr.documentType !== 'INVOICE') return { at, state: 'mismatch', note: 'Invoice mismatch: the attachment is not an invoice' };
+  const orders = ocr.referenceIds.filter((r) => r.startsWith('PO-'));
+  if (orders.length && !orders.includes(po.poNumber)) return { at, state: 'mismatch', note: `Invoice mismatch: it names ${orders[0]}, not ${po.poNumber}` };
+  if (!orders.length) return { at, state: 'review', note: `Needs review: ${po.poNumber} was not found on the invoice` };
+  if (typeof ocr.grandTotal !== 'number') return { at, state: 'review', note: 'Needs review: the invoice total could not be read' };
+  if (Math.abs(ocr.grandTotal - po.grandTotal) > Math.max(1, po.grandTotal * 0.005)) {
+    return { at, state: 'mismatch', note: `Invoice mismatch: total ${money(ocr.grandTotal)}, PO ${money(po.grandTotal)}` };
+  }
+  const word = po.vendorName ? squash(po.vendorName.split(/\s+/).find((w) => w.length >= 3) ?? po.vendorName) : '';
+  if (ocr.vendorName && word && !squash(ocr.vendorName).includes(word)) return { at, state: 'mismatch', note: `Invoice mismatch: issued by ${ocr.vendorName}` };
+  return { at, state: 'verified' };
+}
+
+/**
+ * POs whose final invoice came in by email (an incoming email filed as Document = Invoice), each checked against
+ * its PO by OCR: a verified one if any, else the latest. Submit Invoice stays available for the structured entry.
+ */
+export async function invoiceEmailsByPo(poIds: Types.ObjectId[]): Promise<Map<string, InvoiceEmailCheck>> {
   if (!poIds.length) return new Map();
   const found = await EmailMessage.find({ direction: 'IN', 'document.type': 'INVOICE', 'document.purchaseOrder': { $in: poIds } })
-    .select('document')
+    .select('document ocr')
     .sort({ 'document.at': 1 })
     .limit(500);
-  const byPo = new Map<string, Date>();
+  if (!found.length) return new Map();
+  const pos = await PurchaseOrder.find({ _id: { $in: found.map((m) => m.document!.purchaseOrder) } }).select('poNumber grandTotal vendor').populate('vendor', 'companyName');
+  const byId = new Map(pos.map((po) => [po._id.toString(), po]));
+  const byPo = new Map<string, InvoiceEmailCheck>();
   for (const m of found) {
-    const id = m.document?.purchaseOrder?.toString();
-    if (id && !byPo.has(id)) byPo.set(id, m.document!.at);
+    const po = byId.get(m.document?.purchaseOrder?.toString() ?? '');
+    if (!po) continue;
+    const vendorName = (po.vendor as unknown as { companyName?: string } | null)?.companyName;
+    const check = checkInvoiceEmail(m.ocr, { poNumber: po.poNumber, grandTotal: po.grandTotal, vendorName }, m.document!.at);
+    if (byPo.get(po._id.toString())?.state !== 'verified') byPo.set(po._id.toString(), check);
   }
   return byPo;
 }

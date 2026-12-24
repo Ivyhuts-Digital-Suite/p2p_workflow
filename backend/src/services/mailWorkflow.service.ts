@@ -338,6 +338,8 @@ export async function captureDocument(message: EmailMessageDocument): Promise<Do
   const done = await EmailMessage.updateOne({ _id: message._id, $or: [{ document: { $exists: false } }, { document: null }] }, { $set: set, $pull: { suggestions: { id: po._id } } });
   if (!done.modifiedCount) return null;
   await refreshDocumentSet(po._id);
+  // An invoice is read once, so the card completes its Invoice step only when it matches the PO
+  if (decision.type === 'INVOICE' && !message.ocrAt) await ocrHint(message).catch(() => null);
   return decision;
 }
 

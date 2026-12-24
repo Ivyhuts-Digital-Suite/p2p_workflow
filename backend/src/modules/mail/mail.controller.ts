@@ -15,8 +15,8 @@ import { hasCompanyMailbox, mailScope, mailTab } from '../../services/mailAccess
 import { paymentChangeAlert } from '../../services/mailClassify.service';
 import { resolveDocument } from '../../services/mailMatch.service';
 import { reclassify, syncMailbox } from '../../services/mailSync.service';
-import { captureDocument, documentSet, refreshDocumentSet, setDocument } from '../../services/mailWorkflow.service';
-import { COMPOSE_KINDS, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
+import { captureDocument, documentSet, ocrHint, refreshDocumentSet, setDocument } from '../../services/mailWorkflow.service';
+import { afterResponse, COMPOSE_KINDS, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
 import { asyncHandler } from '../../utils/asyncHandler';
@@ -503,5 +503,7 @@ export const setMailDocument = asyncHandler(async (req, res) => {
     if (!po) throw ApiError.unprocessable(`No purchase order found for ${number}`);
   }
   await setDocument(message, type, po, user.id);
+  // Set by hand as an invoice: read once, so the card can check it against the PO
+  if (type === 'INVOICE') afterResponse(ocrHint(message).catch(() => null));
   res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, user));
 });

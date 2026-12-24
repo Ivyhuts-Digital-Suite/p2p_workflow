@@ -1026,3 +1026,12 @@ Three fixes for the Journey card when an invoice was emailed in:
 3. **Advance the step:** once an emailed invoice is linked to a PO (Document = Invoice), mark "Waiting for the vendor invoice" as done for every role, with the date and the role's wording. Move the active step on to Goods receipt & inspection (the Store), and keep Submit Invoice on the PO row in case Finance still needs the structured form.
 
 Update the e2e checks for the wording, the caption styling and the step progression. Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 94: OCR verification before an emailed invoice completes the Invoice step
+
+Points 1 and 2 of Phase 93 are done. Mark "Waiting for the vendor invoice" as done only when Gemini OCR verifies the emailed attachment linked to the PO:
+1. its document type is Invoice;
+2. the PO number it shows is this PO's;
+3. the vendor and total match the PO, allowing minor rounding differences.
+
+If OCR cannot verify it (a wrong PO number, an unreadable scan, a document that is not an invoice, or a clear amount mismatch), keep the step pending and show a subtle "Needs review" or "Invoice mismatch" caption. Keep Submit Invoice on the PO row unchanged. Update the e2e checks, then typecheck, build and e2e, and commit and push to `main`.

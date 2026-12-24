@@ -236,6 +236,7 @@ function Step({ step, prId, details = true }: { step: JourneyStep; prId?: string
         <ApprovalSource step={step} prId={prId} />
         {step.replyNotice && <span className="step-detail step-warning">{step.replyNotice}</span>}
         {step.invoiceEmailAt && <span className="step-detail step-invoice-email">✉ {formatDate(step.invoiceEmailAt)}</span>}
+        {step.invoiceEmailNote && <span className="step-detail step-invoice-email" title="An invoice came in by email but could not be checked against this PO">✉ {step.invoiceEmailNote}</span>}
         {step.state === 'current' && <FollowUp step={step} prId={prId} />}
         {step.state === 'current' && isAdmin && (
           <span className="step-detail step-admin">
