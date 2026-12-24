@@ -30,6 +30,8 @@ export interface IPrItem {
 
 /** The remark an emailed "Approved" reply leaves on the step it approves */
 export const EMAIL_APPROVAL_REMARK = 'Approved by email reply';
+/** How long after a follow-up to a waiting approver before another can be sent */
+export const FOLLOW_UP_COOLDOWN_MS = 60 * 60_000;
 
 export interface IPrApproval {
   level: number;
@@ -40,6 +42,8 @@ export interface IPrApproval {
   remarks?: string;
   /** How the step was taken: an emailed "Approved" reply, or in the portal */
   source?: 'email' | 'portal';
+  /** When the last follow-up email went to this waiting approver */
+  lastReminderAt?: Date;
 }
 
 export interface IAuditEntry {
@@ -110,6 +114,7 @@ const prApprovalSchema = new Schema<IPrApproval>(
     actedAt: Date,
     remarks: String,
     source: { type: String, enum: ['email', 'portal'] },
+    lastReminderAt: Date,
   },
   { _id: false },
 );

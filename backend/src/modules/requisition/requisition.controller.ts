@@ -6,7 +6,8 @@ import { APPROVAL_STATUS, BID_STATUS, PO_STATUS, PR_STATUS, RATIFICATION_STATUS,
 import { currentUser } from '../../middleware/auth';
 import { Bid } from '../../models/Bid';
 import { Department } from '../../models/Department';
-import { IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../../models/PurchaseRequisition';
+import { FOLLOW_UP_COOLDOWN_MS, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../../models/PurchaseRequisition';
+import { emailEnabled, notifyFollowUp } from '../../services/notify.service';
 import { IPrMessage, PrMessage } from '../../models/PrMessage';
 import { PurchaseOrder } from '../../models/PurchaseOrder';
 import { RFQ } from '../../models/RFQ';
@@ -319,6 +320,41 @@ export async function rejectPrAs(pr: PurchaseRequisitionDocument, user: AuthUser
   await pr.save();
   return pr;
 }
+
+/**
+ * "Send follow-up": emails the approver the PR is waiting on again, at most once an hour per step. The requester (of
+ * their own PR), Procurement and Admin can send it.
+ */
+export const sendFollowUp = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  // Procurement does not see a PR while it waits for approval, but may still chase its approver
+  const pr = user.role === ROLES.PROCUREMENT ? await PurchaseRequisition.findById(req.params.id) : await loadPr(req.params.id, user);
+  if (!pr) throw ApiError.notFound('Purchase requisition');
+  if (user.role === ROLES.REQUESTER) assertOwner(pr, user);
+  const step = pr.status === PR_STATUS.SUBMITTED ? pr.approvals.find((a) => a.status === APPROVAL_STATUS.PENDING) : undefined;
+  if (!step) throw ApiError.unprocessable('This requisition is not waiting for an approval');
+  if (!emailEnabled()) throw ApiError.unprocessable('Email is not set up, so a follow-up cannot be sent');
+  const now = new Date();
+  // Claimed in one step, so two clicks at once send one email
+  const claimed = await PurchaseRequisition.updateOne(
+    {
+      _id: pr._id,
+      status: PR_STATUS.SUBMITTED,
+      approvals: { $elemMatch: { level: step.level, status: APPROVAL_STATUS.PENDING, $or: [{ lastReminderAt: { $exists: false } }, { lastReminderAt: null }, { lastReminderAt: { $lte: new Date(now.getTime() - FOLLOW_UP_COOLDOWN_MS) } }] } },
+    },
+    { $set: { 'approvals.$.lastReminderAt': now } },
+  );
+  if (!claimed.modifiedCount) {
+    const next = step.lastReminderAt ? new Date(step.lastReminderAt.getTime() + FOLLOW_UP_COOLDOWN_MS) : undefined;
+    throw new ApiError(429, `A follow-up was sent recently. You can send another after ${next ? next.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : 'an hour'}.`);
+  }
+  if (!(await notifyFollowUp(pr._id.toString(), user.id, now))) {
+    await PurchaseRequisition.updateOne({ _id: pr._id, 'approvals.level': step.level }, { $set: { 'approvals.$.lastReminderAt': step.lastReminderAt ?? null } });
+    throw ApiError.unprocessable('There is no approver with an email address to send a follow-up to');
+  }
+  await PurchaseRequisition.updateOne({ _id: pr._id }, { $push: { history: { action: 'FOLLOW_UP_SENT', by: oid(user.id), at: now, remarks: `Follow-up sent to the level ${step.level} approver` } } });
+  res.json({ lastReminderAt: now, nextAt: new Date(now.getTime() + FOLLOW_UP_COOLDOWN_MS) });
+});
 
 export const rejectRequisition = asyncHandler(async (req, res) => {
   const user = currentUser(req);

@@ -31,6 +31,7 @@ router.post('/:id/submit', requester, notifyAfter('requisition'), ctrl.submitReq
 
 // Department HOD / Admin actions
 router.post('/:id/approve', approvers, validate(remarksSchema), notifyAfter('requisition'), ctrl.approveRequisition);
+router.post('/:id/follow-up', authorize(ROLES.REQUESTER, ROLES.PROCUREMENT), ctrl.sendFollowUp);
 router.post('/:id/reject', approvers, validate(requiredRemarksSchema), notifyAfter('requisition'), ctrl.rejectRequisition);
 router.post('/:id/ratify', authorize(ROLES.FINANCE), validate(ratifySchema), ctrl.ratifyEmergency);
 router.post('/:id/cancel', authorize(ROLES.HOD, ROLES.REQUESTER), validate(reasonSchema), ctrl.cancelRequisition);

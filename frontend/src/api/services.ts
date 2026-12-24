@@ -111,6 +111,7 @@ export const requisitionApi = {
   update: (id: string, body: { title: string; department: string; justification?: string; priority: string; items: PrItem[]; isEmergency?: boolean; emergencyReason?: string }) =>
     data<Requisition>(api.patch(`/requisitions/${id}`, body)),
   journey: (id: string) => data<JourneyTrack>(api.get(`/requisitions/${id}/journey`)),
+  followUp: (id: string) => data<{ lastReminderAt: string; nextAt: string }>(api.post(`/requisitions/${id}/follow-up`)),
   messages: (id: string) => data<PrMessage[]>(api.get(`/requisitions/${id}/messages`)),
   sendMessage: (id: string, text: string) => data<PrMessage>(api.post(`/requisitions/${id}/messages`, { text })),
   ratify: (id: string, decision: 'RATIFY' | 'REJECT', remarks?: string) => data<Requisition>(api.post(`/requisitions/${id}/ratify`, { decision, remarks })),

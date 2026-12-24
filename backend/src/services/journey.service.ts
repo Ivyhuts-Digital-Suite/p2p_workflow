@@ -17,7 +17,7 @@ import { Bid } from '../models/Bid';
 import { EmailMessage, IEmailMessage } from '../models/EmailMessage';
 import { Invoice, InvoiceDocument } from '../models/Invoice';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
-import { EMAIL_APPROVAL_REMARK, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
+import { EMAIL_APPROVAL_REMARK, FOLLOW_UP_COOLDOWN_MS, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
 import { User } from '../models/User';
 import { Payment, PaymentDocument } from '../models/Payment';
 import { RFQ, RfqDocument } from '../models/RFQ';
@@ -78,6 +78,8 @@ export interface JourneyStep {
   approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string };
   /** An emailed "Approved" reply that could not be applied, and why */
   replyNotice?: string;
+  /** On a waiting approval: when a follow-up was last emailed, and whether this person may send one (and from when) */
+  followUp?: { lastAt?: Date; canSend: boolean; nextAt?: Date };
 }
 
 export interface JourneyTrack {
@@ -636,7 +638,7 @@ export async function attachApprovals(tracks: JourneyTrack[], user: AuthUser): P
   const prIds = [...new Set(tracks.flatMap((t) => (t.prId ? [t.prId] : [])))].map((id) => new Types.ObjectId(id));
   if (!prIds.length) return tracks;
   const [prs, replies] = await Promise.all([
-    PurchaseRequisition.find({ _id: { $in: prIds } }).select('status approvals history'),
+    PurchaseRequisition.find({ _id: { $in: prIds } }).select('status requester approvals history'),
     EmailMessage.find({ direction: 'IN', 'workflowAction.kind': { $in: ['PR_APPROVAL', 'PR_REJECTION'] }, 'workflowAction.record': { $in: prIds } }).select('workflowAction').sort({ 'workflowAction.at': 1 }),
   ]);
   const names = new Map((await User.find({ _id: { $in: prs.flatMap((pr) => pr.approvals.flatMap((a) => (a.actedBy ? [a.actedBy] : []))) } }).select('name')).map((u) => [u._id.toString(), u.name]));
@@ -667,6 +669,10 @@ export async function attachApprovals(tracks: JourneyTrack[], user: AuthUser): P
       } else if (a.status === 'PENDING' && step.state === 'current') {
         const refused = [...mine].reverse().find((m) => m.workflowAction?.result === 'REFUSED' && (!submittedAt || m.workflowAction.at >= submittedAt));
         if (refused) step.replyNotice = `Email reply received but not applied: ${refused.workflowAction!.detail.replace(/^Not applied:\s*/i, '')}`;
+        // "Send follow-up": the requester of their own PR, Procurement and Admin
+        const canSend = user.role === ROLES.PROCUREMENT || user.role === ROLES.ADMIN || (user.role === ROLES.REQUESTER && pr.requester?.toString() === user.id);
+        const lastAt = a.lastReminderAt ?? undefined;
+        if (canSend || lastAt) step.followUp = { canSend, lastAt, nextAt: lastAt ? new Date(lastAt.getTime() + FOLLOW_UP_COOLDOWN_MS) : undefined };
       }
       steps[index] = step;
     }

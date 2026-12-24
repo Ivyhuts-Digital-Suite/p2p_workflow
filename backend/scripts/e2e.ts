@@ -2116,6 +2116,27 @@ async function main() {
         check('reject: the card shows rejected via email reply, by whom, when and why', reqRej?.approval?.decision === 'rejected' && reqRej.approval.source === 'email' && reqRej.approval.by === hodUser.name && reqRej.approval.reason === 'over budget this quarter' && !reqRej.approval.emailId, reqRej);
         check('reject: Auditors get a link to the rejecting reply', (await rejStep('auditor'))?.approval?.emailId === String((await saved(no))!._id));
 
+        // "Send follow-up" on a waiting approval: Requester, Procurement and Admin, once an hour
+        const nudgePr = await raisePr('Follow-up PR', 'GOODS', 1, 10);
+        await settled();
+        const hodStepOf = async (who: string, id = nudgePr._id) => ((await call('GET', `/requisitions/${id}/journey`, t[who])).body.steps ?? []).find((st: { label: string }) => st.label === 'HOD approval');
+        check('follow-up: offered to the requester and Admin on the waiting approval, not to the HOD', (await hodStepOf('requester'))?.followUp?.canSend === true && (await hodStepOf('admin'))?.followUp?.canSend === true && !(await hodStepOf('hod.it'))?.followUp);
+        check('follow-up: the HOD and vendors cannot send one', (await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t['hod.it'])).status === 403 && (await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.vendor1)).status === 403);
+        const nudge = await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.requester);
+        const reminder = await EmailMessage.findOne({ event: 'pr.approval', 'links.purchaseRequisition': nudgePr._id, dedupeKey: /:reminder:/ });
+        check('follow-up: sends the approver a reminder with both reply options', nudge.status === 200 && reminder?.sendStatus === 'SENT' && reminder.subject.startsWith('Reminder:') && reminder.to.some((a) => a.email === 'hod.it@p2p.local') && /Why you're getting this: This is a reminder/.test(reminder.bodyText) && reminder.bodyText.includes('"Reject: <your reason>"'), { status: nudge.status, body: nudge.body, reminder: reminder?.subject });
+        const again2 = await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.procurement);
+        check('follow-up: a second one within the hour is blocked', again2.status === 429 && /sent recently/.test(again2.body.message ?? '') && (await EmailMessage.countDocuments({ 'links.purchaseRequisition': nudgePr._id, dedupeKey: /:reminder:/ })) === 1, again2.body);
+        const loggedStep = await hodStepOf('hod.it');
+        check('follow-up: the card shows when it was sent, to everyone', !!loggedStep?.followUp?.lastAt && loggedStep.followUp.canSend === false && !!(await hodStepOf('admin'))?.followUp?.nextAt, loggedStep?.followUp);
+        await PurchaseRequisition.updateOne({ _id: nudgePr._id }, { $set: { 'approvals.0.lastReminderAt': new Date(Date.now() - 61 * 60_000) } });
+        check('follow-up: allowed again after the hour, and Procurement can send it', (await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.procurement)).status === 200);
+        const viaReminder = deliver({ subject: `Re: ${reminder!.subject}`, inReplyTo: reminder!.messageIdHeader, from: 'IT HOD <hod.it@p2p.local>', body: 'Approved', verified: true });
+        await sync();
+        check('follow-up: "Approved" in reply to the reminder approves', (await PurchaseRequisition.findById(nudgePr._id))?.status === 'APPROVED' && (await saved(viaReminder))?.workflowAction?.result === 'APPLIED');
+        check('follow-up: gone once approved, and refused', !(await hodStepOf('admin'))?.followUp && (await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.procurement)).status === 422);
+        check('follow-up: gone once rejected, and refused', !((await call('GET', `/requisitions/${rejectPr._id}/journey`, t.procurement)).body.steps ?? []).some((st: { followUp?: unknown }) => st.followUp) && (await call('POST', `/requisitions/${rejectPr._id}/follow-up`, t.requester)).status === 422);
+
         // Bidding closes by itself when its time is up
         const shortPr = await approvedPr('Auto close PR', 'GOODS', 1, 10);
         const shortRfq = await publishedRfq('Auto close RFQ', shortPr._id, { closeAt: new Date(Date.now() + 1500).toISOString() });
@@ -2190,7 +2211,7 @@ async function main() {
       check('company mailbox: Procurement still sees the approval request under Sent (Gmail\u2019s direction)', (await outIds('procurement')).includes(String(prApproval._id)) && !(await inIds('procurement')).includes(String(prApproval._id)));
       check('mail: the list says which view it is', (await list('', 'procurement')).body.view === 'company' && (await list('', 'auditor')).body.view === 'company' && (await list('', 'requester')).body.view === 'personal' && (await list('', 'finance')).body.view === 'personal');
       check('mail: another department\u2019s HOD cannot read the PO reply', !ids(await list('?direction=IN', 'hod.ops')).includes(String(replied!._id)) && (await call('GET', `/mail/${replied!._id}`, t['hod.ops'])).status === 404);
-      check('mail: the HOD of the PR\u2019s department can', ids(await list('?direction=IN', 'hod.it')).includes(String(replied!._id)));
+      check('mail: the HOD of the PR\u2019s department can', (await inIds('hod.it')).includes(String(replied!._id)));
       check('mail: the requester cannot change mail', (await call('POST', `/mail/${replied!._id}/status`, t.requester, { status: 'REVIEWED' })).status === 403);
 
       // Sent by me and to me: Received only
@@ -2218,7 +2239,7 @@ async function main() {
       // The badge counts exactly the Received tab's unread mail, and "mark all read" clears that same set
       for (const who of ['requester', 'hod.it', 'finance', 'store', 'procurement']) {
         const c = await counts(who);
-        const sentUnread = ((await list('?direction=OUT&unread=1', who)).body.items as { sendStatus: string }[]).filter((m) => m.sendStatus === 'SENT').length;
+        const sentUnread = (await Promise.all([1, 2, 3, 4].map((page) => list(`?direction=OUT&unread=1&page=${page}`, who)))).flatMap((r) => r.body.items as { sendStatus: string }[]).filter((m) => m.sendStatus === 'SENT').length;
         check(`my mail: ${who}\u2019s badges match their tabs`, c.received === (await list('?direction=IN&unread=1&work=1', who)).body.total && c.sent === sentUnread, [c, sentUnread]);
       }
       check('my mail: the HOD\u2019s Received badge counts the approval request', (await counts('hod.it')).received >= 1);
@@ -2263,6 +2284,9 @@ async function main() {
       // No department, no HOD: never every HOD in the hospital
       const { PurchaseRequisition } = await import('../src/models/PurchaseRequisition');
       const orphan = (await call('POST', '/requisitions', t.requester, { department: it._id, title: 'Orphan PR', priority: 'LOW', items: [{ description: 'Pens', quantity: 1, uom: 'EA', estimatedUnitPrice: 10 }] })).body;
+      // Creating it already emailed its HOD (after the response): wait for that, then start again without a department
+      await settled();
+      await EmailMessage.deleteMany({ 'links.purchaseRequisition': orphan._id });
       await PurchaseRequisition.collection.updateOne({ _id: new Types.ObjectId(String(orphan._id)) }, { $set: { status: 'SUBMITTED' }, $unset: { department: '' } });
       await notifyRecord('requisition', String(orphan._id));
       check('hod: a PR with no department emails no HOD at all', (await EmailMessage.countDocuments({ 'links.purchaseRequisition': orphan._id, event: 'pr.approval' })) === 0);

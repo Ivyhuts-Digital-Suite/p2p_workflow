@@ -960,3 +960,12 @@ Let an approver reject a PR by replying to the `pr.approval` email, mirroring th
 6. The requester gets the existing `pr.rejected` email with the reason.
 
 Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 87: "Send follow-up" on a waiting PR approval
+
+Add a **Send follow-up** button on the Journey card's current pending approval step (HOD or any later level), visible only to the Requester, Procurement and Admin, and hidden once the step is approved or rejected:
+1. It emails the waiting approver the same plain-language `pr.approval` email, with the subject starting `Reminder:`. Replying `Approved` or `Reject: <reason>` to it still works.
+2. Allow one per step per hour, show `Follow-up sent · <date, time>` on the card, and record it on the PR.
+3. Test sending one, the cooldown, and that it is gone after approval or rejection.
+
+Then typecheck, build and e2e, and commit and push to `main`.

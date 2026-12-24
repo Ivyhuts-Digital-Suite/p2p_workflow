@@ -732,6 +732,28 @@ export async function notifyReplyRefused(messageId: Types.ObjectId, prId: string
   }
 }
 
+/**
+ * A follow-up to the approver a requisition is waiting on: the approval email again, marked as a reminder. It is a
+ * `pr.approval` email, so an "Approved" or "Reject: <reason>" reply to it works the same. Returns false if there is
+ * nobody to send it to.
+ */
+export async function notifyFollowUp(prId: string, triggeredBy: string, at: Date): Promise<boolean> {
+  const ask = (await requisitionEmails(prId)).find((o) => o.event === 'pr.approval');
+  if (!ask) return false;
+  const id = await enqueue(
+    {
+      ...ask,
+      threadSubject: `Reminder: ${ask.threadSubject}`,
+      dedupeKey: `${ask.dedupeKey}:reminder:${at.getTime()}`,
+      template: { ...ask.template, heading: `Reminder: ${ask.template.heading.charAt(0).toLowerCase()}${ask.template.heading.slice(1)}`, why: `This is a reminder. ${ask.template.why}` },
+    },
+    triggeredBy,
+  );
+  if (!id) return false;
+  await drainOutbox(Date.now() + 10_000, [id]).catch(() => 0);
+  return true;
+}
+
 export const EMAIL_EVENTS = {
   requisition: requisitionEmails,
   rfq: rfqEmails,

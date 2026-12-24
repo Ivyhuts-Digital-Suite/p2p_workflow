@@ -108,6 +108,8 @@ export interface JourneyStep {
   approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string };
   /** An emailed "Approved" reply that could not be applied, and why */
   replyNotice?: string;
+  /** On a waiting approval: the last follow-up, and whether this person may send one (and from when) */
+  followUp?: { lastAt?: string; canSend: boolean; nextAt?: string };
 }
 
 export interface JourneyTrack {

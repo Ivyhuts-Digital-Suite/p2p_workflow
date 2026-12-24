@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isTransientError } from '../api/client';
-import { chatApi, journeyApi } from '../api/services';
+import { errorMessage, isTransientError } from '../api/client';
+import { chatApi, journeyApi, requisitionApi } from '../api/services';
 import { navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import { useMailCounts } from '../context/MailCountsContext';
@@ -9,7 +9,7 @@ import { useApi } from '../hooks/useApi';
 import type { ChatUnread, JourneyStep, JourneyTrack, PendingAt } from '../types';
 import { formatDate, formatDateTime, formatMoney } from '../utils/format';
 import { DocumentsPanel, RecordEmails } from './MailViews';
-import { Modal } from './overlays';
+import { Modal, toast } from './overlays';
 import { CHAT_READ_EVENT, PrChat, VendorChat } from './PrChat';
 import { Card, Empty, ErrorBanner, Stat } from './ui';
 
@@ -139,6 +139,39 @@ function ApprovalSource({ step, prId }: { step: JourneyStep; prId?: string }) {
   );
 }
 
+/** "Send follow-up" on a waiting approval, at most once an hour, and when the last one went. */
+function FollowUp({ step, prId }: { step: JourneyStep; prId?: string }) {
+  const [sent, setSent] = useState<{ lastAt?: string; nextAt?: string }>({});
+  const [busy, setBusy] = useState(false);
+  const f = step.followUp;
+  if (!f || !prId) return null;
+  const lastAt = sent.lastAt ?? f.lastAt;
+  const nextAt = sent.nextAt ?? f.nextAt;
+  const waiting = !!nextAt && new Date(nextAt).getTime() > Date.now();
+  const send = async () => {
+    setBusy(true);
+    try {
+      const r = await requisitionApi.followUp(prId);
+      setSent({ lastAt: r.lastReminderAt, nextAt: r.nextAt });
+      toast('Follow-up sent to the approver');
+    } catch (err) {
+      toast(errorMessage(err), 'info');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="step-detail">
+      {lastAt && <>Follow-up sent · {formatDateTime(lastAt)} </>}
+      {f.canSend && (
+        <button type="button" className="btn btn-sm" onClick={send} disabled={busy || waiting} title={waiting ? `You can send another after ${formatDateTime(nextAt!)}` : 'Email the approver a reminder'}>
+          {busy ? 'Sending…' : 'Send follow-up'}
+        </button>
+      )}
+    </span>
+  );
+}
+
 function Step({ step, prId }: { step: JourneyStep; prId?: string }) {
   return (
     <li className={`journey-step step-${step.state}`} title={`${step.label}: ${step.status}`}>
@@ -154,6 +187,7 @@ function Step({ step, prId }: { step: JourneyStep; prId?: string }) {
         )}
         <ApprovalSource step={step} prId={prId} />
         {step.replyNotice && <span className="step-detail step-warning">{step.replyNotice}</span>}
+        {step.state === 'current' && <FollowUp step={step} prId={prId} />}
         {step.emails?.map((e) => (
           <span key={e.to} className="step-email" title={`Workflow email, last sent ${formatDateTime(e.at)}`}>
             ✉ Email sent to {emailRecipients(e)} · {formatDate(e.at)}
