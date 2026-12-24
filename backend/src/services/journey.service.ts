@@ -15,6 +15,7 @@ import {
 } from '../constants/status';
 import { Bid } from '../models/Bid';
 import { EmailMessage, IEmailMessage } from '../models/EmailMessage';
+import { invoiceEmailsByPo } from './emailGuide.service';
 import { Invoice, InvoiceDocument } from '../models/Invoice';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
 import { EMAIL_APPROVAL_REMARK, FOLLOW_UP_COOLDOWN_MS, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
@@ -84,6 +85,8 @@ export interface JourneyStep {
   deadline?: StepDeadline;
   /** Workflow emails sent at this step, by who they went to ("the vendor", "HOD") */
   emails?: StepEmail[];
+  /** On the Invoice step: when the vendor's final invoice came in by email */
+  invoiceEmailAt?: Date;
   /** How, by whom and when a requisition approval was given. `emailId` (the reply) is sent to Auditors only. */
   approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** An emailed "Approved" reply that could not be applied, and why */
@@ -509,7 +512,8 @@ export async function trackForRequisition(pr: PurchaseRequisitionDocument, user:
   const bids = !po && rfq ? (await liveBidCounts([rfq._id])).get(rfq._id.toString()) ?? 0 : 0;
   const track = po ? poTrack(po, pr, rfq ?? undefined, (await loadPoRecords([po]))(po), at, user) : prTrack(pr, rfq ?? undefined, at, user, bids);
   const [shown] = await attachApprovals([track], user).catch(() => [track]);
-  return (await attachEmailCounts([shown], user).catch(() => [shown]))[0];
+  const [withInvoice] = await attachInvoiceEmails([shown]).catch(() => [shown]);
+  return (await attachEmailCounts([withInvoice], user).catch(() => [withInvoice]))[0];
 }
 
 async function internalTracks(user: AuthUser): Promise<JourneyTrack[]> {
@@ -780,7 +784,19 @@ export async function buildJourney(user: AuthUser) {
   // Breadcrumbs and counts are a nicety: a failure to load them never breaks the journey.
   const withApprovals = await attachApprovals(built, user).catch(() => built);
   const withEmails = await attachEmails(withApprovals, user).catch(() => withApprovals);
-  const tracks = await attachEmailCounts(withEmails, user).catch(() => withEmails);
+  const withInvoices = await attachInvoiceEmails(withEmails).catch(() => withEmails);
+  const tracks = await attachEmailCounts(withInvoices, user).catch(() => withInvoices);
   return { tracks, yourActions: tracks.filter((t) => t.yourAction).length };
 }
 
+
+/** "Invoice received via email" on a card's Invoice step, once an incoming email is filed as its PO's invoice */
+async function attachInvoiceEmails(tracks: JourneyTrack[]): Promise<JourneyTrack[]> {
+  const ids = tracks.flatMap((t) => (t.poId && Types.ObjectId.isValid(t.poId) ? [new Types.ObjectId(t.poId)] : []));
+  const byPo = await invoiceEmailsByPo(ids);
+  if (!byPo.size) return tracks;
+  return tracks.map((t) => {
+    const at = t.poId ? byPo.get(t.poId) : undefined;
+    return at ? { ...t, steps: t.steps.map((s) => (s.label === 'Invoice' ? { ...s, invoiceEmailAt: at } : s)) } : t;
+  });
+}

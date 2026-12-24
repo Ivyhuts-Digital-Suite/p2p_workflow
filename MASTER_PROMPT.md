@@ -1013,3 +1013,7 @@ Then typecheck, build and e2e, and commit and push to `main`.
 ## Phase 91: Readable OCR auto-fill highlight on the dark theme
 
 After `pulse invoice.png` was uploaded to Submit Invoice, OCR worked ("Auto-filled via OCR (6 fields)", total ₹17.70). But the fields it filled (Invoice number, Invoice date, Qty billed, Unit price, GST %, Invoice total as printed) and the "Auto-filled via OCR" badge had a solid white background behind light text, so the values could not be read. Replace it with a subtle amber tint, an amber border and high-contrast text. Check the GRN and quote forms too, since they share the same classes. Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 92: "Invoice received via email" badge
+
+When a vendor emails an invoice with the Pulse Save mailbox in CC, and the mailbox sync links it to a PO with Document = Invoice, show a small "Invoice received via email" badge on the vendor's PO row and on the Journey card. Keep the Submit Invoice button available for when Finance still needs the structured form. Then typecheck, build and e2e, and commit and push to `main`.

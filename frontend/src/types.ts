@@ -132,6 +132,8 @@ export interface JourneyStep {
   deadline?: { label: 'Ends' | 'Closed'; at: string };
   /** Workflow emails at this step: sent, still on their way, or failed */
   emails?: { to: string; count: number; at: string; what?: string; state?: 'sent' | 'sending' | 'failed' }[];
+  /** On the Invoice step: when the vendor's final invoice came in by email */
+  invoiceEmailAt?: string;
   /** How, by whom and when a requisition approval was given; `emailId` (the reply) only for Auditors */
   approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** Admin only, on the current approval or sign-off: what "Do it myself" acts on */
@@ -472,6 +474,8 @@ export interface PurchaseOrder {
   updatedAt: string;
   /** Total of booked and paid invoices */
   invoicedAmount: number;
+  /** When the vendor's final invoice came in by email (filed as Document = Invoice) */
+  invoiceEmailAt?: string | null;
   paidAmount: number;
   /** The vendor can still invoice part of this PO */
   canInvoice?: boolean;

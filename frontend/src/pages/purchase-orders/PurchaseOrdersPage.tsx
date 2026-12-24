@@ -225,6 +225,7 @@ export function PurchaseOrdersPage() {
                       {po.poNumber}
                     </button>
                     {po.isEmergency && <div><span className="badge badge-red">EMERGENCY</span></div>}
+                    {po.invoiceEmailAt && <div><span className="email-badge" title={`Filed from the mailbox ${formatDate(po.invoiceEmailAt)}`}>Invoice received via email</span></div>}
                   </td>
                   <td>
                     {po.vendor?.companyName}

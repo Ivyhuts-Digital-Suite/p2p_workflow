@@ -2251,6 +2251,14 @@ async function main() {
         await User.updateOne({ _id: procUser._id }, { $set: { doaLimit: ownLimit } });
         await User.deleteMany({ _id: { $in: [buyerA._id, buyerB._id] } });
 
+        // Phase 92: the vendor sees "Invoice received via email" on the PO row and the card; Submit Invoice stays
+        const vendorRow = ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(docFlow.po._id));
+        check('invoice by email: the vendor’s PO row says it was received', !!vendorRow?.invoiceEmailAt && vendorRow.canInvoice === true, { at: vendorRow?.invoiceEmailAt, canInvoice: vendorRow?.canInvoice });
+        const invoiceStep = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body.steps.find((st: any) => st.label === 'Invoice');
+        check('invoice by email: the journey card’s Invoice step says so', !!invoiceStep?.invoiceEmailAt, invoiceStep);
+        const otherRow = ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(flow.po._id));
+        check('invoice by email: a PO with no emailed invoice shows nothing', !!otherRow && !otherRow.invoiceEmailAt, otherRow?.invoiceEmailAt);
+
         // Phase 90: "Email instead?" — the real addresses, the mailbox in CC, and a subject the rules recognise
         const financeEmail = (await User.findOne({ role: 'FINANCE' }))!.email;
         const invoiceGuide = await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=invoice`, t.vendor1);

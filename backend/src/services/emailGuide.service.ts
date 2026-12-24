@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { ROLES } from '../constants/roles';
+import { EmailMessage } from '../models/EmailMessage';
 import { User } from '../models/User';
 import { Vendor } from '../models/Vendor';
 import { loadSettings } from './integrations.service';
@@ -42,4 +43,22 @@ export async function emailGuide(kind: GuideKind, po: GuidePo): Promise<EmailGui
 export function guideLine(what: string, g: EmailGuide, extra = ''): string | null {
   if (!g.cc || !g.to.length) return null;
   return `How to send by email: ${what} To: ${g.to.join(', ')} · CC: ${g.cc} · Subject: ${g.subject}.${extra ? ` ${extra}` : ''}`;
+}
+
+/**
+ * POs whose final invoice came in by email (an incoming email filed as Document = Invoice), with when it was filed.
+ * Shown as "Invoice received via email"; the Submit Invoice form stays available for the structured entry.
+ */
+export async function invoiceEmailsByPo(poIds: Types.ObjectId[]): Promise<Map<string, Date>> {
+  if (!poIds.length) return new Map();
+  const found = await EmailMessage.find({ direction: 'IN', 'document.type': 'INVOICE', 'document.purchaseOrder': { $in: poIds } })
+    .select('document')
+    .sort({ 'document.at': 1 })
+    .limit(500);
+  const byPo = new Map<string, Date>();
+  for (const m of found) {
+    const id = m.document?.purchaseOrder?.toString();
+    if (id && !byPo.has(id)) byPo.set(id, m.document!.at);
+  }
+  return byPo;
 }
