@@ -111,7 +111,34 @@ function DocumentsButton({ track }: { track: JourneyTrack }) {
   );
 }
 
-function Step({ step }: { step: JourneyStep }) {
+/** "Approved via email reply by Dr. Rao · 24 Dec 2026, 10:42". For Auditors "via email reply" opens that reply. */
+function ApprovalSource({ step, prId }: { step: JourneyStep; prId?: string }) {
+  const [open, setOpen] = useState(false);
+  const a = step.approval;
+  if (!a) return null;
+  const how =
+    a.source === 'email' && a.emailId && prId ? (
+      <button type="button" className="link-btn" onClick={() => setOpen(true)} title="Open the reply that approved it">
+        via email reply
+      </button>
+    ) : a.source === 'email' ? (
+      'via email reply'
+    ) : (
+      'in portal'
+    );
+  return (
+    <span className="step-detail">
+      Approved {how} by {a.by} · {formatDateTime(a.at)}
+      {open && (
+        <Modal title="Approval email" onClose={() => setOpen(false)} wide>
+          <RecordEmails ids={{ pr: prId }} focus={a.emailId} />
+        </Modal>
+      )}
+    </span>
+  );
+}
+
+function Step({ step, prId }: { step: JourneyStep; prId?: string }) {
   return (
     <li className={`journey-step step-${step.state}`} title={`${step.label}: ${step.status}`}>
       <span className="step-dot" aria-hidden="true">
@@ -124,6 +151,8 @@ function Step({ step }: { step: JourneyStep }) {
         {(step.detail || step.deadline) && (
           <span className="step-detail">{[step.detail, step.deadline && `${step.deadline.label} ${formatDate(step.deadline.at)}`].filter(Boolean).join(' · ')}</span>
         )}
+        <ApprovalSource step={step} prId={prId} />
+        {step.replyNotice && <span className="step-detail step-warning">{step.replyNotice}</span>}
         {step.emails?.map((e) => (
           <span key={e.to} className="step-email" title={`Workflow email, last sent ${formatDateTime(e.at)}`}>
             ✉ Email sent to {emailRecipients(e)} · {formatDate(e.at)}
@@ -343,12 +372,12 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
               <span className="journey-stage-label">{stage.group}</span>
               <ol className="journey-stage-steps">
                 {stage.steps.map((step) => (
-                  <Step key={step.label} step={step} />
+                  <Step key={step.label} step={step} prId={track.prId} />
                 ))}
               </ol>
             </li>
           ) : (
-            <Step key={index} step={stage.steps[0]} />
+            <Step key={index} step={stage.steps[0]} prId={track.prId} />
           ),
         )}
       </ol>

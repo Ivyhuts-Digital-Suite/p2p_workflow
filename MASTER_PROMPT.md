@@ -932,3 +932,19 @@ Audit the app for every place users share a document link or could upload a file
 1. A reusable backend upload helper using the connected Drive (the same one as GRN photos and email attachments), filing under "Pulse Save Documents" in subfolders such as `Vendor Documents`, `PR Attachments` and `PO-GRN-Invoices`. Allow pdf, png, jpg, jpeg and webp up to about 5 MB, store the Drive file id or view link on the record, and give a clear error if Drive is not connected.
 2. A reusable Choose File control (`.pdf,.png,.jpg,.jpeg,.webp`) wherever there is a document or copy URL field or a "files can't be uploaded here yet" note. Keep the URL input as an alternative (either a file or a link), update the outdated text, show the chosen filename and an uploading state, and let the authorised roles (Requester, HOD, Procurement, Store, Finance, Admin, Vendor) open the files from the lists and detail views.
 3. Don't change existing workflows or break URL-based records. Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 85: Show how approvals happened, cut FYI emails, plain-language email wording
+
+First a read-only audit and proposal (Journey card approval labels, every outgoing email trigger, email wording, edge cases). Then, with these decisions:
+- Remove the "PR approved" email to the requester (#2).
+- Email the vendor about a GRN (#10) only when something is rejected or short-received.
+- For a refused "Approved" reply, show `Email reply received but not applied: <reason>` on the Journey card AND send the approver a short reply explaining why.
+- Keep the award email (#6) and the PO email (#8) separate.
+
+Required changes only:
+1. A `source` field (`email` | `portal`) on each PR approval step, backfilled from the "Approved by email reply" remark.
+2. Completed Journey steps show how, who and when for every role except Vendor (`Approved via email reply by <Name> · <date/time>` or `Approved in portal`). File `pr.ready` under the final approval step instead of "RFQ published".
+3. Plain, layman-friendly email templates with "Why you're getting this" and "What you need to do" at the top. Send one email when the documents email (#9) and the invoice-received email (#11) apply to the same PO.
+4. For Auditors, link "via email reply" to that email in the thread.
+
+Keep it minimal, run typecheck, build and e2e, then commit and push to `main`.

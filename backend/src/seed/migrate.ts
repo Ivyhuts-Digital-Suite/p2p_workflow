@@ -3,7 +3,7 @@ import { MASTER_ROLES, ROLES } from '../constants/roles';
 import { PO_STATUS, RFQ_STATUS } from '../constants/status';
 import { Bid } from '../models/Bid';
 import { PurchaseOrder } from '../models/PurchaseOrder';
-import { PurchaseRequisition } from '../models/PurchaseRequisition';
+import { EMAIL_APPROVAL_REMARK, PurchaseRequisition } from '../models/PurchaseRequisition';
 import { RFQ } from '../models/RFQ';
 import { User } from '../models/User';
 import { evaluateRfqBids } from '../services/bidEvaluation.service';
@@ -53,6 +53,18 @@ export async function migrateDatabase(): Promise<void> {
     const po = await PurchaseOrder.findOne({ rfq: rfq._id, status: { $ne: PO_STATUS.CANCELLED } }).select('_id');
     if (po) await RFQ.updateOne({ _id: rfq._id }, { purchaseOrder: po._id });
   }
+
+  // Approval steps from before the source was recorded: an emailed reply left its remark, anything else was the portal.
+  await PurchaseRequisition.updateMany(
+    { approvals: { $elemMatch: { remarks: EMAIL_APPROVAL_REMARK, source: { $exists: false } } } },
+    { $set: { 'approvals.$[e].source': 'email' } },
+    { arrayFilters: [{ 'e.remarks': EMAIL_APPROVAL_REMARK, 'e.source': { $exists: false } }] },
+  );
+  await PurchaseRequisition.updateMany(
+    { approvals: { $elemMatch: { actedAt: { $exists: true }, source: { $exists: false } } } },
+    { $set: { 'approvals.$[e].source': 'portal' } },
+    { arrayFilters: [{ 'e.actedAt': { $exists: true }, 'e.source': { $exists: false } }] },
+  );
 
   try {
     await ensureUserIndexes();

@@ -256,7 +256,7 @@ export const submitRequisition = asyncHandler(async (req, res) => {
  * their department, segregation of duties, the budget). The last step commits the budget and approves the PR.
  * Used by the Approve button and by an approver's emailed "Approved" reply.
  */
-export async function approvePrAs(pr: PurchaseRequisitionDocument, user: AuthUser, remarks?: string): Promise<PurchaseRequisitionDocument> {
+export async function approvePrAs(pr: PurchaseRequisitionDocument, user: AuthUser, remarks?: string, source: 'email' | 'portal' = 'portal'): Promise<PurchaseRequisitionDocument> {
   assertStatus(pr, [PR_STATUS.SUBMITTED]);
   // A PR submitted before chains existed has none yet.
   if (!pr.approvals.length) pr.set('approvals', await approvalChain(pr));
@@ -266,6 +266,7 @@ export async function approvePrAs(pr: PurchaseRequisitionDocument, user: AuthUse
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
   step.remarks = remarks;
+  step.source = source;
 
   if (pr.approvals.some((a) => a.status === APPROVAL_STATUS.PENDING)) {
     audit(pr, `APPROVED_L${step.level}`, user, remarks);
@@ -309,6 +310,7 @@ export const rejectRequisition = asyncHandler(async (req, res) => {
   if (!pr.approvals.length) pr.set('approvals', await approvalChain(pr));
   const step = assertCanActOnStep(pr, user);
   step.status = APPROVAL_STATUS.REJECTED;
+  step.source = 'portal';
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
   step.remarks = req.body.remarks;

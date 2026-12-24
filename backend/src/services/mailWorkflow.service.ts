@@ -3,7 +3,7 @@ import { ROLES, Role } from '../constants/roles';
 import { APPROVAL_STATUS, PO_STATUS, PR_STATUS } from '../constants/status';
 import { DOCUMENT_TYPES, DocumentType, EmailMessage, EmailMessageDocument, IEmailMessage } from '../models/EmailMessage';
 import { PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
-import { PurchaseRequisition } from '../models/PurchaseRequisition';
+import { EMAIL_APPROVAL_REMARK, PurchaseRequisition } from '../models/PurchaseRequisition';
 import { User } from '../models/User';
 import { Vendor } from '../models/Vendor';
 import { approvePrAs } from '../modules/requisition/requisition.controller';
@@ -11,7 +11,7 @@ import { AuthUser } from '../types/auth';
 import { loadSettings } from './integrations.service';
 import { resolveDocument } from './mailMatch.service';
 import { documentNumbers } from './mailParse';
-import { notifyRecord } from './notify.service';
+import { notifyRecord, notifyReplyRefused } from './notify.service';
 
 /*
  * What incoming email does to the workflow, after it is saved and linked:
@@ -96,7 +96,7 @@ export async function applyEmailApproval(message: EmailMessageDocument): Promise
   else if (String(currentRound) !== round || String(pending.level) !== level) action = refuse('Not applied: this replies to an older approval request (the requisition changed since)', user._id);
   else {
     try {
-      await approvePrAs(pr, authUserOf(user), 'Approved by email reply');
+      await approvePrAs(pr, authUserOf(user), EMAIL_APPROVAL_REMARK, 'email');
       action = { kind: 'PR_APPROVAL', result: 'APPLIED', detail: `Approved ${pr.prNumber} as ${user.name}`, record: pr._id, by: user._id, at: new Date() };
     } catch (err) {
       action = refuse(`Not applied: ${(err as Error).message}`, user._id);
@@ -106,6 +106,8 @@ export async function applyEmailApproval(message: EmailMessageDocument): Promise
   const claimed = await EmailMessage.updateOne({ _id: message._id, workflowAction: { $exists: false } }, { $set: { workflowAction: action } });
   message.workflowAction = action;
   if (claimed.modifiedCount && action.result === 'APPLIED') await notifyRecord('requisition', prId, user!._id.toString());
+  // A refused reply from a staff account is answered, so the approver knows to act in Pulse Save
+  if (claimed.modifiedCount && action.result === 'REFUSED' && user) await notifyReplyRefused(message._id, prId, user._id, action.detail);
   return action;
 }
 

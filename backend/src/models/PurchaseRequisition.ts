@@ -28,6 +28,9 @@ export interface IPrItem {
   itemType: ItemType;
 }
 
+/** The remark an emailed "Approved" reply leaves on the step it approves */
+export const EMAIL_APPROVAL_REMARK = 'Approved by email reply';
+
 export interface IPrApproval {
   level: number;
   role: Role;
@@ -35,6 +38,8 @@ export interface IPrApproval {
   actedBy?: Types.ObjectId;
   actedAt?: Date;
   remarks?: string;
+  /** How the step was taken: an emailed "Approved" reply, or in the portal */
+  source?: 'email' | 'portal';
 }
 
 export interface IAuditEntry {
@@ -104,6 +109,7 @@ const prApprovalSchema = new Schema<IPrApproval>(
     actedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     actedAt: Date,
     remarks: String,
+    source: { type: String, enum: ['email', 'portal'] },
   },
   { _id: false },
 );

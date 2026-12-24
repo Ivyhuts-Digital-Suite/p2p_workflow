@@ -104,6 +104,10 @@ export interface JourneyStep {
   deadline?: { label: 'Ends' | 'Closed'; at: string };
   /** Workflow emails sent at this step */
   emails?: { to: string; count: number; at: string }[];
+  /** How, by whom and when a requisition approval was given; `emailId` (the reply) only for Auditors */
+  approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string };
+  /** An emailed "Approved" reply that could not be applied, and why */
+  replyNotice?: string;
 }
 
 export interface JourneyTrack {

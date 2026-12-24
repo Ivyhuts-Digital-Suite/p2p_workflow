@@ -192,9 +192,10 @@ export function MessageBody({ message, children }: { message: MailMessage; child
  * The email thread behind one journey card: every Received and Sent email on its PR, RFQ or PO that the viewer may
  * see (the server applies the same Mailbox scope), oldest first. Opening one shows it in full and marks it read.
  */
-export function RecordEmails({ ids, onRead }: { ids: { pr?: string; rfq?: string; po?: string }; onRead?: () => void }) {
+export function RecordEmails({ ids, onRead, focus }: { ids: { pr?: string; rfq?: string; po?: string }; onRead?: () => void; focus?: string }) {
   const { data, error } = useApi(() => mailApi.forRecord(ids), [ids.pr, ids.rfq, ids.po]);
-  const [open, setOpen] = useState<string | null>(null);
+  // `focus` opens one email straight away, such as the reply that approved a requisition
+  const [open, setOpen] = useState<string | null>(focus ?? null);
   // Read here since the list loaded: shown as read straight away
   const [read, setRead] = useState<Set<string>>(() => new Set());
   if (error) return <ErrorBanner message={error} />;

@@ -93,6 +93,10 @@ export function buildMime(opts: { from: IMailAddress; to: IMailAddress[]; subjec
 
 interface Template {
   heading: string;
+  /** Why this person is getting it, in plain words: shown first */
+  why: string;
+  /** What they need to do next, or that nothing is needed */
+  todo: string;
   lines: string[];
   /** A path in the app, such as /purchase-orders */
   path?: string;
@@ -110,11 +114,18 @@ export function footerFor(audience: 'VENDOR' | 'INTERNAL', threadKey: string, ev
   return `This is an automatic message from Pulse Save. Approve or reject in Pulse Save: replies don't change the ${record}.`;
 }
 
+const WHY = "Why you're getting this";
+const TODO = 'What you need to do';
+const NO_ACTION = 'Nothing. This is for your records.';
+
 function render(t: Template, footer: string) {
+  const top = [`${WHY}: ${t.why}`, `${TODO}: ${t.todo}`];
   const url = t.path && env.publicAppUrl ? `${env.publicAppUrl}${t.path}` : undefined;
-  const text = [t.heading, '', ...t.lines, ...(url ? ['', `Open in Pulse Save: ${url}`] : []), '', footer].join('\n');
+  const text = [t.heading, '', ...top, '', ...t.lines, ...(url ? ['', `Open in Pulse Save: ${url}`] : []), '', footer].join('\n');
   const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f1630;line-height:1.5">
 <h2 style="color:#4b2a7a;margin:0 0 12px">${escapeHtml(t.heading)}</h2>
+<p style="margin:0 0 8px"><strong>${WHY}:</strong> ${escapeHtml(t.why)}</p>
+<p style="margin:0 0 16px"><strong>${TODO}:</strong> ${escapeHtml(t.todo)}</p>
 ${t.lines.map((l) => (l ? `<p style="margin:0 0 8px">${escapeHtml(l)}</p>` : '<br>')).join('\n')}
 ${url ? `<p style="margin:16px 0"><a href="${escapeHtml(url)}" style="background:#f5c542;color:#1a0d2a;padding:8px 14px;border-radius:6px;text-decoration:none;font-weight:bold">Open in Pulse Save</a></p>` : ''}
 <p style="color:#777;font-size:12px;margin-top:20px">${escapeHtml(footer)}</p>
@@ -164,7 +175,7 @@ async function enqueue(out: Outgoing, triggeredBy?: string, attachmentKeys: stri
       from: { name: env.emailFromName, email: settings.gmailEmail ?? '' },
       to,
       subject: out.threadSubject,
-      snippet: `${out.template.heading}: ${out.template.lines.join(' ')}`.slice(0, 300),
+      snippet: `${out.template.heading}: ${out.template.why} ${out.template.todo}`.slice(0, 300),
       bodyText: text,
       bodyHtml: html,
       receivedAt: new Date(),
@@ -346,6 +357,7 @@ async function requisitionEmails(id: string): Promise<Outgoing[]> {
   const rounds = (action: string) => pr.history.filter((h) => h.action === action).length;
   const submitted = rounds('SUBMITTED');
   const out: Outgoing[] = [];
+  const requester = (await User.findById(pr.requester).select('name'))?.name ?? 'A colleague';
   if (pr.status === PR_STATUS.SUBMITTED) {
     const chain = pr.approvals?.length ? pr.approvals : [{ level: 1, role: ROLES.HOD, status: 'PENDING' }];
     const next = chain.find((a) => a.status === 'PENDING');
@@ -359,14 +371,10 @@ async function requisitionEmails(id: string): Promise<Outgoing[]> {
         dedupeKey: `pr.approval:${pr._id}:${submitted}:${next.level}`,
         links,
         template: {
-          heading: `Requisition ${pr.prNumber} needs your approval`,
-          lines: [
-            `Title: ${pr.title}`,
-            `Estimated value: ${formatMoney(pr.totalEstimate)}`,
-            `Priority: ${pr.priority}`,
-            pr.neededBy ? `Needed by: ${dateText(pr.neededBy)}` : '',
-            'To approve without signing in, reply to this email with the word "Approved".',
-          ].filter(Boolean),
+          heading: `Your approval is needed for ${pr.prNumber}`,
+          why: `${requester} asked to buy "${pr.title}" (about ${formatMoney(pr.totalEstimate)}), and you are the ${approvalLabel(next.role).replace(' approval', '')} approver.`,
+          todo: 'Reply to this email with the word "Approved", or open Pulse Save to approve, or to reject with a comment.',
+          lines: [`Requisition: ${pr.prNumber}`, `Priority: ${pr.priority}`, pr.neededBy ? `Needed by: ${dateText(pr.neededBy)}` : ''].filter(Boolean),
           path: '/requisitions',
         },
       });
@@ -374,25 +382,22 @@ async function requisitionEmails(id: string): Promise<Outgoing[]> {
   }
   if (pr.status === PR_STATUS.APPROVED) {
     const last = [...(pr.approvals ?? [])].reverse().find((a) => a.status === 'APPROVED');
-    out.push({
-      ...thread,
-      event: 'pr.approved',
-      journeyStep: last ? approvalLabel(last.role) : 'HOD approval',
-      audienceLabel: 'the requester',
-      to: await person(pr.requester),
-      dedupeKey: `pr.approved:${pr._id}:${submitted}`,
-      links,
-      template: { heading: `Requisition ${pr.prNumber} is approved`, lines: [`Title: ${pr.title}`, 'Procurement will now source it.'], path: '/requisitions' },
-    });
+    // The requester is not emailed: the PR's status and journey card show the approval.
     out.push({
       ...thread,
       event: 'pr.ready',
-      journeyStep: 'RFQ published',
+      journeyStep: last ? approvalLabel(last.role) : 'HOD approval',
       audienceLabel: 'Procurement',
       to: await staff(ROLES.PROCUREMENT),
       dedupeKey: `pr.ready:${pr._id}:${submitted}`,
       links,
-      template: { heading: `Requisition ${pr.prNumber} is ready for sourcing`, lines: [`Title: ${pr.title}`, `Estimated value: ${formatMoney(pr.totalEstimate)}`], path: '/requisitions' },
+      template: {
+        heading: `${pr.prNumber} is approved and ready for sourcing`,
+        why: `${requester}'s request for "${pr.title}" has been fully approved${last?.source === 'email' ? ' (by email reply)' : ''}.`,
+        todo: 'Raise an RFQ, or an emergency purchase, for it in Pulse Save.',
+        lines: [`Requisition: ${pr.prNumber}`, `Estimated value: ${formatMoney(pr.totalEstimate)}`],
+        path: '/requisitions',
+      },
     });
   }
   if (pr.status === PR_STATUS.REJECTED) {
@@ -405,7 +410,13 @@ async function requisitionEmails(id: string): Promise<Outgoing[]> {
       to: await person(pr.requester),
       dedupeKey: `pr.rejected:${pr._id}:${rounds('REJECTED')}`,
       links,
-      template: { heading: `Requisition ${pr.prNumber} was sent back`, lines: [`Title: ${pr.title}`, rejected?.remarks ? `Reason: ${rejected.remarks}` : '', 'Revise it and submit it again.'].filter(Boolean), path: '/requisitions' },
+      template: {
+        heading: `${pr.prNumber} was sent back to you`,
+        why: `Your request for "${pr.title}" was not approved${rejected?.remarks ? `. Reason: ${rejected.remarks}` : '.'}`,
+        todo: 'Edit the requisition in Pulse Save and submit it again, or leave it if it is no longer needed.',
+        lines: [`Requisition: ${pr.prNumber}`],
+        path: '/requisitions',
+      },
     });
   }
   return out;
@@ -431,14 +442,10 @@ async function rfqEmails(id: string): Promise<Outgoing[]> {
     dedupeKey: `rfq.published:${rfq._id}:${vendor._id}`,
     links: { rfq: rfq._id, vendor: vendor._id, purchaseRequisition: null, purchaseOrder: null, invoice: null },
     template: {
-      heading: `Request for quotation ${rfq.rfqNumber}`,
-      lines: [
-        `Dear ${vendor.contactPerson || vendor.companyName},`,
-        `You are invited to quote for: ${rfq.title}`,
-        ...rfq.items.slice(0, 15).map((i) => `• ${i.title || i.description}: ${i.quantity} ${i.uom}`),
-        `Bidding closes on ${dateText(rfq.closeAt)}.`,
-        'Submit your bid in the vendor portal.',
-      ],
+      heading: `Please quote for ${rfq.rfqNumber}: ${rfq.title}`,
+      why: `Dear ${vendor.contactPerson || vendor.companyName}, the hospital invites you to quote for the items below.`,
+      todo: `Submit your bid in the Vendor Portal before ${dateText(rfq.closeAt)}. Quotes sent by email are not counted.`,
+      lines: rfq.items.slice(0, 15).map((i) => `• ${i.title || i.description}: ${i.quantity} ${i.uom}`),
       path: '/vendor/rfqs',
     },
   }));
@@ -465,7 +472,13 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
         threadSubject: `${po.poNumber}: ${title} (approval) | Pulse Save`,
         dedupeKey: `po.approval:${po._id}:${next.level}`,
         links,
-        template: { heading: `Purchase order ${po.poNumber} needs your approval`, lines: [`For: ${title}`, `Value: ${formatMoney(po.grandTotal)} including tax`], path: '/purchase-orders' },
+          template: {
+          heading: `Your approval is needed for ${po.poNumber}`,
+          why: `The purchase order for "${title}" (${formatMoney(po.grandTotal)} including tax) is above Procurement's limit, and you are the next approver.`,
+          todo: 'Open Pulse Save to approve or reject it. Replying to this email does not approve it.',
+          lines: [`Purchase order: ${po.poNumber}`],
+          path: '/purchase-orders',
+        },
       });
     }
   }
@@ -487,14 +500,17 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       dedupeKey: `rfq.awarded:${po.rfq}:${po.vendor}`,
       links,
       template: {
-        heading: `You have been selected for ${rfqNumber || title}`,
-        lines: [`Dear ${vendor.name},`, `Your bid for ${title} was selected, for ${formatMoney(po.grandTotal)} including tax.`, 'The purchase order will follow by email. Please wait for it before you dispatch.'],
+        heading: `Your bid was selected for ${rfqNumber || title}`,
+        why: `Dear ${vendor.name}, your bid for "${title}" (${formatMoney(po.grandTotal)} including tax) was selected.`,
+        todo: 'Nothing yet. The purchase order will follow by email: please wait for it before you dispatch.',
+        lines: [],
         path: '/vendor/rfqs',
       },
     });
   }
   // Its PO, GRN and invoice documents all arrived by email: Finance verifies them side by side
   if (po.documentReview?.readyAt && !po.documentReview.verifiedAt) {
+    const portalInvoices = await Invoice.find({ purchaseOrder: po._id, status: { $in: ['SUBMITTED', 'MATCHED', 'EXCEPTION'] } }).select('invoiceNumber').limit(5);
     out.push({
       event: 'po.documents',
       journeyStep: 'Invoice',
@@ -506,8 +522,10 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       dedupeKey: `po.documents:${po._id}`,
       links,
       template: {
-        heading: `${po.poNumber}: PO, GRN and invoice are ready to verify`,
-        lines: [`For: ${title}`, 'The purchase order, goods receipt and final invoice documents arrived by email and are attached to the record.', 'Compare them side by side and mark them verified.'],
+        heading: `${po.poNumber}: documents ready for you to verify`,
+        why: `The purchase order, goods receipt and invoice for "${title}" have all arrived${portalInvoices.length ? `, including invoice ${portalInvoices.map((i) => i.invoiceNumber).join(', ')} submitted in the portal` : ' by email'}.`,
+        todo: 'Open Pulse Save, compare the documents side by side, then mark them verified and match the invoice.',
+        lines: [`Purchase order: ${po.poNumber}`],
         path: '/invoices',
       },
     });
@@ -525,15 +543,15 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       dedupeKey: `po.issued:${po._id}`,
       links,
       template: {
-        heading: `Purchase order ${po.poNumber} issued to ${vendor.name}`,
+        heading: `Purchase order ${po.poNumber} for ${title}`,
+        why: `Dear ${vendor.name}, the hospital has placed this order with you.`,
+        todo: `Deliver the items below${po.expectedDeliveryDate ? ` by ${dateText(po.expectedDeliveryDate)}` : ''}, and quote ${po.poNumber} on your invoice and delivery challan.`,
         lines: [
-          `For: ${title}`,
           ...po.items.slice(0, 20).map((i) => `• ${i.title || i.description}: ${i.quantity} ${i.uom} at ${formatMoney(i.unitPrice)} + ${i.taxRate}% tax`),
           `Total: ${formatMoney(po.grandTotal)} including tax`,
           `Payment terms: ${po.paymentTerms}`,
           po.expectedDeliveryDate ? `Expected delivery: ${dateText(po.expectedDeliveryDate)}` : '',
           po.deliveryAddress ? `Deliver to: ${po.deliveryAddress}` : '',
-          `Quote ${po.poNumber} on your invoice and delivery challan.`,
         ].filter(Boolean),
         path: '/purchase-orders',
       },
@@ -546,8 +564,15 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
 async function goodsReceiptEmails(id: string): Promise<Outgoing[]> {
   const grn = await GoodsReceipt.findById(id);
   if (!grn) return [];
-  const po = await PurchaseOrder.findById(grn.purchaseOrder).select('poNumber rfq requisitions vendor');
+  const po = await PurchaseOrder.findById(grn.purchaseOrder).select('poNumber rfq requisitions vendor items');
   if (!po) return [];
+  // A clean, complete delivery is not emailed: only one with rejected or still-outstanding items
+  const rejected = grn.items.some((i) => (i.rejectedQty ?? 0) > 0);
+  const short = grn.items.some((i) => {
+    const line = po.items.find((p) => p._id.equals(i.poItem));
+    return !!line && (line.receivedQty ?? 0) < line.quantity;
+  });
+  if (!rejected && !short) return [];
   const rfq = await RFQ.findById(po.rfq).select('title');
   const vendor = await vendorAddress(grn.vendor);
   return [
@@ -563,7 +588,9 @@ async function goodsReceiptEmails(id: string): Promise<Outgoing[]> {
       grn: grn._id,
       links: { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null, invoice: null },
       template: {
-        heading: `Goods received against ${po.poNumber}`,
+        heading: `Delivery against ${po.poNumber}: some items ${rejected ? 'were not accepted' : 'are still to come'}`,
+        why: `The hospital's store checked your delivery (goods receipt ${grn.grnNumber}) and found items ${rejected && short ? 'rejected or short' : rejected ? 'rejected' : 'short'}.`,
+        todo: rejected ? 'Arrange replacements for the rejected items, and invoice only what was accepted.' : 'Deliver the remaining quantity, and invoice only what was received.',
         lines: [
           `Goods receipt ${grn.grnNumber}${grn.deliveryNoteNumber ? `, your challan ${grn.deliveryNoteNumber}` : ''}.`,
           ...grn.items.map((i) => `• ${i.title || i.description}: received ${i.receivedQty}, accepted ${i.acceptedQty}${i.rejectedQty ? `, rejected ${i.rejectedQty}${i.rejectionReason ? ` (${i.rejectionReason})` : ''}` : ''}`),
@@ -578,7 +605,7 @@ async function goodsReceiptEmails(id: string): Promise<Outgoing[]> {
 async function invoiceEmails(id: string): Promise<Outgoing[]> {
   const invoice = await Invoice.findById(id);
   if (!invoice) return [];
-  const po = await PurchaseOrder.findById(invoice.purchaseOrder).select('poNumber rfq requisitions vendor');
+  const po = await PurchaseOrder.findById(invoice.purchaseOrder).select('poNumber rfq requisitions vendor documentReview');
   if (!po) return [];
   const rfq = await RFQ.findById(po.rfq).select('title');
   const title = rfq?.title ?? po.poNumber;
@@ -599,13 +626,17 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
         links,
         template: {
           heading: `Invoice ${invoice.invoiceNumber} was not accepted`,
-          lines: [`Against purchase order ${po.poNumber}.`, invoice.rejectionReason ? `Reason: ${invoice.rejectionReason}` : '', 'Correct it and submit a new invoice in the vendor portal.'].filter(Boolean),
+          why: `Finance could not accept your invoice for purchase order ${po.poNumber}${invoice.rejectionReason ? `. Reason: ${invoice.rejectionReason}` : '.'}`,
+          todo: 'Correct it and submit a new invoice in the Vendor Portal.',
+          lines: [],
           path: '/purchase-orders',
         },
       },
     ];
   }
   if (invoice.status === 'SUBMITTED' || invoice.status === 'MATCHED' || invoice.status === 'EXCEPTION') {
+    // Finance already has the PO's documents email, which covers this invoice: one email, not two
+    if (po.documentReview?.readyAt && !po.documentReview.verifiedAt) return [];
     return [
       {
         event: 'invoice.received',
@@ -617,7 +648,13 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
         threadSubject: `${po.poNumber}: ${title} (approval) | Pulse Save`,
         dedupeKey: `invoice.received:${invoice._id}`,
         links,
-        template: { heading: `Invoice ${invoice.invoiceNumber} received for ${po.poNumber}`, lines: [`Reference ${invoice.internalRef}`, total ? `Amount: ${formatMoney(total)}` : '', 'It is waiting for verification and the 3-way match.'].filter(Boolean), path: '/invoices' },
+        template: {
+          heading: `Invoice ${invoice.invoiceNumber} to verify for ${po.poNumber}`,
+          why: `The vendor's invoice for "${title}"${total ? ` (${formatMoney(total)})` : ''} has arrived.`,
+          todo: 'Open Pulse Save to verify it and run the 3-way match.',
+          lines: [`Reference: ${invoice.internalRef}`],
+          path: '/invoices',
+        },
       },
     ];
   }
@@ -646,6 +683,8 @@ async function paymentEmails(id: string): Promise<Outgoing[]> {
       links: { invoice: invoice._id, purchaseOrder: po._id, vendor: payment.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null },
       template: {
         heading: `Payment released for invoice ${invoice.invoiceNumber}`,
+        why: `The hospital has paid your invoice ${invoice.invoiceNumber} for purchase order ${po.poNumber}.`,
+        todo: NO_ACTION,
         lines: [
           `Payment reference: ${payment.paymentRef}`,
           `Gross amount: ${formatMoney(payment.grossAmount)}`,
@@ -657,6 +696,40 @@ async function paymentEmails(id: string): Promise<Outgoing[]> {
       },
     },
   ];
+}
+
+/**
+ * Answers an approver whose "Approved" reply could not be applied, with the reason, in the requisition's thread.
+ * Sent once per reply. Never throws.
+ */
+export async function notifyReplyRefused(messageId: Types.ObjectId, prId: string, userId: Types.ObjectId, reason: string): Promise<void> {
+  if (!emailEnabled()) return;
+  try {
+    const pr = await PurchaseRequisition.findById(prId).select('prNumber title rfq purchaseOrder approvals');
+    if (!pr) return;
+    const pending = pr.approvals.find((a) => a.status === 'PENDING');
+    const id = await enqueue({
+      event: 'pr.reply-refused',
+      journeyStep: pending ? approvalLabel(pending.role) : 'HOD approval',
+      audience: 'INTERNAL',
+      audienceLabel: 'the approver',
+      to: await person(userId),
+      threadKey: `pr:${pr._id}`,
+      threadSubject: `${pr.prNumber}: ${pr.title} | Pulse Save`,
+      dedupeKey: `pr.reply-refused:${messageId}`,
+      links: { purchaseRequisition: pr._id, rfq: pr.rfq ?? null, purchaseOrder: pr.purchaseOrder ?? null, vendor: null, invoice: null },
+      template: {
+        heading: `Your "Approved" reply for ${pr.prNumber} was not applied`,
+        why: `We received your reply, but could not use it: ${reason.replace(/^Not applied:\s*/i, '')}.`,
+        todo: pending ? 'Open Pulse Save to approve or reject the requisition there.' : NO_ACTION,
+        lines: [`Requisition: ${pr.prNumber} (${pr.title})`],
+        path: '/requisitions',
+      },
+    });
+    if (id) await drainOutbox(Date.now() + 10_000, [id]);
+  } catch (err) {
+    console.warn(`[mail] reply-refused notice failed (${(err as Error).name})`);
+  }
 }
 
 export const EMAIL_EVENTS = {

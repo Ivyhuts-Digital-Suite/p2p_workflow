@@ -1971,7 +1971,10 @@ async function main() {
       check('mail: marking all sent as read clears the Sent badge only', sentRead.status === 200 && (await call('GET', '/mail/unread', t.procurement)).body.sent === 0 && (await call('GET', '/mail/unread', t.procurement)).body.received === sentBadge.received);
       const approvalMail = out.find((m) => m.event === 'pr.approval' && String(m.links?.purchaseRequisition) === String(flow.pr._id));
       check('mail: a submitted PR emails its HOD', approvalMail?.sendStatus === 'SENT' && approvalMail.to.some((a) => a.email === 'hod.it@p2p.local') && approvalMail.journeyStep === 'HOD approval', approvalMail?.to);
-      check('mail: an approved PR emails the requester and Procurement', out.some((m) => m.event === 'pr.approved' && m.to.some((a) => a.email === 'requester@p2p.local')) && out.some((m) => m.event === 'pr.ready' && m.to.some((a) => a.email === 'procurement@p2p.local')));
+      const issued0 = () => out.find((m) => m.event === 'po.issued' && String(m.links?.purchaseOrder) === String(flow.po._id));
+      const readyMail = out.find((m) => m.event === 'pr.ready' && String(m.links?.purchaseRequisition) === String(flow.pr._id));
+      check('mail: an approved PR emails Procurement only, filed under its final approval', !out.some((m) => m.event === 'pr.approved') && !!readyMail && readyMail.to.some((a) => a.email === 'procurement@p2p.local') && readyMail.journeyStep === 'HOD approval', readyMail?.journeyStep);
+      check('mail: emails say why they were sent and what to do', /Why you're getting this: .+\nWhat you need to do: .+/.test(approvalMail?.bodyText ?? '') && /Why you're getting this: .+\nWhat you need to do: Deliver/.test(issued0()?.bodyText ?? ''), approvalMail?.bodyText);
       const rfqMails = out.filter((m) => m.event === 'rfq.published' && String(m.links?.rfq) === String(flow.rfq._id));
       check('mail: a published RFQ goes to each vendor on their own', rfqMails.length >= 2 && rfqMails.every((m) => m.to.length === 1 && m.audience === 'VENDOR') && new Set(rfqMails.map((m) => m.threadKey)).size === rfqMails.length, rfqMails.map((m) => m.to));
       const issued = out.find((m) => m.event === 'po.issued' && String(m.links?.purchaseOrder) === String(flow.po._id));
@@ -2026,8 +2029,8 @@ async function main() {
       check('mail: an email records the accounts it went to', (prApproval.recipientUserIds ?? []).map(String).join() === String(hodUser._id), prApproval.recipientUserIds);
       check('my mail: the requester\u2019s Sent tab has the approval request their PR sent', (await outIds('requester')).includes(String(prApproval._id)) && !(await inIds('requester')).includes(String(prApproval._id)));
       check('my mail: the HOD finds the approval request under Received, not Sent', (await inIds('hod.it')).includes(String(prApproval._id)) && !(await outIds('hod.it')).includes(String(prApproval._id)));
-      const prApproved = out.find((m) => m.event === 'pr.approved' && String(m.links?.purchaseRequisition) === String(flow.pr._id));
-      check('my mail: "PR approved" is in the HOD\u2019s Sent and the requester\u2019s Received', !!prApproved && (await outIds('hod.it')).includes(String(prApproved._id)) && (await inIds('requester')).includes(String(prApproved._id)) && !(await outIds('requester')).includes(String(prApproved._id)), prApproved && { triggeredBy: prApproved.triggeredBy });
+      const prReady = out.find((m) => m.event === 'pr.ready' && String(m.links?.purchaseRequisition) === String(flow.pr._id));
+      check('my mail: "ready for sourcing" is in the HOD\u2019s Sent, not their Received', !!prReady && (await outIds('hod.it')).includes(String(prReady._id)) && !(await inIds('hod.it')).includes(String(prReady._id)), prReady && { triggeredBy: prReady.triggeredBy });
       check('my mail: another department\u2019s HOD sees neither', !(await inIds('hod.ops')).includes(String(prApproval._id)) && !(await outIds('hod.ops')).includes(String(prApproval._id)) && (await call('GET', `/mail/${prApproval._id}`, t['hod.ops'])).status === 404);
 
       // ---- The email-driven workflow: approval by reply, PO / GRN / invoice documents from CC, Finance's flag ----
@@ -2044,7 +2047,7 @@ async function main() {
         const replyPr = await raisePr('Reply approval PR', 'GOODS', 1, 10);
         await settled();
         const ask = (await EmailMessage.findOne({ event: 'pr.approval', 'links.purchaseRequisition': replyPr._id, sendStatus: 'SENT' }))!;
-        check('reply: the approval email tells the HOD they can reply "Approved"', ask.bodyText.includes('reply to this email with the word "Approved"') && ask.bodyText.includes('To approve, reply "Approved"'), ask.bodyText);
+        check('reply: the approval email tells the HOD they can reply "Approved"', /reply to this email with the word "Approved"/i.test(ask.bodyText) && ask.bodyText.includes('To approve, reply "Approved"'), ask.bodyText);
         const re = { subject: `Re: ${ask.subject}`, inReplyTo: ask.messageIdHeader };
         const forged = deliver({ ...re, from: 'IT HOD <hod.it@p2p.local>', body: 'Approved', verified: false });
         const otherHod = deliver({ ...re, from: 'Ops HOD <hod.ops@p2p.local>', body: 'Approved', verified: true });
@@ -2054,11 +2057,26 @@ async function main() {
         check('reply: an unverified "Approved" is refused, and says why', (await saved(forged))?.workflowAction?.result === 'REFUSED' && /verify the sender/.test((await saved(forged))?.workflowAction?.detail ?? ''));
         check('reply: an "Approved" from someone the email did not go to is refused', (await saved(otherHod))?.workflowAction?.result === 'REFUSED');
         check('reply: any other reply is just an email', !(await saved(doubt))?.workflowAction && stillWaiting?.status === 'SUBMITTED');
+        await settled();
+        const refusedNote = await EmailMessage.findOne({ event: 'pr.reply-refused', dedupeKey: `pr.reply-refused:${(await saved(otherHod))!._id}` });
+        check('reply: a refused "Approved" is answered, to its sender, with the reason', refusedNote?.sendStatus === 'SENT' && refusedNote.to[0].email === 'hod.ops@p2p.local' && /was not applied/.test(refusedNote.subject + refusedNote.bodyText) && /did not come from the approver/.test(refusedNote.bodyText), refusedNote?.bodyText);
+        check('reply: each refused reply is answered once', (await EmailMessage.countDocuments({ event: 'pr.reply-refused', 'links.purchaseRequisition': replyPr._id })) === 2);
+        const waitingCard = (await call('GET', `/requisitions/${replyPr._id}/journey`, t['hod.it'])).body;
+        const waitingStep = waitingCard.steps?.find((st: { label: string }) => st.label === 'HOD approval');
+        check('journey: the waiting approval says a reply was received but not applied, and why', /^Email reply received but not applied: \S/.test(waitingStep?.replyNotice ?? ''), waitingStep);
         const yes = deliver({ ...re, from: 'IT HOD <hod.it@p2p.local>', body: `Approved\n\nOn Tue, 1 Dec 2026 at 10:00, Pulse Save <office@hospital.test> wrote:\n> ${ask.bodyText.split('\n').join('\n> ')}`, verified: true });
         await sync();
         const approvedByMail = await PurchaseRequisition.findById(replyPr._id);
         check('reply: the HOD\u2019s "Approved" approves the PR, as the HOD', approvedByMail?.status === 'APPROVED' && String(approvedByMail.approvals[0].actedBy) === String(hodUser._id) && approvedByMail.approvals[0].remarks === 'Approved by email reply' && (await saved(yes))?.workflowAction?.result === 'APPLIED', approvedByMail?.approvals);
-        check('reply: the requester and Procurement are told, as after the button', (await settled()) && !!(await EmailMessage.findOne({ event: 'pr.approved', 'links.purchaseRequisition': replyPr._id })) && !!(await EmailMessage.findOne({ event: 'pr.ready', 'links.purchaseRequisition': replyPr._id })));
+        check('reply: Procurement is told, as after the button, and the requester gets no extra email', (await settled()) && !(await EmailMessage.findOne({ event: 'pr.approved', 'links.purchaseRequisition': replyPr._id })) && !!(await EmailMessage.findOne({ event: 'pr.ready', 'links.purchaseRequisition': replyPr._id })));
+        check('reply: the step records that it came by email', approvedByMail?.approvals[0].source === 'email');
+        const byMailStep = async (who: string) => ((await call('GET', `/requisitions/${replyPr._id}/journey`, t[who])).body.steps ?? []).find((st: { label: string }) => st.label === 'HOD approval');
+        const reqStep = await byMailStep('requester');
+        check('journey: a completed approval says it was approved via email reply, by whom and when', reqStep?.state === 'done' && reqStep.approval?.source === 'email' && reqStep.approval.by === hodUser.name && !!reqStep.approval.at && !reqStep.approval.emailId && !reqStep.replyNotice, reqStep);
+        const auditStep = await byMailStep('auditor');
+        check('journey: Auditors get a link to the reply that approved it', auditStep?.approval?.emailId === String((await saved(yes))!._id), auditStep?.approval);
+        const portalStep = ((await call('GET', `/requisitions/${flow.pr._id}/journey`, t.procurement)).body.steps ?? []).find((st: { label: string }) => st.label === 'HOD approval');
+        check('journey: an approval given in Pulse Save says "in portal"', portalStep?.approval?.source === 'portal' && portalStep.approval.by === hodUser.name, portalStep?.approval);
         const mailView = (await call('GET', `/mail/${(await saved(yes))!._id}`, t.procurement)).body;
         check('reply: the Mailbox shows what the reply did', mailView.workflowAction?.result === 'APPLIED' && /Approved PR-/.test(mailView.workflowAction.detail), mailView.workflowAction);
         const again = deliver({ ...re, from: 'IT HOD <hod.it@p2p.local>', body: 'Approved', verified: true });
@@ -2356,7 +2374,7 @@ async function main() {
       check('send: nobody else\u2019s sends are reported to them', othersRecent.status === 200 && !othersRecent.body.some((e: { id: string }) => e.id === String(grnMail._id)));
       const noFiles = await call('POST', '/grn', t.store, grnFor(attachFlow.po, { receivedQty: 1, acceptedQty: 1 }, 'ATT-GRN-2'));
       await settled();
-      check('send: without the header nothing is attached, as before', ((await EmailMessage.findOne({ dedupeKey: `grn.recorded:${noFiles.body._id}` }))?.outAttachments.length ?? -1) === 0 && /^Content-Type: multipart\/alternative/m.test(fake.mail.sent[fake.mail.sent.length - 1].mime));
+      check('mail: a delivery that completes the order with nothing rejected sends the vendor no email', noFiles.status === 201 && !(await EmailMessage.findOne({ dedupeKey: `grn.recorded:${noFiles.body._id}` })), noFiles.body);
 
       // The generated PDF is a well-formed file: every offset in its cross-reference table points at its object
       const { buildPdf, purchaseOrderPdf } = await import('../src/services/pdf.service');

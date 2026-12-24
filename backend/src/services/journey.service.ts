@@ -17,7 +17,8 @@ import { Bid } from '../models/Bid';
 import { EmailMessage, IEmailMessage } from '../models/EmailMessage';
 import { Invoice, InvoiceDocument } from '../models/Invoice';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
-import { IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
+import { EMAIL_APPROVAL_REMARK, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
+import { User } from '../models/User';
 import { Payment, PaymentDocument } from '../models/Payment';
 import { RFQ, RfqDocument } from '../models/RFQ';
 import { ServiceEntry } from '../models/ServiceEntry';
@@ -73,6 +74,10 @@ export interface JourneyStep {
   deadline?: StepDeadline;
   /** Workflow emails sent at this step, by who they went to ("the vendor", "HOD") */
   emails?: { to: string; count: number; at: Date }[];
+  /** How, by whom and when a requisition approval was given. `emailId` (the reply) is sent to Auditors only. */
+  approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string };
+  /** An emailed "Approved" reply that could not be applied, and why */
+  replyNotice?: string;
 }
 
 export interface JourneyTrack {
@@ -479,7 +484,8 @@ export async function trackForRequisition(pr: PurchaseRequisitionDocument, user:
   const rfq = await RFQ.findById(po?.rfq ?? pr.rfq);
   const bids = !po && rfq ? (await liveBidCounts([rfq._id])).get(rfq._id.toString()) ?? 0 : 0;
   const track = po ? poTrack(po, pr, rfq ?? undefined, (await loadPoRecords([po]))(po), at, user) : prTrack(pr, rfq ?? undefined, at, user, bids);
-  return (await attachEmailCounts([track], user).catch(() => [track]))[0];
+  const [shown] = await attachApprovals([track], user).catch(() => [track]);
+  return (await attachEmailCounts([shown], user).catch(() => [shown]))[0];
 }
 
 async function internalTracks(user: AuthUser): Promise<JourneyTrack[]> {
@@ -619,6 +625,48 @@ export async function attachEmails(tracks: JourneyTrack[], user: AuthUser): Prom
   });
 }
 
+const approvalLabelOf = (role: string) => (activeRole(role) === ROLES.HOD ? 'HOD approval' : `${activeRole(role).charAt(0)}${activeRole(role).slice(1).toLowerCase()} approval`);
+
+/**
+ * Says on each requisition approval step how it was given (an emailed reply or the portal), by whom and when, and on a
+ * waiting step whether an emailed "Approved" was refused. Vendors never see this.
+ */
+export async function attachApprovals(tracks: JourneyTrack[], user: AuthUser): Promise<JourneyTrack[]> {
+  if (user.role === ROLES.VENDOR) return tracks;
+  const prIds = [...new Set(tracks.flatMap((t) => (t.prId ? [t.prId] : [])))].map((id) => new Types.ObjectId(id));
+  if (!prIds.length) return tracks;
+  const [prs, replies] = await Promise.all([
+    PurchaseRequisition.find({ _id: { $in: prIds } }).select('approvals history'),
+    EmailMessage.find({ direction: 'IN', 'workflowAction.kind': 'PR_APPROVAL', 'workflowAction.record': { $in: prIds } }).select('workflowAction').sort({ 'workflowAction.at': 1 }),
+  ]);
+  const names = new Map((await User.find({ _id: { $in: prs.flatMap((pr) => pr.approvals.flatMap((a) => (a.actedBy ? [a.actedBy] : []))) } }).select('name')).map((u) => [u._id.toString(), u.name]));
+  const byPr = new Map(prs.map((pr) => [pr._id.toString(), pr]));
+  return tracks.map((track) => {
+    const pr = track.prId ? byPr.get(track.prId) : undefined;
+    if (!pr?.approvals?.length) return track;
+    const mine = replies.filter((m) => m.workflowAction?.record?.toString() === track.prId);
+    const submittedAt = [...pr.history].reverse().find((h) => h.action === 'SUBMITTED')?.at;
+    const steps = [...track.steps];
+    let from = 0;
+    for (const a of pr.approvals) {
+      const index = steps.findIndex((st, i) => i >= from && st.label === approvalLabelOf(a.role));
+      if (index < 0) continue;
+      from = index + 1;
+      const step = { ...steps[index] };
+      if (a.status === 'APPROVED' && a.actedAt && step.state === 'done') {
+        const source = a.source ?? (a.remarks === EMAIL_APPROVAL_REMARK ? 'email' : 'portal');
+        const reply = source === 'email' ? mine.find((m) => m.workflowAction?.result === 'APPLIED' && (!a.actedBy || m.workflowAction.by?.equals(a.actedBy))) : undefined;
+        step.approval = { source, by: (a.actedBy && names.get(a.actedBy.toString())) || 'the approver', at: a.actedAt, ...(user.role === ROLES.AUDITOR && reply && { emailId: reply._id.toString() }) };
+      } else if (a.status === 'PENDING' && step.state === 'current') {
+        const refused = [...mine].reverse().find((m) => m.workflowAction?.result === 'REFUSED' && (!submittedAt || m.workflowAction.at >= submittedAt));
+        if (refused) step.replyNotice = `Email reply received but not applied: ${refused.workflowAction!.detail.replace(/^Not applied:\s*/i, '')}`;
+      }
+      steps[index] = step;
+    }
+    return { ...track, steps };
+  });
+}
+
 const trackRecordFilter = (track: JourneyTrack): FilterQuery<IEmailMessage>[] => [
   ...(track.prId ? [{ 'links.purchaseRequisition': new Types.ObjectId(track.prId) }] : []),
   ...(track.rfqId ? [{ 'links.rfq': new Types.ObjectId(track.rfqId) }] : []),
@@ -656,7 +704,8 @@ export async function attachEmailCounts(tracks: JourneyTrack[], user: AuthUser):
 export async function buildJourney(user: AuthUser) {
   const built = user.role === ROLES.VENDOR ? await vendorTracks(user) : await internalTracks(user);
   // Breadcrumbs and counts are a nicety: a failure to load them never breaks the journey.
-  const withEmails = await attachEmails(built, user).catch(() => built);
+  const withApprovals = await attachApprovals(built, user).catch(() => built);
+  const withEmails = await attachEmails(withApprovals, user).catch(() => withApprovals);
   const tracks = await attachEmailCounts(withEmails, user).catch(() => withEmails);
   return { tracks, yourActions: tracks.filter((t) => t.yourAction).length };
 }
