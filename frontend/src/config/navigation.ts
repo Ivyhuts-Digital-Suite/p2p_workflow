@@ -43,3 +43,10 @@ export const ROLE_LABELS: Record<Role, string> = {
   VENDOR: 'External Vendor / Supplier',
   ADMIN: 'System Administrator / Owner',
 };
+
+/**
+ * Who sees the shared company mailbox (as on the server: services/mailAccess.service.ts). Everyone else with a Mailbox
+ * sees "My mail": only their own mail, with Received and Sent from their own point of view.
+ */
+export const COMPANY_MAILBOX_ROLES: Role[] = ['ADMIN', 'AUDITOR', 'PROCUREMENT'];
+export const mailboxTitle = (role: Role) => (COMPANY_MAILBOX_ROLES.includes(role) ? 'Company mailbox' : 'My mail');

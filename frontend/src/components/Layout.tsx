@@ -1,14 +1,14 @@
 import { NavLink, Outlet } from 'react-router-dom';
-import { ROLE_LABELS, navItemsFor } from '../config/navigation';
+import { ROLE_LABELS, mailboxTitle, navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import { CountBadge, MailCountsProvider, useMailCounts } from '../context/MailCountsContext';
 
 /** The Mailbox link: highlighted, with the unread total (Received + Sent) */
-function MailboxLink() {
+function MailboxLink({ label }: { label: string }) {
   const { counts } = useMailCounts();
   return (
     <NavLink to="/mailbox" className="nav-mailbox">
-      <span>✉ Mailbox</span>
+      <span>✉ {label}</span>
       <CountBadge count={counts?.total} label="unread emails" />
     </NavLink>
   );
@@ -30,7 +30,7 @@ export function Layout() {
             <div className="brand">Pulse Save</div>
             {hasMailbox && (
               <nav className="sidebar-mailbox" aria-label="Mailbox">
-                <MailboxLink />
+                <MailboxLink label={mailboxTitle(user.role)} />
               </nav>
             )}
           </div>

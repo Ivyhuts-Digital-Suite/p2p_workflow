@@ -45,11 +45,14 @@ export function StatusBadge({ status }: { status: string }) {
   return <span className={`badge badge-${STATUS_TONE[status] ?? 'grey'}`}>{status.replace(/_/g, ' ')}</span>;
 }
 
-export function Page({ title, actions, children }: { title: string; actions?: ReactNode; children: ReactNode }) {
+export function Page({ title, subtitle, actions, children }: { title: string; subtitle?: ReactNode; actions?: ReactNode; children: ReactNode }) {
   return (
     <div className="page">
       <header className="page-header">
-        <h1>{title}</h1>
+        <div>
+          <h1>{title}</h1>
+          {subtitle && <p className="muted small page-subtitle">{subtitle}</p>}
+        </div>
         <div className="page-actions">{actions}</div>
       </header>
       {children}

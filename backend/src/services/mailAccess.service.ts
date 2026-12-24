@@ -48,23 +48,50 @@ async function involvedRecords(user: AuthUser): Promise<FilterQuery<IEmailMessag
   }
 }
 
+/** The two Mailbox tabs */
+export type MailTab = 'IN' | 'OUT';
+
+/** Whether this person sees the shared company mailbox (tabs by Gmail's direction) rather than "My mail" */
+export const hasCompanyMailbox = (user: AuthUser) => FULL_MAILBOX_ROLES.includes(user.role);
+
 /**
- * The emails this person may see, as a filter to AND into every Mailbox query.
+ * The parts of a scoped person's mail ("My mail"), from their own point of view:
+ *  - toMe: emails Pulse Save sent to them. By account (recorded when it was queued, so a changed or shared address
+ *    still works); mail sent before that was recorded is matched by address until the backfill fills it in.
+ *  - received: toMe, plus incoming mail to, from or copied to them, or linked to the records they are involved in;
+ *  - byMe: emails their own actions sent to other people. One also addressed to them is in received only.
+ */
+async function personalParts(user: AuthUser) {
+  const id = new Types.ObjectId(user.id);
+  const email = user.email.trim().toLowerCase();
+  const addressed = [{ 'to.email': email }, { 'cc.email': email }];
+  const toMe: FilterQuery<IEmailMessage> = { direction: 'OUT', $or: [{ recipientUserIds: id }, { recipientUserIds: { $exists: false }, $or: addressed }] };
+  const received: FilterQuery<IEmailMessage> = { $or: [toMe, { direction: 'IN', $or: [...addressed, { 'from.email': email }, ...(await involvedRecords(user))] }] };
+  const byMe: FilterQuery<IEmailMessage> = { $and: [{ direction: 'OUT', triggeredBy: id }, { $nor: [toMe] }] };
+  return { received, byMe };
+}
+
+/**
+ * The emails this person may see, as a filter to AND into every Mailbox query (lists, a message, a thread, a card).
  *  - Admin, Auditor, Procurement: everything.
- *  - Requester, HOD, Store, Finance:
- *      Sent: emails their own action triggered, or that were sent to their address;
- *      Received: mail to, from or copied to their address, or linked to the records they are involved in.
+ *  - Requester, HOD, Store, Finance: their Received and Sent tabs together (see personalParts).
  *  - Anyone else (vendors): nothing.
  */
 export async function mailScope(user: AuthUser): Promise<FilterQuery<IEmailMessage>> {
-  if (FULL_MAILBOX_ROLES.includes(user.role)) return {};
+  if (hasCompanyMailbox(user)) return {};
   if (!SCOPED_MAILBOX_ROLES.includes(user.role)) return NOTHING;
-  const email = user.email.trim().toLowerCase();
-  const addressed = [{ 'to.email': email }, { 'cc.email': email }];
-  return {
-    $or: [
-      { direction: 'OUT', $or: [{ triggeredBy: new Types.ObjectId(user.id) }, ...addressed] },
-      { direction: 'IN', $or: [...addressed, { 'from.email': email }, ...(await involvedRecords(user))] },
-    ],
-  };
+  const { received, byMe } = await personalParts(user);
+  return { $or: [received, byMe] };
+}
+
+/**
+ * One tab. The company mailbox follows Gmail's direction: Received is what came into the shared account, Sent what
+ * left it. "My mail" follows the person: Received is mail for them (including what Pulse Save emailed them), Sent what
+ * their actions emailed to others. The list, the unread badge and "mark all read" all use this, so they always agree.
+ */
+export async function mailTab(user: AuthUser, tab: MailTab): Promise<FilterQuery<IEmailMessage>> {
+  if (hasCompanyMailbox(user)) return { direction: tab };
+  if (!SCOPED_MAILBOX_ROLES.includes(user.role)) return NOTHING;
+  const { received, byMe } = await personalParts(user);
+  return tab === 'IN' ? received : byMe;
 }

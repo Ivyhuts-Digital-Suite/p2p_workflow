@@ -7,6 +7,7 @@ import { createHmac } from 'crypto';
 import http from 'http';
 import { AddressInfo } from 'net';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Types } from 'mongoose';
 
 const PASSWORD = 'Password@123';
 let passed = 0;
@@ -1534,14 +1535,15 @@ async function main() {
         fake.calls.revoked.push(token);
       },
       // A tiny Gmail: inbound messages with a change history, sent mail, attachments; and a tiny Drive.
-      mail: { messages: new Map<string, any>(), historyId: 100, history: [] as { id: number; msgId: string }[], sent: [] as { mime: string; threadId?: string }[], gets: 0 },
+      mail: { messages: new Map<string, any>(), historyId: 100, history: [] as { id: number; msgId: string; relabelled?: boolean }[], sent: [] as { mime: string; threadId?: string }[], gets: 0 },
       files: new Map<string, { name: string; mimeType: string; data: Buffer }>(),
       mailFlags: { historyExpired: false, sendFail: false, uploadFail: false },
       gmailProfile: async () => ({ email: 'office@hospital.test', historyId: String(fake.mail.historyId) }),
-      listMessages: async () => ({ ids: [...fake.mail.messages.values()].filter((m) => !m.labelIds.includes('SENT')).sort((x, y) => Number(y.internalDate) - Number(x.internalDate)).map((m) => m.id as string) }),
+      listMessages: async (_token: string, query: string) => ({ ids: [...fake.mail.messages.values()].filter((m) => !m.labelIds.includes('SENT') && (!/(^| )in:spam\b/.test(query) || m.labelIds.includes('SPAM'))).sort((x, y) => Number(y.internalDate) - Number(x.internalDate)).map((m) => m.id as string) }),
       listHistory: async (_token: string, start: string) => {
         if (fake.mailFlags.historyExpired) throw new GoogleError('history_expired');
-        return { ids: fake.mail.history.filter((h) => h.id > Number(start)).map((h) => h.msgId), historyId: String(fake.mail.historyId) };
+        const changes = fake.mail.history.filter((h) => h.id > Number(start));
+        return { ids: [...new Set(changes.map((h) => h.msgId))], relabelled: changes.filter((h) => h.relabelled).map((h) => h.msgId), historyId: String(fake.mail.historyId) };
       },
       getMessage: async (_token: string, id: string) => {
         fake.mail.gets += 1;
@@ -1651,7 +1653,10 @@ async function main() {
       const { GoodsReceipt } = await import('../src/models/GoodsReceipt');
       const { Vendor } = await import('../src/models/Vendor');
       const { setGeminiClient } = await import('../src/services/mailClassify.service');
-      const { buildMime, notifyRecord, drainOutbox } = await import('../src/services/notify.service');
+      const { buildMime, notifyRecord, drainOutbox, setSkipReservedAddresses, isReservedAddress, footerFor, backfillRecipientUserIds } = await import('../src/services/notify.service');
+      // The fake Gmail stands in for real delivery, so the demo addresses (@p2p.local) are treated as real here;
+      // the reserved-address check has its own tests below.
+      setSkipReservedAddresses(false);
       const { attachEmails } = await import('../src/services/journey.service');
       const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
       const b64 = (text: string) => Buffer.from(text).toString('base64url');
@@ -1661,14 +1666,15 @@ async function main() {
       };
       let delivered = 0;
       /** Puts a message in the fake Gmail inbox and its change history. */
-      const deliver = (m: { from: string; subject: string; body: string; verified?: boolean; inReplyTo?: string; threadId?: string; attachments?: { filename: string; mimeType: string; size: number }[]; labels?: string[]; headers?: Record<string, string> }) => {
+      const deliver = (m: { from: string; to?: string; cc?: string; subject: string; body: string; verified?: boolean; inReplyTo?: string; threadId?: string; attachments?: { filename: string; mimeType: string; size: number }[]; labels?: string[]; headers?: Record<string, string> }) => {
         delivered += 1;
         const id = `in-${delivered}`;
         const email = m.from.match(/[^<\s]+@[^>\s]+/)![0];
         const domain = email.split('@')[1];
         const headers = [
           { name: 'From', value: m.from },
-          { name: 'To', value: 'office@hospital.test' },
+          { name: 'To', value: m.to ?? 'office@hospital.test' },
+          ...(m.cc ? [{ name: 'Cc', value: m.cc }] : []),
           { name: 'Subject', value: m.subject },
           { name: 'Message-ID', value: `<${id}@sender.test>` },
           ...(m.inReplyTo ? [{ name: 'In-Reply-To', value: m.inReplyTo }, { name: 'References', value: m.inReplyTo }] : []),
@@ -1704,13 +1710,13 @@ async function main() {
       const vendor1 = (await call('GET', '/auth/me', t.vendor1)).body.vendor._id as string;
       const vendor2 = (await call('GET', '/auth/me', t.vendor2)).body.vendor._id as string;
       const vendor1Email = (await Vendor.findById(vendor1))!.email;
-      const gemini = { calls: [] as { subject: string }[], fail: false };
+      const gemini = { calls: [] as { subject: string }[], fail: false, category: 'QUERY' as import('../src/models/EmailMessage').MailCategory };
       setGeminiClient({
         isConfigured: () => true,
         classify: async (input) => {
           gemini.calls.push(input);
           if (gemini.fail) throw new Error('gemini_500');
-          return { category: 'QUERY', documentNumbers: [po.poNumber, 'PO-1999-99999'], summary: 'The sender asks about a delivery date.' };
+          return { category: gemini.category, documentNumbers: [po.poNumber, 'PO-1999-99999'], summary: 'The sender asks about a delivery date.' };
         },
       });
 
@@ -1736,7 +1742,8 @@ async function main() {
       const sp = await saved(spoof);
       check('mail: a forged Authentication-Results header is ignored', sp?.senderVerified === false);
       check('mail: an unverified sender is never linked, only suggested', !sp?.links?.purchaseOrder && !sp?.links?.vendor && sp?.suggestions.some((s) => s.kind === 'purchaseOrder' && String(s.id) === String(po._id)) === true && sp?.suggestions.some((s) => s.kind === 'vendor' && s.source === 'sender') === true, sp?.suggestions);
-      check('mail: bulk mail from an unknown sender is spam', (await saved(newsletter))?.category === 'SPAM' && !gemini.calls.some((c) => c.subject === 'Limited time offer'));
+      check('mail: bulk mail from an unknown sender is Other, not Spam (Spam is Gmail\u2019s call), and Gemini is not asked', (await saved(newsletter))?.category === 'OTHER' && (await saved(newsletter))?.categorySource === 'rules' && !gemini.calls.some((c) => c.subject === 'Limited time offer'));
+      check('mail: Inbox mail records that it is not in Gmail spam', (await saved(newsletter))?.gmailSpam === false);
       const v = await saved(vague);
       check('mail: Gemini sorts what the rules cannot, and only suggests real records', v?.category === 'QUERY' && v?.categorySource === 'gemini' && v?.summary === 'The sender asks about a delivery date.' && v?.suggestions.length === 1 && String(v?.suggestions[0].id) === String(po._id) && !v?.links?.purchaseOrder, v);
       const again = await sync();
@@ -1757,6 +1764,101 @@ async function main() {
       await sync();
       check('mail: the retry sorts it', (await saved(later))?.classifyPending === false && (await saved(later))?.categorySource === 'gemini');
 
+      // Gmail's folder decides Spam. Mail in Gmail's spam folder is saved as Spam (never lost), linked to nothing,
+      // Gemini not asked; moves into or out of Spam in Gmail (label changes, not new messages) are mirrored here.
+      const { catchUpMail, initialQuery } = await import('../src/services/mailSync.service');
+      const move = (id: string, labels: string[]) => {
+        fake.mail.messages.get(id).labelIds = labels;
+        fake.mail.historyId += 1;
+        fake.mail.history.push({ id: fake.mail.historyId, msgId: id, relabelled: true });
+      };
+      check('mail: the first sync searches every folder, spam included, but not trash or sent', initialQuery(7).includes('in:anywhere') && !initialQuery(7).includes('-in:spam') && initialQuery(7).includes('-in:trash') && initialQuery(7).includes('-in:sent'));
+      const geminiCalls = gemini.calls.length;
+      const receivedBadge = (await call('GET', '/mail/unread', t.procurement)).body.received;
+      const gSpam = deliver({ from: `TechNova Sales <${vendor1Email}>`, subject: `Revised quotation for ${rfq.rfqNumber}`, body: 'Revised quotation attached.', verified: true, labels: ['SPAM', 'UNREAD'], attachments: [{ filename: 'revised.pdf', mimeType: 'application/pdf', size: 1024 }] });
+      await sync();
+      const gs = await saved(gSpam);
+      check('mail: mail Gmail filed as spam is saved as Spam, not skipped', gs?.category === 'SPAM' && gs?.categorySource === 'gmail' && gs?.gmailSpam === true, gs && { category: gs.category, source: gs.categorySource });
+      check('mail: Gmail spam is linked to nothing, and Gemini is not asked', !!gs && !Object.values(gs.links ?? {}).some(Boolean) && gemini.calls.length === geminiCalls, gs?.links);
+      const workIds = ((await call('GET', '/mail?direction=IN&work=1', t.procurement)).body.items as { id: string }[]).map((m) => m.id);
+      const spamIds = ((await call('GET', '/mail?direction=IN&category=SPAM', t.procurement)).body.items as { id: string }[]).map((m) => m.id);
+      check('mail: Gmail spam stays out of the default view and the badge, and shows under Spam', !workIds.includes(String(gs!._id)) && spamIds.includes(String(gs!._id)) && (await call('GET', '/mail/unread', t.procurement)).body.received === receivedBadge);
+      check('mail: Gmail spam shows on no journey card', !((await call('GET', `/mail/record?rfq=${rfq._id}`, t.procurement)).body as { id: string }[]).some((m) => m.id === String(gs!._id)));
+      move(gSpam, ['INBOX', 'UNREAD']);
+      await sync();
+      const rescued = await saved(gSpam);
+      check('mail: "Not spam" in Gmail takes it out of Spam, sorted and linked as if it had just arrived', rescued?.category === 'RFQ_QUOTE' && rescued?.categorySource === 'rules' && String(rescued?.links?.rfq) === String(rfq._id) && rescued?.matchMethod === 'subject' && rescued?.gmailSpam === false, rescued && { category: rescued.category, links: rescued.links });
+      check('mail: it is still one message', (await EmailMessage.countDocuments({ gmailId: gSpam })) === 1);
+      move(gSpam, ['SPAM']);
+      await sync();
+      const reported = await saved(gSpam);
+      check('mail: "Report spam" in Gmail files it as Spam here, and keeps its links', reported?.category === 'SPAM' && reported?.categorySource === 'gmail' && reported?.gmailSpam === true && String(reported?.links?.rfq) === String(rfq._id), reported && { category: reported.category, links: reported.links });
+      move(gSpam, ['SPAM', 'CATEGORY_UPDATES']);
+      await sync();
+      check('mail: another label change while in Spam changes nothing', (await saved(gSpam))?.category === 'SPAM');
+      const archived = deliver({ from: 'friend@partner.test', subject: 'Re: the brochure', body: 'Thanks, got it.', labels: ['SPAM'] });
+      await sync();
+      move(archived, ['CATEGORY_PERSONAL']); // taken out of Spam without landing in the Inbox
+      await sync();
+      check('mail: leaving Spam counts, even without going to the Inbox', (await saved(archived))?.category !== 'SPAM' && (await saved(archived))?.gmailSpam === false);
+
+      // Inbox mail is never filed as Spam by the rules or Gemini: a short email from a person is Other at worst
+      gemini.category = 'SPAM';
+      const shortNote = deliver({ from: 'Ananya <ananya@friend.test>', subject: 'Ananya', body: '', attachments: [{ filename: 'photo.jpg', mimeType: 'image/jpeg', size: 4096 }] });
+      await sync();
+      gemini.category = 'QUERY';
+      const sn = await saved(shortNote);
+      check('mail: Gemini cannot file Inbox mail as Spam; its answer becomes Other', sn?.category === 'OTHER' && sn?.categorySource === 'gemini', sn && { category: sn.category, source: sn.categorySource });
+      check('mail: Other mail shows in the default view and raises the badge', ((await call('GET', '/mail?direction=IN&work=1', t.procurement)).body.items as { id: string }[]).some((m) => m.id === String(sn!._id)) && (await call('GET', '/mail/unread', t.procurement)).body.received === receivedBadge + 2);
+
+      // A person's own choice wins: re-filed here, it is not changed when Gmail later moves it, either way
+      const refiled = deliver({ from: 'friend@partner.test', subject: 'Lunch?', body: 'Are you free on Friday?', labels: ['SPAM'] });
+      await sync();
+      const refiledDoc = (await saved(refiled))!;
+      check('mail: Gmail spam can be re-filed here by Procurement', (await call('POST', `/mail/${refiledDoc._id}/category`, t.procurement, { category: 'QUERY' })).status === 200);
+      move(refiled, ['INBOX', 'UNREAD']);
+      await sync();
+      check('mail: a category a person chose is kept when Gmail moves the message out of Spam', (await saved(refiled))?.category === 'QUERY' && (await saved(refiled))?.categorySource === 'manual' && (await saved(refiled))?.gmailSpam === false);
+      move(refiled, ['SPAM']);
+      await sync();
+      check('mail: ...and when Gmail moves it back into Spam', (await saved(refiled))?.category === 'QUERY' && (await saved(refiled))?.categorySource === 'manual' && (await saved(refiled))?.gmailSpam === true);
+
+      // A payment-change email from an unverified sender carries a warning; the same words from a verified one do not
+      const rowOf = async (id: unknown) => ((await call('GET', '/mail?direction=IN&category=ALL', t.procurement)).body.items as { id: string; paymentAlert: boolean }[]).find((m) => m.id === String(id));
+      check('mail: an unverified email about a new bank account is flagged', (await rowOf(sp!._id))?.paymentAlert === true && (await call('GET', `/mail/${sp!._id}`, t.procurement)).body.paymentAlert === true);
+      const bankOk = deliver({ from: `TechNova Sales <${vendor1Email}>`, subject: `Bank details for ${rfq.rfqNumber}`, body: 'Our bank account number and IFSC are on the invoice.', verified: true });
+      await sync();
+      check('mail: the same words from a verified sender are not flagged', (await rowOf((await saved(bankOk))!._id))?.paymentAlert === false && (await saved(bankOk))?.paymentAlert === false);
+      check('mail: an ordinary unverified email is not flagged', (await rowOf(sn!._id))?.paymentAlert === false);
+
+      // The catch-up (and the daily reconcile): mail an older version skipped, folder moves the sync did not hear of,
+      // and mail the rules or Gemini once filed as Spam although it is in the Inbox
+      const skippedBefore = deliver({ from: 'late@supplier.test', subject: 'Delivery challan for your order', body: 'Challan attached.' });
+      await sync();
+      await EmailMessage.deleteOne({ gmailId: skippedBefore }); // as if an older version had skipped it
+      const quietSpam = deliver({ from: `TechNova Sales <${vendor1Email}>`, subject: `Quotation for ${rfq.rfqNumber}, final`, body: 'Final quotation.', verified: true, labels: ['SPAM'], attachments: [{ filename: 'final.pdf', mimeType: 'application/pdf', size: 900 }] });
+      const quietReport = deliver({ from: 'promo@unknown.test', subject: 'Hello there', body: 'Hi.' });
+      const legacy = deliver({ from: `TechNova Sales <${vendor1Email}>`, subject: `Invoice for ${rfq.rfqNumber}`, body: 'Invoice attached.', verified: true, attachments: [{ filename: 'invoice.pdf', mimeType: 'application/pdf', size: 900 }] });
+      await sync();
+      fake.mail.messages.get(quietSpam).labelIds = ['INBOX']; // moved in Gmail, with no change history the sync could read
+      fake.mail.messages.get(quietReport).labelIds = ['SPAM'];
+      // As the rules or Gemini filed some Inbox mail before Spam became Gmail's call
+      await EmailMessage.updateOne({ gmailId: legacy }, { $set: { category: 'SPAM', categorySource: 'gemini', links: {} }, $unset: { gmailSpam: '' } });
+      const countBefore = await EmailMessage.countDocuments({ direction: 'IN' });
+      const dry = await catchUpMail({ days: 7, apply: false });
+      const actionOf = (items: { gmailId: string; action: string }[], id: string) => items.filter((i) => i.gmailId === id).map((i) => i.action).join();
+      check('catch-up: the dry run lists each kind of fix, and changes nothing',
+        actionOf(dry, skippedBefore) === 'import' && actionOf(dry, quietSpam) === 'take-out-of-spam' && actionOf(dry, quietReport) === 'move-to-spam' && actionOf(dry, legacy) === 're-sort' && dry.length === 4
+          && (await EmailMessage.countDocuments({ direction: 'IN' })) === countBefore && (await saved(quietSpam))?.category === 'SPAM' && (await saved(legacy))?.category === 'SPAM' && (await saved(quietReport))?.category !== 'SPAM', dry);
+      const applied = await catchUpMail({ days: 7, apply: true });
+      const lg = await saved(legacy);
+      check('catch-up: --apply imports, mirrors both moves, and sorts the wrongly filed one again',
+        applied.length === 4 && applied.every((i) => i.done) && !!(await saved(skippedBefore)) && (await saved(quietSpam))?.category === 'RFQ_QUOTE' && (await saved(quietReport))?.category === 'SPAM' && (await saved(quietReport))?.categorySource === 'gmail'
+          && lg?.category === 'INVOICE' && lg?.categorySource === 'rules' && String(lg?.links?.rfq) === String(rfq._id) && (await EmailMessage.countDocuments({ direction: 'IN' })) === countBefore + 1, applied);
+      check('catch-up: a category a person chose is never changed', (await saved(refiled))?.category === 'QUERY');
+      const repeat = await catchUpMail({ days: 7, apply: true });
+      check('catch-up: running it again finds nothing and saves nothing twice', repeat.length === 0 && (await EmailMessage.countDocuments({ direction: 'IN' })) === countBefore + 1, repeat);
+
       // A history position Gmail no longer has: start again from the window, with no duplicates
       fake.mailFlags.historyExpired = true;
       const lost = deliver({ from: 'third@unknown.test', subject: 'Order status?', body: 'Where is my order?' });
@@ -1767,7 +1869,7 @@ async function main() {
       // The Mailbox list: filters, search, read state
       const list = (params = '', who = 'procurement') => call('GET', `/mail${params}`, t[who]);
       const ids = (res: Res) => (res.body.items as { id: string }[]).map((m) => m.id);
-      check('mail: spam is hidden by default and shown when asked', !ids(await list()).includes(String((await saved(newsletter))!._id)) && ids(await list('?category=SPAM')).includes(String((await saved(newsletter))!._id)));
+      check('mail: spam is hidden by default and shown when asked', !ids(await list()).includes(String((await saved(gSpam))!._id)) && ids(await list('?category=SPAM')).includes(String((await saved(gSpam))!._id)));
       check('mail: search finds a message by its words', ids(await list('?q=quotation')).includes(String(q!._id)));
       check('mail: the not-linked filter leaves linked mail out', !ids(await list('?linked=no')).includes(String(q!._id)) && ids(await list('?linked=yes')).includes(String(q!._id)));
       check('mail: the unverified filter shows the spoof', ids(await list('?unverified=1')).includes(String(sp!._id)));
@@ -1789,18 +1891,18 @@ async function main() {
       const procCounts = await counts('procurement');
       check('mail: the Received badge counts what the Received tab shows unread by default', procCounts.received === (await list('?direction=IN&unread=1&work=1')).body.total && procCounts.received > 0, procCounts);
       check('mail: the sidebar total is Received plus Sent', procCounts.total === procCounts.received + procCounts.sent, procCounts);
-      check('mail: Other, spam and dismissed mail are never counted', procCounts.received === (await EmailMessage.countDocuments({ direction: 'IN', category: { $nin: ['OTHER', 'SPAM'] }, status: { $ne: 'DISMISSED' }, readBy: { $ne: (await User.findOne({ email: 'procurement@p2p.local' }))!._id } })));
+      check('mail: spam and dismissed mail are never counted, Other is', procCounts.received === (await EmailMessage.countDocuments({ direction: 'IN', category: { $ne: 'SPAM' }, status: { $ne: 'DISMISSED' }, readBy: { $ne: (await User.findOne({ email: 'procurement@p2p.local' }))!._id } })));
 
-      // Received shows work mail by default (work=1); Show Other & Spam lists everything (category=ALL)
+      // Received hides only Spam by default (work=1); "All, spam included" lists everything (category=ALL)
       const otherMail = await EmailMessage.create({ direction: 'IN', gmailId: 'other-1', from: { email: 'hello@friend.test' }, subject: 'Lunch on Friday?', snippet: 'Lunch?', bodyText: 'Lunch?', receivedAt: new Date(), category: 'OTHER', categorySource: 'rules' });
       const categoriesOf = (res: Res) => new Set((res.body.items as { category: string }[]).map((m) => m.category));
       const work = await list('?direction=IN&work=1');
-      check('mail: work mail hides Other and Spam', !ids(work).includes(String(otherMail._id)) && !categoriesOf(work).has('OTHER') && !categoriesOf(work).has('SPAM') && work.body.total > 0, [...categoriesOf(work)]);
+      check('mail: the default view shows Other and hides Spam', ids(work).includes(String(otherMail._id)) && !categoriesOf(work).has('SPAM') && work.body.total > 0, [...categoriesOf(work)]);
       const everything = await list('?direction=IN&category=ALL');
-      check('mail: Show Other & Spam lists every category, spam too', ids(everything).includes(String(otherMail._id)) && ids(everything).includes(String((await saved(newsletter))!._id)));
+      check('mail: "All, spam included" lists every category, spam too', ids(everything).includes(String(otherMail._id)) && ids(everything).includes(String((await saved(gSpam))!._id)));
       check('mail: a chosen category still wins over the work filter', ids(await list('?direction=IN&work=1&category=OTHER')).includes(String(otherMail._id)));
-      check('mail: the list without work=1 is unchanged (only spam hidden)', ids(await list('?direction=IN')).includes(String(otherMail._id)) && !ids(await list('?direction=IN')).includes(String((await saved(newsletter))!._id)));
-      check('mail: unread Other mail does not raise the Received badge', (await counts('procurement')).received === procCounts.received);
+      check('mail: the list without work=1 hides only spam too', ids(await list('?direction=IN')).includes(String(otherMail._id)) && !ids(await list('?direction=IN')).includes(String((await saved(gSpam))!._id)));
+      check('mail: unread Other mail raises the Received badge', (await counts('procurement')).received === procCounts.received + 1);
       await otherMail.deleteOne();
       check('mail: the Store counts only mail on purchase orders', (await counts('store')).received === 0);
       check('mail: the auditor gets badges too', (await call('GET', '/mail/unread', t.auditor)).status === 200);
@@ -1913,21 +2015,223 @@ async function main() {
       check('mail: the requester sees mail received on their own PR\u2019s PO, but not emails sent to the vendor', requesterCard.status === 200 && requesterCard.body.some((m: { id: string }) => m.id === String(replied!._id)) && !requesterCard.body.some((m: { event: string }) => m.event === 'po.issued'));
       check('mail: a vendor cannot list a card\u2019s emails', (await call('GET', `/mail/record?po=${flow.po._id}`, t.vendor1)).status === 403);
 
-      // Per-person Mailbox: the Sent tab holds what your own action sent or what was sent to you; Received, mail on your records
+      // "My mail": the tabs follow the person. Received holds what Pulse Save emailed them and mail on their records;
+      // Sent holds what their own actions emailed to other people. The company mailbox keeps Gmail's direction.
+      const inIds = async (who: string) => ids(await list('?direction=IN&category=ALL&status=ALL', who));
       const outIds = async (who: string) => ids(await list('?direction=OUT', who));
       const prApproval = out.find((m) => m.event === 'pr.approval' && String(m.links?.purchaseRequisition) === String(flow.pr._id))!;
       const requesterUser = (await User.findOne({ email: 'requester@p2p.local' }))!;
+      const hodUser = (await User.findOne({ email: 'hod.it@p2p.local' }))!;
       check('mail: an email records who triggered it', String(prApproval.triggeredBy) === String(requesterUser._id), prApproval.triggeredBy);
-      check('mail: the requester\u2019s Sent tab has the approval request their PR sent', (await outIds('requester')).includes(String(prApproval._id)));
-      check('mail: the HOD it went to sees it too', (await outIds('hod.it')).includes(String(prApproval._id)));
-      check('mail: another department\u2019s HOD does not', !(await outIds('hod.ops')).includes(String(prApproval._id)) && (await call('GET', `/mail/${prApproval._id}`, t['hod.ops'])).status === 404);
-      check('mail: the Store does not see an approval request it had no part in', !(await outIds('store')).includes(String(prApproval._id)));
+      check('mail: an email records the accounts it went to', (prApproval.recipientUserIds ?? []).map(String).join() === String(hodUser._id), prApproval.recipientUserIds);
+      check('my mail: the requester\u2019s Sent tab has the approval request their PR sent', (await outIds('requester')).includes(String(prApproval._id)) && !(await inIds('requester')).includes(String(prApproval._id)));
+      check('my mail: the HOD finds the approval request under Received, not Sent', (await inIds('hod.it')).includes(String(prApproval._id)) && !(await outIds('hod.it')).includes(String(prApproval._id)));
+      const prApproved = out.find((m) => m.event === 'pr.approved' && String(m.links?.purchaseRequisition) === String(flow.pr._id));
+      check('my mail: "PR approved" is in the HOD\u2019s Sent and the requester\u2019s Received', !!prApproved && (await outIds('hod.it')).includes(String(prApproved._id)) && (await inIds('requester')).includes(String(prApproved._id)) && !(await outIds('requester')).includes(String(prApproved._id)), prApproved && { triggeredBy: prApproved.triggeredBy });
+      check('my mail: another department\u2019s HOD sees neither', !(await inIds('hod.ops')).includes(String(prApproval._id)) && !(await outIds('hod.ops')).includes(String(prApproval._id)) && (await call('GET', `/mail/${prApproval._id}`, t['hod.ops'])).status === 404);
+
+      // ---- The email-driven workflow: approval by reply, PO / GRN / invoice documents from CC, Finance's flag ----
+      {
+        const { isApprovalReply, replyText } = await import('../src/services/mailWorkflow.service');
+        const { PurchaseRequisition } = await import('../src/models/PurchaseRequisition');
+        const { PurchaseOrder } = await import('../src/models/PurchaseOrder');
+        const { closeExpiredRfqs } = await import('../src/services/bidEvaluation.service');
+        check('reply: "Approved" approves, with the quoted email below it', isApprovalReply('Approved\n\nOn Tue, 1 Dec 2026 at 10:00, Pulse Save <office@hospital.test> wrote:\n> Requisition needs your approval\n> Approve or reject in Pulse Save'));
+        check('reply: the usual ways of saying it approve', ['approved.', 'Yes, approved', 'I approve', 'APPROVE', 'Approved - thanks'].every(isApprovalReply));
+        check('reply: refusals, doubts and questions do not', ['Not approved', 'Approved, but reduce the quantity', 'Can you approve this?', 'Rejected', 'Hold', '', '> Approved'].every((b) => !isApprovalReply(b)));
+        check('reply: the quoted email is cut off, even when "wrote:" wraps', replyText('Looks fine\nOn Mon, 1 Dec 2026, X <x@y.test>\nwrote:\n> Approved') === 'Looks fine');
+
+        const replyPr = await raisePr('Reply approval PR', 'GOODS', 1, 10);
+        await settled();
+        const ask = (await EmailMessage.findOne({ event: 'pr.approval', 'links.purchaseRequisition': replyPr._id, sendStatus: 'SENT' }))!;
+        check('reply: the approval email tells the HOD they can reply "Approved"', ask.bodyText.includes('reply to this email with the word "Approved"') && ask.bodyText.includes('To approve, reply "Approved"'), ask.bodyText);
+        const re = { subject: `Re: ${ask.subject}`, inReplyTo: ask.messageIdHeader };
+        const forged = deliver({ ...re, from: 'IT HOD <hod.it@p2p.local>', body: 'Approved', verified: false });
+        const otherHod = deliver({ ...re, from: 'Ops HOD <hod.ops@p2p.local>', body: 'Approved', verified: true });
+        const doubt = deliver({ ...re, from: 'IT HOD <hod.it@p2p.local>', body: 'Not approved yet, call me', verified: true });
+        await sync();
+        const stillWaiting = await PurchaseRequisition.findById(replyPr._id);
+        check('reply: an unverified "Approved" is refused, and says why', (await saved(forged))?.workflowAction?.result === 'REFUSED' && /verify the sender/.test((await saved(forged))?.workflowAction?.detail ?? ''));
+        check('reply: an "Approved" from someone the email did not go to is refused', (await saved(otherHod))?.workflowAction?.result === 'REFUSED');
+        check('reply: any other reply is just an email', !(await saved(doubt))?.workflowAction && stillWaiting?.status === 'SUBMITTED');
+        const yes = deliver({ ...re, from: 'IT HOD <hod.it@p2p.local>', body: `Approved\n\nOn Tue, 1 Dec 2026 at 10:00, Pulse Save <office@hospital.test> wrote:\n> ${ask.bodyText.split('\n').join('\n> ')}`, verified: true });
+        await sync();
+        const approvedByMail = await PurchaseRequisition.findById(replyPr._id);
+        check('reply: the HOD\u2019s "Approved" approves the PR, as the HOD', approvedByMail?.status === 'APPROVED' && String(approvedByMail.approvals[0].actedBy) === String(hodUser._id) && approvedByMail.approvals[0].remarks === 'Approved by email reply' && (await saved(yes))?.workflowAction?.result === 'APPLIED', approvedByMail?.approvals);
+        check('reply: the requester and Procurement are told, as after the button', (await settled()) && !!(await EmailMessage.findOne({ event: 'pr.approved', 'links.purchaseRequisition': replyPr._id })) && !!(await EmailMessage.findOne({ event: 'pr.ready', 'links.purchaseRequisition': replyPr._id })));
+        const mailView = (await call('GET', `/mail/${(await saved(yes))!._id}`, t.procurement)).body;
+        check('reply: the Mailbox shows what the reply did', mailView.workflowAction?.result === 'APPLIED' && /Approved PR-/.test(mailView.workflowAction.detail), mailView.workflowAction);
+        const again = deliver({ ...re, from: 'IT HOD <hod.it@p2p.local>', body: 'Approved', verified: true });
+        await sync();
+        check('reply: a second "Approved" changes nothing', (await saved(again))?.workflowAction?.result === 'REFUSED' && (await PurchaseRequisition.findById(replyPr._id))!.history.filter((h) => h.action === 'APPROVED').length === 1);
+
+        // Bidding closes by itself when its time is up
+        const shortPr = await approvedPr('Auto close PR', 'GOODS', 1, 10);
+        const shortRfq = await publishedRfq('Auto close RFQ', shortPr._id, { closeAt: new Date(Date.now() + 1500).toISOString() });
+        await placeBid(shortRfq, 'vendor1', 9);
+        await sleep(1700);
+        const lateBid = await placeBid(shortRfq, 'vendor2', 8);
+        const closedView = (await call('GET', `/sourcing/rfqs/${shortRfq._id}`, t.procurement)).body;
+        check('auction: once the timer ends no bid is taken and the RFQ is closed by itself', lateBid.status >= 400 && closedView.status === 'CLOSED', { late: lateBid.status, status: closedView.status });
+        check('auction: closing again finds nothing to do', (await closeExpiredRfqs()) === 0);
+
+        // The winner hears straight away
+        const docFlow = await acceptedPo('Doc capture syringes', 'GOODS', 1, 50);
+        await settled();
+        check('award: the winning vendor is emailed', !!(await EmailMessage.findOne({ 'links.purchaseOrder': docFlow.po._id, event: { $in: ['rfq.awarded', 'po.issued'] }, 'to.email': vendor1Email })));
+
+        // The PO document, from the PO system (an address the Admin lists as internal) to the vendor, the system in CC
+        await IntegrationSettings.updateOne({ key: 'default' }, { $push: { knownAddresses: { label: 'PO system', category: 'INTERNAL', email: 'erp@hospital.test', active: true } } });
+        const pdf = (filename: string) => [{ filename, mimeType: 'application/pdf', size: 4096 }];
+        const storeEmail = (await User.findOne({ role: 'STORE' }))!.email;
+        const poDoc = deliver({ from: 'Hospital ERP <erp@hospital.test>', to: vendor1Email, cc: 'office@hospital.test', subject: `Purchase Order 4471 for ${docFlow.pr.prNumber}`, body: 'Please find the purchase order attached.', verified: true, attachments: pdf('PO_4471.pdf') });
+        const poToNobody = deliver({ from: 'Hospital ERP <erp@hospital.test>', to: 'someone@else.test', cc: 'office@hospital.test', subject: `Purchase Order 4472 for ${docFlow.pr.prNumber}`, body: 'Attached.', verified: true, attachments: pdf('PO_4472.pdf') });
+        const grnDoc = deliver({ from: `Store <${storeEmail}>`, to: 'requester@p2p.local', cc: 'office@hospital.test', subject: `GRN for ${docFlow.po.poNumber}`, body: 'Goods received in full.', verified: true, attachments: pdf('GRN-889.pdf') });
+        const vagueInvoice = deliver({ from: `TechNova <${vendor1Email}>`, cc: 'office@hospital.test', subject: 'Final invoice 889', body: 'Please find our invoice.', verified: true, attachments: pdf('invoice-889.pdf') });
+        const wrongVendor = deliver({ from: `Other vendor <${(await Vendor.findById(vendor2))!.email}>`, subject: `Invoice for ${docFlow.po.poNumber}`, body: 'Invoice attached.', verified: true, attachments: pdf('inv.pdf') });
+        const twoOrders = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Invoice for ${docFlow.po.poNumber} and ${flow.po.poNumber}`, body: 'Both invoices.', verified: true, attachments: pdf('inv2.pdf') });
+        const unverified = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Invoice for ${docFlow.po.poNumber}`, body: 'Invoice attached.', verified: false, attachments: pdf('inv3.pdf') });
+        const proforma = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Proforma invoice for ${docFlow.po.poNumber}`, body: 'Advance.', verified: true, attachments: pdf('pi.pdf') });
+        const noFile = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Invoice for ${docFlow.po.poNumber}`, body: 'Invoice to follow.', verified: true });
+        await sync();
+        const docOf = async (id: string) => (await saved(id))?.document;
+        check('documents: the PO from the PO system, sent to the vendor, is attached to its PR\u2019s PO', (await docOf(poDoc))?.type === 'PO' && String((await docOf(poDoc))?.purchaseOrder) === String(docFlow.po._id) && String((await saved(poDoc))?.links?.purchaseRequisition) === String(docFlow.pr._id), await docOf(poDoc));
+        check('documents: a PO not sent to the order\u2019s vendor is not attached', !(await docOf(poToNobody)));
+        check('documents: the Store\u2019s GRN is attached to the same PO', (await docOf(grnDoc))?.type === 'GRN' && String((await docOf(grnDoc))?.purchaseOrder) === String(docFlow.po._id));
+        check('documents: an invoice without a number, from a vendor with several open orders, waits for a person', !(await docOf(vagueInvoice)));
+        check('documents: an invoice from another vendor is never attached to this PO', !(await docOf(wrongVendor)));
+        check('documents: an email naming two orders is not attached to either', !(await docOf(twoOrders)));
+        check('documents: an unverified sender, a pro-forma and an email with no file are not attached', !(await docOf(unverified)) && !(await docOf(proforma)) && !(await docOf(noFile)));
+        check('documents: not flagged for Finance until all three are in', !(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.readyAt);
+        const finalInvoice = deliver({ from: `TechNova <${vendor1Email}>`, cc: 'office@hospital.test', subject: 'Final invoice 890', body: `Please find our final invoice against ${docFlow.po.poNumber}.\n\nOn Mon, someone wrote:\n> PO-1999-00001`, verified: true, attachments: pdf('invoice-890.pdf') });
+        await sync();
+        check('documents: the vendor\u2019s final invoice, numbered in its text, is attached', (await docOf(finalInvoice))?.type === 'INVOICE' && String((await docOf(finalInvoice))?.purchaseOrder) === String(docFlow.po._id));
+        const flagged = await PurchaseOrder.findById(docFlow.po._id);
+        check('documents: with all three in, the PO is flagged for Finance', !!flagged?.documentReview?.readyAt && !flagged.documentReview.verifiedAt);
+        check('documents: Finance is emailed once', (await settled()) && (await EmailMessage.countDocuments({ event: 'po.documents', 'links.purchaseOrder': docFlow.po._id })) === 1);
+        const side = await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.finance);
+        check('documents: Finance sees the three side by side', side.status === 200 && side.body.PO.length === 1 && side.body.GRN.length === 1 && side.body.INVOICE.length === 1 && !!side.body.review.readyAt && side.body.PO[0].attachments[0].filename === 'PO_4471.pdf', side.body);
+        const byPr = await call('GET', `/mail/documents?pr=${docFlow.pr._id}`, t.requester);
+        check('documents: the requester sees them on their PR', byPr.status === 200 && byPr.body?.purchaseOrder.poNumber === docFlow.po.poNumber && byPr.body.INVOICE.length === 1, byPr.body);
+        check('documents: a vendor cannot see them', (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.vendor1)).status === 403);
+        const file = await raw(`/mail/${(await saved(grnDoc))!._id}/attachments/${(await saved(grnDoc))!.attachments[0]._id}`, t.finance);
+        check('documents: Finance can download each file', file.status === 200 && file.bytes.length > 0);
+        const journeyCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body;
+        check('documents: the journey card counts them', journeyCard.documents?.po === 1 && journeyCard.documents.grn === 1 && journeyCard.documents.invoice === 1 && journeyCard.documents.ready === true, journeyCard.documents);
+        const queue = (await call('GET', '/mail/documents/review', t.finance)).body;
+        check('documents: the PO is on Finance\u2019s list to verify', queue.waiting.some((r: { id: string }) => r.id === String(docFlow.po._id)));
+        check('documents: only Finance verifies', (await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.procurement, {})).status === 403);
+        const verified = await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.finance, { remarks: 'PO, GRN and invoice agree' });
+        check('documents: Finance marks them verified', verified.status === 200 && !!(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.verifiedAt && !(await call('GET', '/mail/documents/review', t.finance)).body.waiting.some((r: { id: string }) => r.id === String(docFlow.po._id)));
+        check('documents: verifying twice is refused', (await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.finance, {})).status === 422);
+
+        // A person settles what the sync would not
+        const vague = (await saved(vagueInvoice))!;
+        check('documents: the Store cannot set a document', (await call('POST', `/mail/${vague._id}/document`, t.store, { type: 'INVOICE', number: docFlow.po.poNumber })).status === 403);
+        const manual = await call('POST', `/mail/${vague._id}/document`, t.finance, { type: 'INVOICE', number: docFlow.pr.prNumber });
+        check('documents: Finance attaches it by PR number', manual.status === 200 && manual.body.document?.type === 'INVOICE' && manual.body.document.source === 'manual' && manual.body.document.purchaseOrder === String(docFlow.po._id), manual.body.document);
+        check('documents: a document needs the order it belongs to', (await call('POST', `/mail/${vague._id}/document`, t.finance, { type: 'GRN' })).status === 422);
+        const none = await call('POST', `/mail/${vague._id}/document`, t.procurement, { type: 'NONE' });
+        check('documents: and can say it is not a document', none.status === 200 && none.body.document?.type === 'NONE' && (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.finance)).body.INVOICE.length === 1);
+      }
+      check('mail: the Store does not see an approval request it had no part in', !(await outIds('store')).includes(String(prApproval._id)) && !(await inIds('store')).includes(String(prApproval._id)));
+      check('company mailbox: Procurement still sees the approval request under Sent (Gmail\u2019s direction)', (await outIds('procurement')).includes(String(prApproval._id)) && !(await inIds('procurement')).includes(String(prApproval._id)));
+      check('mail: the list says which view it is', (await list('', 'procurement')).body.view === 'company' && (await list('', 'auditor')).body.view === 'company' && (await list('', 'requester')).body.view === 'personal' && (await list('', 'finance')).body.view === 'personal');
       check('mail: another department\u2019s HOD cannot read the PO reply', !ids(await list('?direction=IN', 'hod.ops')).includes(String(replied!._id)) && (await call('GET', `/mail/${replied!._id}`, t['hod.ops'])).status === 404);
       check('mail: the HOD of the PR\u2019s department can', ids(await list('?direction=IN', 'hod.it')).includes(String(replied!._id)));
-      const requesterId = requesterUser._id;
-      const visibleUnreadSent = await EmailMessage.countDocuments({ direction: 'OUT', sendStatus: 'SENT', readBy: { $ne: requesterId }, $or: [{ triggeredBy: requesterId }, { 'to.email': 'requester@p2p.local' }, { 'cc.email': 'requester@p2p.local' }] });
-      const requesterBadge = (await call('GET', '/mail/unread', t.requester)).body;
-      check('mail: the requester\u2019s Sent badge counts only their own emails', requesterBadge.sent === visibleUnreadSent && requesterBadge.sent < (await EmailMessage.countDocuments({ direction: 'OUT', sendStatus: 'SENT' })), [requesterBadge, visibleUnreadSent]);
+      check('mail: the requester cannot change mail', (await call('POST', `/mail/${replied!._id}/status`, t.requester, { status: 'REVIEWED' })).status === 403);
+
+      // Sent by me and to me: Received only
+      const selfMail = await EmailMessage.create({ direction: 'OUT', from: { email: 'office@hospital.test' }, to: [{ name: 'Riya', email: 'requester@p2p.local' }], subject: 'A copy for you', snippet: 'Copy', bodyText: 'Copy', receivedAt: new Date(), sendStatus: 'SENT', triggeredBy: requesterUser._id, recipientUserIds: [requesterUser._id], category: 'OTHER', status: 'REVIEWED' });
+      check('my mail: an email both triggered by and addressed to the person is under Received only', (await inIds('requester')).includes(String(selfMail._id)) && !(await outIds('requester')).includes(String(selfMail._id)));
+      await selfMail.deleteOne();
+
+      // A group email: one HOD per department, and Finance and the Store are single accounts, so a team email goes to
+      // Procurement ("ready for sourcing"). Every account is recorded, and each keeps its own read state.
+      const buyer2 = await User.create({ name: 'Second Buyer', email: 'procurement2@p2p.local', password: PASSWORD, role: 'PROCUREMENT' });
+      t.procurement2 = await login('procurement2');
+      const groupPr = (await call('POST', '/requisitions', t.requester, { department: it._id, title: 'Group approval', priority: 'LOW', items: [{ description: 'Stapler', quantity: 1, uom: 'EA', estimatedUnitPrice: 50 }] })).body;
+      await call('POST', `/requisitions/${groupPr._id}/submit`, t.requester);
+      await settled();
+      await call('POST', `/requisitions/${groupPr._id}/approve`, t['hod.it'], { remarks: 'OK' });
+      await settled();
+      const groupMail = (await EmailMessage.findOne({ event: 'pr.ready', 'links.purchaseRequisition': groupPr._id }))!;
+      const buyers = await User.find({ role: 'PROCUREMENT', isActive: true }).select('_id');
+      check('mail: a team email records every account it went to', !!groupMail && buyers.length >= 2 && (groupMail.recipientUserIds ?? []).length === buyers.length && buyers.every((b) => (groupMail.recipientUserIds ?? []).some((r) => r.equals(b._id))), groupMail?.recipientUserIds);
+      await call('GET', `/mail/${groupMail._id}`, t.procurement2);
+      const unreadFor = async (who: string) => ((await list('?direction=OUT', who)).body.items as { id: string; unread: boolean }[]).find((m) => m.id === String(groupMail._id))?.unread;
+      check('mail: opening it marks it read for that person only', (await unreadFor('procurement2')) === false && (await unreadFor('procurement')) === true);
+      await User.updateOne({ _id: buyer2._id }, { $set: { isActive: false } });
+
+      // The badge counts exactly the Received tab's unread mail, and "mark all read" clears that same set
+      for (const who of ['requester', 'hod.it', 'finance', 'store', 'procurement']) {
+        const c = await counts(who);
+        const sentUnread = ((await list('?direction=OUT&unread=1', who)).body.items as { sendStatus: string }[]).filter((m) => m.sendStatus === 'SENT').length;
+        check(`my mail: ${who}\u2019s badges match their tabs`, c.received === (await list('?direction=IN&unread=1&work=1', who)).body.total && c.sent === sentUnread, [c, sentUnread]);
+      }
+      check('my mail: the HOD\u2019s Received badge counts the approval request', (await counts('hod.it')).received >= 1);
+      const requesterBefore = await counts('requester');
+      check('my mail: mark all read clears the HOD\u2019s Received tab', (await call('POST', '/mail/read-all', t['hod.it'], { direction: 'IN' })).status === 200 && (await counts('hod.it')).received === 0 && (await list('?direction=IN&unread=1&work=1', 'hod.it')).body.total === 0);
+      check('my mail: ...and nobody else\u2019s', (await counts('requester')).received === requesterBefore.received);
+
+      // Finance stays scoped: no vendor quotes on an open RFQ, in either tab; vendors still have no Mailbox
+      check('my mail: Finance cannot see a vendor quote on an RFQ in either tab', !(await inIds('finance')).includes(String(q!._id)) && !(await outIds('finance')).includes(String(q!._id)) && (await call('GET', `/mail/${q!._id}`, t.finance)).status === 404);
+      check('my mail: vendors are still refused, whichever tab', (await list('?direction=IN', 'vendor1')).status === 403 && (await list('?direction=OUT', 'vendor2')).status === 403 && (await call('GET', '/mail/unread', t.vendor1)).status === 403);
+
+      // A reply is linked by its headers only when Gmail verified the sender or it came from someone the email went to
+      const replyTo = (from: string, verified: boolean) => deliver({ from, subject: `Re: ${prApproval.subject}`, body: 'About this requisition.', verified, inReplyTo: prApproval.messageIdHeader, threadId: prApproval.gmailThreadId });
+      const fromStranger = replyTo('Someone <someone@elsewhere.test>', false);
+      const fromRecipient = replyTo('Harish <hod.it@p2p.local>', false);
+      const fromVerified = replyTo('Partner <partner@verified.test>', true);
+      await sync();
+      const strangerDoc = await saved(fromStranger);
+      check('reply: an unverified reply from someone it was not sent to is only suggested', !strangerDoc?.links?.purchaseRequisition && strangerDoc?.matchMethod !== 'reply' && !!strangerDoc?.suggestions.some((sg) => sg.kind === 'purchaseRequisition' && String(sg.id) === String(flow.pr._id) && sg.label.includes('reply to')), strangerDoc && { links: strangerDoc.links, suggestions: strangerDoc.suggestions });
+      check('reply: a reply from one of its recipients is linked', String((await saved(fromRecipient))?.links?.purchaseRequisition) === String(flow.pr._id) && (await saved(fromRecipient))?.matchMethod === 'reply');
+      check('reply: a reply from a verified sender is linked', String((await saved(fromVerified))?.links?.purchaseRequisition) === String(flow.pr._id) && (await saved(fromVerified))?.matchMethod === 'reply');
+
+      // The footer says what a reply can and cannot do
+      check('footer: internal emails say replies do not approve anything, except the approval request', footerFor('INTERNAL', 'pr:1').endsWith("Approve or reject in Pulse Save: replies don't change the requisition.") && footerFor('INTERNAL', 'po:1:internal').endsWith("replies don't change the purchase order.") && prApproval.bodyText.includes('To approve, reply "Approved" from this email address, or approve or reject in Pulse Save.') && footerFor('INTERNAL', 'pr:1', 'pr.approval').endsWith("Any other reply doesn't change the requisition.") && !prApproval.bodyText.includes('Vendor Portal'));
+      check('footer: vendor emails say quotes go through the portal', footerFor('VENDOR', 'rfq:1').includes('Submit quotes through the Vendor Portal: emailed quotes are not counted as bids.') && !!issued?.bodyText.includes('Submit quotes through the Vendor Portal: emailed quotes are not counted as bids.') && !!issued?.bodyHtml?.includes('emailed quotes are not counted as bids'));
+
+      // Reserved test addresses are never emailed; real ones on the same email still are
+      check('reserved: test and documentation domains are recognised', ['a@p2p.local', 'b@shop.test', 'c@vendor.example', 'd@example.com', 'e@mail.example.org', 'F@X.LOCAL'].every(isReservedAddress) && !['f@hospital.org', 'g@gmail.com', 'h@local.in', 'i@testing.com', 'j@example.co'].some(isReservedAddress));
+      setSkipReservedAddresses(true);
+      const sentBefore = fake.mail.sent.length;
+      const outbound = (subject: string, to: { email: string }[]) => EmailMessage.create({ direction: 'OUT', from: { email: 'office@hospital.test' }, to, subject, snippet: subject, bodyText: subject, receivedAt: new Date(), sendStatus: 'QUEUED', threadKey: `test:${subject}`, recipientUserIds: [], category: 'OTHER', status: 'REVIEWED' });
+      const allReserved = await outbound('Only demo addresses', [{ email: 'hod.it@p2p.local' }, { email: 'x@shop.test' }]);
+      const mixed = await outbound('Some real addresses', [{ email: 'real.person@hospital.org' }, { email: 'demo@p2p.local' }]);
+      await drainOutbox(Date.now() + 5000, [allReserved._id, mixed._id]);
+      const skipped = await EmailMessage.findById(allReserved._id);
+      const mixedMime = fake.mail.sent[fake.mail.sent.length - 1].mime;
+      check('reserved: an email only to demo addresses is not sent, and says so', skipped?.sendStatus === 'SKIPPED' && skipped?.lastSendError === 'reserved_address' && fake.mail.sent.length === sentBefore + 1, skipped && { status: skipped.sendStatus });
+      check('reserved: an email to real and demo addresses goes to the real ones only', (await EmailMessage.findById(mixed._id))?.sendStatus === 'SENT' && /^To: .*real\.person@hospital\.org/m.test(mixedMime) && !mixedMime.includes('demo@p2p.local'));
+      setSkipReservedAddresses(false);
+      await EmailMessage.deleteMany({ _id: { $in: [allReserved._id, mixed._id] } });
+
+      // No department, no HOD: never every HOD in the hospital
+      const { PurchaseRequisition } = await import('../src/models/PurchaseRequisition');
+      const orphan = (await call('POST', '/requisitions', t.requester, { department: it._id, title: 'Orphan PR', priority: 'LOW', items: [{ description: 'Pens', quantity: 1, uom: 'EA', estimatedUnitPrice: 10 }] })).body;
+      await PurchaseRequisition.collection.updateOne({ _id: new Types.ObjectId(String(orphan._id)) }, { $set: { status: 'SUBMITTED' }, $unset: { department: '' } });
+      await notifyRecord('requisition', String(orphan._id));
+      check('hod: a PR with no department emails no HOD at all', (await EmailMessage.countDocuments({ 'links.purchaseRequisition': orphan._id, event: 'pr.approval' })) === 0);
+      await PurchaseRequisition.collection.updateOne({ _id: new Types.ObjectId(String(orphan._id)) }, { $set: { department: new Types.ObjectId(String(it._id)) } });
+      await notifyRecord('requisition', String(orphan._id));
+      const orphanMail = await EmailMessage.findOne({ 'links.purchaseRequisition': orphan._id, event: 'pr.approval' });
+      check('hod: ...while with its department it emails that department\u2019s HOD only', !!orphanMail && orphanMail.to.map((a) => a.email).join() === 'hod.it@p2p.local' && orphanMail.recipientUserIds?.map(String).join() === String(hodUser._id), orphanMail?.to);
+      await EmailMessage.deleteMany({ 'links.purchaseRequisition': orphan._id });
+      await PurchaseRequisition.deleteOne({ _id: orphan._id });
+
+      // The backfill: sent email from before recipients were recorded is matched by address until it is filled in
+      await EmailMessage.updateMany({ _id: { $in: [prApproval._id, issued!._id] } }, { $unset: { recipientUserIds: '' } });
+      check('backfill: older mail is still found by address meanwhile', (await inIds('hod.it')).includes(String(prApproval._id)));
+      const dryFill = await backfillRecipientUserIds({ apply: false });
+      const itemOf = (items: { id: string; users: string[] }[], id: unknown) => items.find((i) => i.id === String(id));
+      check('backfill: the dry run lists them with the accounts found, and changes nothing',
+        itemOf(dryFill, prApproval._id)?.users.join() === hodUser.name && itemOf(dryFill, issued!._id)?.users.length === 0 && (await EmailMessage.countDocuments({ _id: { $in: [prApproval._id, issued!._id] }, recipientUserIds: { $exists: true } })) === 0, dryFill);
+      const filled = await backfillRecipientUserIds({ apply: true });
+      check('backfill: --apply records them (a vendor email gets an empty list)', !!itemOf(filled, prApproval._id) && filled.every((i) => i.done) && (await EmailMessage.findById(prApproval._id))?.recipientUserIds?.map(String).join() === String(hodUser._id) && (await EmailMessage.findById(issued!._id))?.recipientUserIds?.length === 0, filled);
+      check('backfill: the HOD still finds it under Received, now by account', (await inIds('hod.it')).includes(String(prApproval._id)));
+      check('backfill: running it again changes nothing', (await backfillRecipientUserIds({ apply: true })).length === 0);
       check('mail: the requester cannot change mail', (await call('POST', `/mail/${replied!._id}/status`, t.requester, { status: 'REVIEWED' })).status === 403);
 
       // Senders are recognised from registered vendors and active users automatically; the Settings list is for extra addresses
@@ -1945,6 +2249,12 @@ async function main() {
       check('mail: a journey card carries its email count', procCard && procCard.emailCount === (await call('GET', `/mail/record?pr=${procCard.prId}&rfq=${procCard.rfqId}&po=${procCard.poId}`, t.procurement)).body.length && procCard.emailCount > 0, procCard?.emailCount);
       const reqCard = await cardFor('requester');
       check('mail: the requester\u2019s card counts only what they may see', reqCard && reqCard.emailCount === (await call('GET', `/mail/record?pr=${reqCard.prId}&rfq=${reqCard.rfqId}&po=${reqCard.poId}`, t.requester)).body.length && reqCard.emailCount < procCard.emailCount, [reqCard?.emailCount, procCard?.emailCount]);
+      // Its unread count is the server's, for that person, and drops as soon as one is opened
+      const cardMail = (await call('GET', `/mail/record?pr=${reqCard.prId}&rfq=${reqCard.rfqId}&po=${reqCard.poId}`, t.requester)).body as { id: string; unread: boolean }[];
+      check('mail: a journey card carries the person\u2019s unread count', reqCard.emailUnread === cardMail.filter((m) => m.unread).length, [reqCard.emailUnread, cardMail.filter((m) => m.unread).length]);
+      const firstUnread = cardMail.find((m) => m.unread);
+      if (firstUnread) await call('GET', `/mail/${firstUnread.id}`, t.requester);
+      check('mail: opening one lowers it by one, for that person only', !firstUnread || ((await cardFor('requester')).emailUnread === reqCard.emailUnread - 1 && (await cardFor('procurement')).emailUnread === procCard.emailUnread), firstUnread && [(await cardFor('requester')).emailUnread, reqCard.emailUnread]);
       const vendorCard = ((await call('GET', '/journey', t.vendor1)).body.tracks as any[]).find((tr) => tr.poId === String(flow.po._id));
       check('mail: vendors get no email count on their cards', !vendorCard || vendorCard.emailCount === undefined, vendorCard?.emailCount);
 
@@ -2062,8 +2372,11 @@ async function main() {
       check('cron: refused without CRON_SECRET set', (await raw('/cron/mail')).status === 401);
       env.cronSecret = 'cron-test-secret';
       check('cron: refused with the wrong secret', (await raw('/cron/mail', 'wrong')).status === 401);
+      fake.mail.messages.get(quietReport).labelIds = ['INBOX']; // moved out of Spam in Gmail; the sync is not told
       const cron = await fetch(`${base}/cron/mail`, { headers: { Authorization: 'Bearer cron-test-secret' } });
-      check('cron: runs with the secret', cron.status === 200 && 'sync' in (await cron.json()));
+      const cronBody = (cron.status === 200 ? await cron.json() : {}) as { sync?: string; reconciled?: number | null };
+      check('cron: runs with the secret', cron.status === 200 && 'sync' in cronBody);
+      check('cron: the daily reconcile mirrors a folder move the sync missed', (cronBody.reconciled ?? 0) >= 1 && (await saved(quietReport))?.category !== 'SPAM' && (await saved(quietReport))?.gmailSpam === false, cronBody);
       env.cronSecret = undefined;
 
       const finalStatus = await status();
@@ -2147,6 +2460,26 @@ async function main() {
   check('API reconnects by itself', await waitFor(async () => (await call('GET', '/health')).status === 200, 60_000));
   check('login works after reconnecting', (await call('POST', '/auth/login', undefined, credentials)).status === 200);
   check('data survives the outage', (await call('GET', '/auth/signup-options')).body.claimedRoles.includes('ADMIN'));
+
+  // ---- Resetting transactions (last: it clears what every test above made) ----------------------
+  {
+    const { resetTransactions } = await import('../src/services/dataReset.service');
+    const { PurchaseRequisition } = await import('../src/models/PurchaseRequisition');
+    const { EmailMessage } = await import('../src/models/EmailMessage');
+    const { Vendor } = await import('../src/models/Vendor');
+    const { Counter } = await import('../src/models/Counter');
+    const { Department } = await import('../src/models/Department');
+    const { Bid } = await import('../src/models/Bid');
+    const before = { users: await User.countDocuments(), vendors: await Vendor.countDocuments(), prs: await PurchaseRequisition.countDocuments(), allocated: (await Department.find()).map((d) => d.budget.allocated).join() };
+    const dryReset = await resetTransactions({ apply: false });
+    check('reset: the dry run counts the transactions and deletes nothing', dryReset.counts.find((c) => c.label === 'Purchase requisitions')?.count === before.prs && before.prs > 0 && (await PurchaseRequisition.countDocuments()) === before.prs && dryReset.counters.some((c) => c.startsWith('PR-')), dryReset);
+    const appliedReset = await resetTransactions({ apply: true });
+    check('reset: --apply removes every transaction', appliedReset.applied && (await PurchaseRequisition.countDocuments()) === 0 && (await EmailMessage.countDocuments()) === 0 && (await Bid.countDocuments()) === 0);
+    check('reset: users, vendors and budget allocations are kept; committed and consumed are cleared', (await User.countDocuments()) === before.users && (await Vendor.countDocuments()) === before.vendors && (await Department.find()).map((d) => d.budget.allocated).join() === before.allocated && (await Department.countDocuments({ $or: [{ 'budget.committed': { $gt: 0 } }, { 'budget.consumed': { $gt: 0 } }] })) === 0);
+    check('reset: transaction numbers restart, vendor codes keep counting', !(await Counter.findOne({ _id: { $regex: '^PR-' } })) && !!(await Counter.findOne({ _id: { $regex: '^VEN-' } })));
+    const freshPr = await call('POST', '/requisitions', t.requester, { department: it._id, title: 'After reset', priority: 'LOW', items: [{ description: 'Pens', quantity: 1, uom: 'EA', estimatedUnitPrice: 10 }] });
+    check('reset: the next PR is number 00001', freshPr.status === 201 && /^PR-\d{4}-00001$/.test(freshPr.body.prNumber), freshPr.body?.prNumber);
+  }
 
   server.close();
   await disconnectDatabase();

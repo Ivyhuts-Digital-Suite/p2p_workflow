@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
-import { BID_STATUS } from '../constants/status';
+import { BID_STATUS, RFQ_STATUS } from '../constants/status';
 import { Bid } from '../models/Bid';
+import { RFQ } from '../models/RFQ';
 import { round2 } from '../utils/money';
 
 /**
@@ -28,4 +29,21 @@ export async function evaluateRfqBids(rfqId: Types.ObjectId | string): Promise<v
       },
     })),
   );
+}
+
+/**
+ * Closes every published RFQ whose bidding time has ended, and ranks its bids. Bids are already refused after the
+ * closing time; this makes the status say so too. Run when RFQs are listed or opened, and by the daily cron.
+ */
+export async function closeExpiredRfqs(now = new Date()): Promise<number> {
+  const due = await RFQ.find({ status: RFQ_STATUS.PUBLISHED, closeAt: { $lte: now } }).select('_id').limit(100);
+  let closed = 0;
+  for (const { _id } of due) {
+    const done = await RFQ.updateOne({ _id, status: RFQ_STATUS.PUBLISHED, closeAt: { $lte: now } }, { $set: { status: RFQ_STATUS.CLOSED } });
+    if (done.modifiedCount) {
+      closed++;
+      await evaluateRfqBids(_id);
+    }
+  }
+  return closed;
 }

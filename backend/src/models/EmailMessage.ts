@@ -6,7 +6,8 @@ export type MailCategory = (typeof MAIL_CATEGORIES)[number];
 export const MAIL_STATUSES = ['NEW', 'REVIEWED', 'DISMISSED'] as const;
 export type MailStatus = (typeof MAIL_STATUSES)[number];
 
-export const SEND_STATUSES = ['QUEUED', 'SENDING', 'SENT', 'FAILED'] as const;
+/** SKIPPED: every recipient is a reserved test address (.local, .test, .example…), so nothing was emailed */
+export const SEND_STATUSES = ['QUEUED', 'SENDING', 'SENT', 'FAILED', 'SKIPPED'] as const;
 export type SendStatus = (typeof SEND_STATUSES)[number];
 
 export const LINK_KINDS = ['vendor', 'purchaseRequisition', 'rfq', 'purchaseOrder', 'invoice'] as const;
@@ -15,6 +16,30 @@ export type LinkKind = (typeof LINK_KINDS)[number];
 /** How a message came to be linked to its records */
 export const MATCH_METHODS = ['subject', 'reply', 'sender', 'manual', 'outbound'] as const;
 export type MatchMethod = (typeof MATCH_METHODS)[number];
+
+/** A document read from an email: the PO, the GRN or the final invoice. NONE: a person said it is not one. */
+export const DOCUMENT_TYPES = ['PO', 'GRN', 'INVOICE'] as const;
+export type DocumentType = (typeof DOCUMENT_TYPES)[number];
+
+export interface ICapturedDocument {
+  type: DocumentType | 'NONE';
+  /** The purchase order it belongs to */
+  purchaseOrder?: Types.ObjectId | null;
+  /** auto: read by the sync; manual: set by Procurement or Finance, and never changed by the sync again */
+  source: 'auto' | 'manual';
+  at: Date;
+  by?: Types.ObjectId | null;
+}
+
+/** What a reply did to the workflow: an approver's "Approved" applied, or why it was not. */
+export interface IWorkflowAction {
+  kind: 'PR_APPROVAL';
+  result: 'APPLIED' | 'REFUSED';
+  detail: string;
+  record?: Types.ObjectId | null;
+  by?: Types.ObjectId | null;
+  at: Date;
+}
 
 export interface IMailAddress {
   name?: string;
@@ -81,7 +106,15 @@ export interface IEmailMessage {
   matchMethod?: MatchMethod;
   suggestions: IMailSuggestion[];
   category: MailCategory;
-  categorySource: 'rules' | 'gemini' | 'manual';
+  /**
+   * Who chose the category. Spam is Gmail's call only: the rules and Gemini sort Inbox mail into work categories or Other.
+   * gmail: Gmail filed it as spam. It stays Spam until it leaves Gmail's spam folder, or a person re-files it here.
+   */
+  categorySource: 'rules' | 'gemini' | 'manual' | 'gmail';
+  /** Whether Gmail had it in its spam folder when last seen. Moves are mirrored when this changes. Unset on older mail. */
+  gmailSpam?: boolean;
+  /** An unverified sender mentions bank, account or payment details: shown with a warning to confirm by phone */
+  paymentAlert?: boolean;
   /** Gemini could not be asked yet (time or a failed call); a later sync tries again */
   classifyPending: boolean;
   summary?: string;
@@ -89,6 +122,10 @@ export interface IEmailMessage {
   reviewedBy?: Types.ObjectId;
   reviewedAt?: Date;
   readBy: Types.ObjectId[];
+  /** Incoming only: the PO, GRN or invoice document this email carries */
+  document?: ICapturedDocument;
+  /** Incoming only: a reply that approved a requisition (or was refused) */
+  workflowAction?: IWorkflowAction;
 
   // ---- Outgoing only ----
   /** The workflow event behind it, such as po.issued */
@@ -105,6 +142,11 @@ export interface IEmailMessage {
   dedupeKey?: string;
   /** The person whose action caused this email (submitting, approving, issuing…), for their Sent tab */
   triggeredBy?: Types.ObjectId | null;
+  /**
+   * The user accounts it was sent to, recorded when it is queued, for their own Received tab ("My mail"). Unset on
+   * mail sent before it was recorded (the backfill script fills it in); those are matched by address until then.
+   */
+  recipientUserIds?: Types.ObjectId[];
   sendStatus?: SendStatus;
   sendAttempts: number;
   sendClaimedAt?: Date;
@@ -173,13 +215,42 @@ const emailMessageSchema = new Schema<IEmailMessage>(
       default: [],
     },
     category: { type: String, enum: MAIL_CATEGORIES, default: 'OTHER' },
-    categorySource: { type: String, enum: ['rules', 'gemini', 'manual'], default: 'rules' },
+    categorySource: { type: String, enum: ['rules', 'gemini', 'manual', 'gmail'], default: 'rules' },
     classifyPending: { type: Boolean, default: false },
+    gmailSpam: Boolean,
+    paymentAlert: { type: Boolean, default: false },
     summary: String,
     status: { type: String, enum: MAIL_STATUSES, default: 'NEW' },
     reviewedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     reviewedAt: Date,
     readBy: { type: [{ type: Schema.Types.ObjectId, ref: 'User' }], default: [] },
+    document: {
+      type: new Schema<ICapturedDocument>(
+        {
+          type: { type: String, enum: [...DOCUMENT_TYPES, 'NONE'], required: true },
+          purchaseOrder: { type: Schema.Types.ObjectId, ref: 'PurchaseOrder', default: null },
+          source: { type: String, enum: ['auto', 'manual'], required: true },
+          at: { type: Date, required: true },
+          by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    workflowAction: {
+      type: new Schema<IWorkflowAction>(
+        {
+          kind: { type: String, enum: ['PR_APPROVAL'], required: true },
+          result: { type: String, enum: ['APPLIED', 'REFUSED'], required: true },
+          detail: { type: String, default: '' },
+          record: { type: Schema.Types.ObjectId, default: null },
+          by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+          at: { type: Date, required: true },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     event: String,
     journeyStep: String,
     audienceLabel: String,
@@ -187,6 +258,8 @@ const emailMessageSchema = new Schema<IEmailMessage>(
     threadKey: { type: String, index: true },
     dedupeKey: String,
     triggeredBy: { type: Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    // No default: an unset list marks older mail, matched by address until the backfill fills it in
+    recipientUserIds: { type: [Schema.Types.ObjectId], ref: 'User', default: undefined, index: true },
     sendStatus: { type: String, enum: SEND_STATUSES },
     sendAttempts: { type: Number, default: 0 },
     sendClaimedAt: Date,
@@ -205,6 +278,7 @@ emailMessageSchema.index({ 'links.purchaseOrder': 1 });
 emailMessageSchema.index({ 'links.purchaseRequisition': 1 });
 emailMessageSchema.index({ 'links.rfq': 1 });
 emailMessageSchema.index({ 'links.vendor': 1 });
+emailMessageSchema.index({ 'document.purchaseOrder': 1 });
 emailMessageSchema.index({ sendStatus: 1, sendClaimedAt: 1 });
 emailMessageSchema.index({ subject: 'text', snippet: 'text', bodyText: 'text', 'from.email': 'text', 'from.name': 'text' }, { name: 'mail_search', weights: { subject: 5, 'from.email': 3, 'from.name': 3, snippet: 2, bodyText: 1 } });
 

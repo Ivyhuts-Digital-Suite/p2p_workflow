@@ -61,7 +61,9 @@ export interface GoogleGateway {
   /** Message ids matching a Gmail search, newest first */
   listMessages(accessToken: string, query: string, maxResults: number, pageToken?: string): Promise<{ ids: string[]; nextPageToken?: string }>;
   /** Messages added since a history position. Throws GoogleError('history_expired') when the position is too old. */
-  listHistory(accessToken: string, startHistoryId: string, pageToken?: string): Promise<{ ids: string[]; nextPageToken?: string; historyId: string }>;
+  /** ids: new messages and ones moved into the Inbox; inboxed: just the moved ones (a saved Gmail-spam message moved back is taken out of Spam) */
+  /** New messages, and (relabelled) ones moved into or out of Spam, or into the Inbox */
+  listHistory(accessToken: string, startHistoryId: string, pageToken?: string): Promise<{ ids: string[]; relabelled?: string[]; nextPageToken?: string; historyId: string }>;
   getMessage(accessToken: string, id: string): Promise<GmailMessage>;
   getAttachment(accessToken: string, messageId: string, attachmentId: string): Promise<Buffer>;
   /** Sends a complete MIME message, in the given thread when there is one */
@@ -150,13 +152,24 @@ const googleGateway: GoogleGateway = {
 
   async listHistory(accessToken, startHistoryId, pageToken) {
     try {
-      const { data } = await axios.get<{ history?: { messagesAdded?: { message: { id: string } }[] }[]; nextPageToken?: string; historyId: string }>(`${GMAIL}/history`, {
-        params: { startHistoryId, historyTypes: 'messageAdded', maxResults: 100, pageToken },
+      // New messages, and folder moves, which Gmail reports as label changes: into or out of Spam ("Report spam",
+      // "Not spam"), or into the Inbox. historyTypes is repeated, not an array: axios would send historyTypes[]=…,
+      // which Gmail ignores.
+      const params = new URLSearchParams({ startHistoryId, maxResults: '100' });
+      for (const type of ['messageAdded', 'labelAdded', 'labelRemoved']) params.append('historyTypes', type);
+      if (pageToken) params.set('pageToken', pageToken);
+      type Change = { message: { id: string }; labelIds?: string[] };
+      const { data } = await axios.get<{ history?: { messagesAdded?: Change[]; labelsAdded?: Change[]; labelsRemoved?: Change[] }[]; nextPageToken?: string; historyId: string }>(`${GMAIL}/history?${params}`, {
         headers: authHeader(accessToken),
         timeout: 10_000,
       });
-      const ids = (data.history ?? []).flatMap((h) => (h.messagesAdded ?? []).map((m) => m.message.id));
-      return { ids: [...new Set(ids)], nextPageToken: data.nextPageToken, historyId: String(data.historyId) };
+      const history = data.history ?? [];
+      const relabelled = history.flatMap((h) => [
+        ...(h.labelsAdded ?? []).filter((c) => c.labelIds?.some((l) => l === 'SPAM' || l === 'INBOX')),
+        ...(h.labelsRemoved ?? []).filter((c) => c.labelIds?.includes('SPAM')),
+      ]).map((c) => c.message.id);
+      const added = history.flatMap((h) => (h.messagesAdded ?? []).map((m) => m.message.id));
+      return { ids: [...new Set([...added, ...relabelled])], relabelled: [...new Set(relabelled)], nextPageToken: data.nextPageToken, historyId: String(data.historyId) };
     } catch (err) {
       if ((err as { response?: { status?: number } })?.response?.status === 404) throw new GoogleError('history_expired');
       throw safeError(err);

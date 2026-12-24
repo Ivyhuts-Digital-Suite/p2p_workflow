@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, isTransientError } from '../../api/client';
 import { mailApi } from '../../api/services';
-import { CATEGORY_LABEL, MailBadges, MessageBody, decodeEntities, senderText } from '../../components/MailViews';
+import { CATEGORY_LABEL, DOCUMENT_LABEL, MailBadges, MessageBody, decodeEntities, senderText } from '../../components/MailViews';
 import { toast } from '../../components/overlays';
 import { Card, Empty, ErrorBanner, Page } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
+import { mailboxTitle } from '../../config/navigation';
 import { CountBadge, useMailCounts } from '../../context/MailCountsContext';
-import type { MailCategory, MailList, MailMessage } from '../../types';
+import type { MailCategory, MailDocumentType, MailList, MailMessage } from '../../types';
 import { formatDate, formatDateTime } from '../../utils/format';
 
 /** The list refreshes (and asks the server to sync) this often while the page is open and visible. */
@@ -15,7 +16,7 @@ const CATEGORIES = Object.keys(CATEGORY_LABEL) as MailCategory[];
 
 interface Filters {
   q: string;
-  /** Received only: '' = all work mail (no Other or Spam), 'ALL' = every category, or one category */
+  /** Received only: '' = everything but Spam, 'ALL' = every category, Spam included, or one category */
   category: '' | 'ALL' | MailCategory;
   status: '' | 'NEW' | 'REVIEWED' | 'DISMISSED' | 'ALL';
   unread: boolean;
@@ -33,7 +34,7 @@ function toParams(tab: Tab, f: Filters, page: number, sync: boolean): Record<str
   const p: Record<string, string> = { page: String(page), direction: tab };
   if (sync) p.sync = '1';
   if (f.q.trim()) p.q = f.q.trim();
-  // On Received the default is work mail only (no Other or Spam); "All categories" or one category widens it.
+  // On Received the default hides only Spam (Gmail's spam folder); "All categories" or one category widens or narrows it.
   // Sent mail is not sorted, so the category control applies to Received only.
   if (tab === 'IN') {
     if (f.category) p.category = f.category;
@@ -125,6 +126,9 @@ function MessageActions({ message, onChange }: { message: MailMessage; onChange:
             </button>
           </>
         )}
+      </div>
+      {message.direction === 'IN' && <DocumentControl message={message} busy={busy} run={run} />}
+      <div className="mail-action-row">
         {message.status !== 'REVIEWED' && (
           <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void run(() => mailApi.setStatus(message.id, 'REVIEWED'), 'Marked as reviewed.')}>
             Mark reviewed
@@ -153,6 +157,43 @@ function MessageActions({ message, onChange }: { message: MailMessage; onChange:
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Which document the email carries (PO, GRN or final invoice) and the order it belongs to. The sync sets it when it is
+ * certain; a person sets or corrects it here, and the sync never changes their choice.
+ */
+function DocumentControl({ message, busy, run }: { message: MailMessage; busy: boolean; run: (work: () => Promise<MailMessage>, done?: string) => Promise<void> }) {
+  const current = message.document?.type ?? '';
+  const [type, setType] = useState<string>(current);
+  const [number, setNumber] = useState('');
+  useEffect(() => setType(message.document?.type ?? ''), [message.id, message.document?.type]);
+  const needsNumber = type === 'PO' || type === 'GRN' || type === 'INVOICE';
+  return (
+    <form
+      className="mail-action-row"
+      onSubmit={(e) => {
+        e.preventDefault();
+        const chosen = type === '' ? null : (type as MailDocumentType | 'NONE');
+        void run(() => mailApi.setDocument(message.id, chosen, needsNumber ? number.trim() : undefined), chosen === null ? 'Document cleared.' : chosen === 'NONE' ? 'Marked as not a document.' : `Attached as the ${DOCUMENT_LABEL[chosen]}.`).then(() => setNumber(''));
+      }}
+    >
+      <label className="small">
+        Document{' '}
+        <select className="input input-sm" value={type} disabled={busy} onChange={(e) => setType(e.target.value)}>
+          <option value="">{current ? 'Clear' : 'Not set'}</option>
+          <option value="PO">Purchase order</option>
+          <option value="GRN">GRN</option>
+          <option value="INVOICE">Final invoice</option>
+          <option value="NONE">Not a document</option>
+        </select>
+      </label>
+      {needsNumber && <input className="input input-sm" placeholder="For PO-…, PR-… or RFQ-…" value={number} onChange={(e) => setNumber(e.target.value)} aria-label="The order it belongs to" />}
+      <button className="btn btn-sm" disabled={busy || (needsNumber && !number.trim()) || (type === current && !needsNumber)}>
+        Save document
+      </button>
+    </form>
   );
 }
 
@@ -220,7 +261,7 @@ function ThreadView({ id, canManage, onChanged, onRead }: { id: string; canManag
 
 export function MailboxPage() {
   const { user } = useAuth();
-  const { counts, refresh: refreshCounts } = useMailCounts();
+  const { counts, refresh: refreshCounts, markRead } = useMailCounts();
   const [tab, setTab] = useState<Tab>('IN');
   const [filters, setFilters] = useState<Filters>(NO_FILTERS);
   const [draft, setDraft] = useState(NO_FILTERS.q);
@@ -283,8 +324,8 @@ export function MailboxPage() {
   const markAllRead = async () => {
     try {
       await mailApi.markAllRead(tab);
+      markRead(tab, 'all');
       await load(false);
-      refreshCounts();
     } catch (err) {
       toast(errorMessage(err), 'info');
     }
@@ -311,9 +352,24 @@ export function MailboxPage() {
     ['attachments', 'With attachments'],
   ] as const;
 
+  // The company mailbox (tabs by Gmail's direction) or "My mail" (tabs from this person's own point of view)
+  const personal = list ? list.view === 'personal' : !!user && mailboxTitle(user.role) === 'My mail';
+  const tabHint = personal
+    ? received
+      ? 'Emails Pulse Save sent you, and mail about your requisitions and orders.'
+      : 'Emails your actions sent to other people.'
+    : received
+      ? 'Everything that came into the shared Gmail account.'
+      : 'Everything Pulse Save sent from it.';
+
   return (
     <Page
-      title="Mailbox"
+      title={personal ? 'My mail' : 'Company mailbox'}
+      subtitle={
+        personal
+          ? 'Only your own mail: what Pulse Save emailed you, mail on your records, and what your actions emailed to others.'
+          : `${box?.email ?? 'The shared Pulse Save Gmail account'}: everything Pulse Save sends and receives`
+      }
       actions={
         <button className="btn btn-primary" disabled={checking || !box?.connected || box.needsReconnect || user?.role === 'AUDITOR'} onClick={() => void checkNow()}>
           {checking ? 'Checking…' : 'Check now'}
@@ -356,6 +412,7 @@ export function MailboxPage() {
           </button>
         )}
       </div>
+      <p className="muted small mail-tab-hint">{tabHint}</p>
 
       <Card>
         <div className="mail-toolbar">
@@ -370,8 +427,8 @@ export function MailboxPage() {
             <button className="btn">Search</button>
             {received && (
               <select className="input" value={filters.category} onChange={(e) => set({ category: e.target.value as Filters['category'] })} aria-label="Category">
-                <option value="">All work mail</option>
-                <option value="ALL">All categories</option>
+                <option value="">All but spam</option>
+                <option value="ALL">All, spam included</option>
                 {CATEGORIES.map((c) => (
                   <option key={c} value={c}>
                     {CATEGORY_LABEL[c]}
@@ -475,8 +532,10 @@ export function MailboxPage() {
               canManage={!!list?.canManage}
               onChanged={() => void load(false)}
               onRead={() => {
+                // The badge drops at once for the row just read; the server's count then settles the rest of its thread.
+                if (list?.items.find((m) => m.id === selected)?.unread) markRead(tab, 1);
+                else refreshCounts();
                 void load(false);
-                refreshCounts();
               }}
             />
           ) : (

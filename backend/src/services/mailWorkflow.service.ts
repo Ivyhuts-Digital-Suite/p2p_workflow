@@ -1,0 +1,342 @@
+import { Types } from 'mongoose';
+import { ROLES, Role } from '../constants/roles';
+import { APPROVAL_STATUS, PO_STATUS, PR_STATUS } from '../constants/status';
+import { DOCUMENT_TYPES, DocumentType, EmailMessage, EmailMessageDocument, IEmailMessage } from '../models/EmailMessage';
+import { PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
+import { PurchaseRequisition } from '../models/PurchaseRequisition';
+import { User } from '../models/User';
+import { Vendor } from '../models/Vendor';
+import { approvePrAs } from '../modules/requisition/requisition.controller';
+import { AuthUser } from '../types/auth';
+import { loadSettings } from './integrations.service';
+import { resolveDocument } from './mailMatch.service';
+import { documentNumbers } from './mailParse';
+import { notifyRecord } from './notify.service';
+
+/*
+ * What incoming email does to the workflow, after it is saved and linked:
+ *  1. an approver's reply of "Approved" to a PR approval email approves that PR, as them;
+ *  2. an email carrying the PO, the GRN or the final invoice (the system address in CC) attaches that document to its
+ *     purchase order; once all three are there, the PO is flagged for Finance to verify.
+ * Each step is strict: when anything is uncertain, nothing changes and the email waits for a person in the Mailbox.
+ */
+
+// ---- 1. Approval by reply -------------------------------------------------------------------------------------
+
+/** The reply's own text: everything before the quoted email (a line starting ">", "On … wrote:", "From:", "-----Original Message"). */
+export function replyText(body: string): string {
+  const lines = body.replace(/\r/g, '').split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line.startsWith('>') || /^-{2,}\s*original message/i.test(line) || /^_{5,}$/.test(line) || /^from:\s/i.test(line)) break;
+    // Gmail's "On Tue, 1 Dec 2026 at 10:00, Name <a@b> wrote:" can wrap over two lines
+    if (/^on\s.+/i.test(line) && /wrote:\s*$/i.test(`${line} ${lines[i + 1]?.trim() ?? ''}`)) break;
+    out.push(lines[i]);
+  }
+  return out.join('\n').trim();
+}
+
+const NEGATIVE = /\b(not|no|don'?t|do not|never|reject(ed)?|declined?|hold|cancel(led)?|wait|query|question|but)\b/i;
+
+/**
+ * Whether a reply approves: its first line starts with "Approved" or "Approve" ("Yes, approved", "I approve" too) and says
+ * nothing against it. Anything else ("Not approved", "Approved, but…", a question) is left for the approver in the app.
+ */
+export function isApprovalReply(body: string): boolean {
+  const first = replyText(body).split('\n').map((l) => l.trim()).find(Boolean) ?? '';
+  if (first.length > 120) return false;
+  return /^(yes[\s,.!-]+)?(i\s+)?approved?\b/i.test(first) && !NEGATIVE.test(first);
+}
+
+/** The approval email this replies to (by its In-Reply-To or References header), if it is one. */
+async function approvalEmailFor(message: Pick<IEmailMessage, 'inReplyTo' | 'references'>) {
+  const ids = [message.inReplyTo, ...(message.references ?? [])].filter((v): v is string => !!v);
+  if (!ids.length) return null;
+  return EmailMessage.findOne({ direction: 'OUT', event: 'pr.approval', messageIdHeader: { $in: ids } }).sort({ sentAt: -1 }).select('dedupeKey to recipientUserIds links');
+}
+
+const authUserOf = (u: { _id: Types.ObjectId; name: string; email: string; role: string; department?: Types.ObjectId | null; vendor?: Types.ObjectId | null; doaLimit?: number }): AuthUser => ({
+  id: u._id.toString(),
+  name: u.name,
+  email: u.email,
+  role: u.role as Role,
+  department: u.department?.toString(),
+  vendor: u.vendor?.toString(),
+  doaLimit: u.doaLimit ?? 0,
+});
+
+/**
+ * Applies an emailed "Approved" to the requisition it answers. Every condition must hold:
+ *  - it replies to a PR approval email, for the round and level still waiting (not an older one);
+ *  - Gmail verified the sender, and the sender is an active account that the approval email went to;
+ *  - that person may take the step (the same checks as the Approve button, budget included).
+ * The outcome is kept on the email, so it is applied once and a refusal is visible in the Mailbox.
+ */
+export async function applyEmailApproval(message: EmailMessageDocument): Promise<IEmailMessage['workflowAction'] | null> {
+  if (message.direction !== 'IN' || message.category === 'SPAM' || message.workflowAction) return null;
+  if (!isApprovalReply(message.bodyText ?? '')) return null;
+  const original = await approvalEmailFor(message);
+  if (!original?.dedupeKey) return null;
+  const [, prId, round, level] = original.dedupeKey.split(':');
+  if (!Types.ObjectId.isValid(prId)) return null;
+
+  const refuse = (detail: string, by?: Types.ObjectId | null) => ({ kind: 'PR_APPROVAL' as const, result: 'REFUSED' as const, detail, record: new Types.ObjectId(prId), by: by ?? null, at: new Date() });
+  const from = message.from.email.trim().toLowerCase();
+  const user = await User.findOne({ email: from, isActive: true }).select('name email role department vendor doaLimit');
+  let action: NonNullable<IEmailMessage['workflowAction']>;
+  const pr = await PurchaseRequisition.findById(prId);
+  const pending = pr?.approvals.find((a) => a.status === APPROVAL_STATUS.PENDING);
+  const currentRound = pr ? pr.history.filter((h) => h.action === 'SUBMITTED').length : 0;
+  const wentTo = !!user && ((original.recipientUserIds ?? []).some((id) => id.equals(user._id)) || original.to.some((a) => a.email.trim().toLowerCase() === from));
+
+  if (!message.senderVerified) action = refuse('Not applied: Gmail could not verify the sender, so approve in Pulse Save', user?._id);
+  else if (!user || !wentTo) action = refuse('Not applied: the reply did not come from the approver this email was sent to', user?._id);
+  else if (!pr || pr.status !== PR_STATUS.SUBMITTED || !pending) action = refuse(`Not applied: the requisition is ${pr?.status ?? 'missing'}, not waiting for approval`, user._id);
+  else if (String(currentRound) !== round || String(pending.level) !== level) action = refuse('Not applied: this replies to an older approval request (the requisition changed since)', user._id);
+  else {
+    try {
+      await approvePrAs(pr, authUserOf(user), 'Approved by email reply');
+      action = { kind: 'PR_APPROVAL', result: 'APPLIED', detail: `Approved ${pr.prNumber} as ${user.name}`, record: pr._id, by: user._id, at: new Date() };
+    } catch (err) {
+      action = refuse(`Not applied: ${(err as Error).message}`, user._id);
+    }
+  }
+  // Claimed once: a second sync of the same email changes nothing
+  const claimed = await EmailMessage.updateOne({ _id: message._id, workflowAction: { $exists: false } }, { $set: { workflowAction: action } });
+  message.workflowAction = action;
+  if (claimed.modifiedCount && action.result === 'APPLIED') await notifyRecord('requisition', prId, user!._id.toString());
+  return action;
+}
+
+// ---- 2. PO, GRN and invoice documents -------------------------------------------------------------------------
+
+const DOCUMENT_FILE = /\.(pdf|png|jpe?g|gif|webp|tiff?|heic|docx?|xlsx?|csv)$/i;
+const DOCUMENT_MIME = /^(application\/pdf|image\/|application\/(msword|vnd\.openxmlformats|vnd\.ms-excel))/i;
+const isDocumentFile = (a: { filename: string; mimeType: string }) => DOCUMENT_FILE.test(a.filename) || DOCUMENT_MIME.test(a.mimeType);
+
+const WORDS: Record<DocumentType, RegExp> = {
+  INVOICE: /\b(tax\s+invoice|final\s+invoice|invoice|bill\s+(no|number))\b|\binv[-_\s#]?\d/i,
+  GRN: /\b(g\.?r\.?n|goods\s+rece(i|ie)pt(\s+note)?|material\s+receipt|receiving\s+report|m\.?r\.?n)\b/i,
+  PO: /\b(purchase\s+order|p\.?o\.?\s*(no|number|#))\b|\bpo[-_\s#]?\d/i,
+};
+
+/** Which documents the words of an email name: the subject decides first, then the attachments' names. */
+function namedTypes(subject: string, filenames: string[]): DocumentType[] {
+  const inSubject = DOCUMENT_TYPES.filter((t) => WORDS[t].test(subject));
+  if (inSubject.length) return inSubject;
+  return DOCUMENT_TYPES.filter((t) => filenames.some((f) => WORDS[t].test(f.replace(/[_.]/g, ' '))));
+}
+
+/** A cancelled or rejected PO takes no documents; one also closed takes none without its number */
+const DEAD_PO: string[] = [PO_STATUS.CANCELLED, PO_STATUS.REJECTED];
+const FINISHED_PO: string[] = [...DEAD_PO, PO_STATUS.CLOSED, PO_STATUS.SHORT_CLOSED];
+/** Not a final invoice */
+const NOT_FINAL = /\b(pro\s*-?\s*forma|quotation|quote|estimate)\b/i;
+
+interface Sender {
+  kind: 'VENDOR' | 'STORE' | 'INTERNAL' | null;
+  vendor?: Types.ObjectId | null;
+}
+
+/** Who sent it, for documents: a vendor (theirs is the invoice), the Store (the GRN) or other staff (the PO). */
+async function senderOf(email: string): Promise<Sender> {
+  const address = email.trim().toLowerCase();
+  const known = (await loadSettings()).knownAddresses.find((a) => a.active && a.email === address);
+  if (known?.category === 'VENDOR' && known.vendor) return { kind: 'VENDOR', vendor: known.vendor };
+  if (known?.category === 'INTERNAL') return { kind: 'INTERNAL' };
+  const vendor = await Vendor.findOne({ email: address }).select('_id');
+  if (vendor) return { kind: 'VENDOR', vendor: vendor._id };
+  const user = await User.findOne({ email: address, isActive: true }).select('role vendor');
+  if (!user) return { kind: null };
+  if (user.role === ROLES.VENDOR) return user.vendor ? { kind: 'VENDOR', vendor: user.vendor } : { kind: null };
+  return { kind: user.role === ROLES.STORE ? 'STORE' : 'INTERNAL' };
+}
+
+/** Every address a vendor is known by: its own, its users', and the Admin's list. */
+async function vendorAddresses(vendorId: Types.ObjectId): Promise<Set<string>> {
+  const [vendor, users, settings] = await Promise.all([Vendor.findById(vendorId).select('email'), User.find({ vendor: vendorId }).select('email'), loadSettings()]);
+  const known = settings.knownAddresses.filter((a) => a.active && a.vendor && a.vendor.equals(vendorId)).map((a) => a.email);
+  return new Set([vendor?.email, ...users.map((u) => u.email), ...known].filter((e): e is string => !!e).map((e) => e.trim().toLowerCase()));
+}
+
+const recipientsOf = (m: Pick<IEmailMessage, 'to' | 'cc'>) => [...m.to, ...m.cc].map((a) => a.email.trim().toLowerCase());
+
+/** The purchase orders the document numbers in an email point to (a PR, RFQ, PO, GRN or invoice number all lead to one). */
+async function numberedOrders(texts: string[]): Promise<Set<string>> {
+  const found = new Set<string>();
+  const numbers = [...new Set(texts.flatMap((t) => documentNumbers(t)))].slice(0, 10);
+  for (const number of numbers) {
+    const doc = await resolveDocument(number);
+    if (doc?.links.purchaseOrder) found.add(doc.links.purchaseOrder.toString());
+    else if (doc?.links.purchaseRequisition) {
+      const po = await PurchaseOrder.findOne({ requisitions: doc.links.purchaseRequisition, status: { $nin: DEAD_PO } }).select('_id');
+      if (po) found.add(po._id.toString());
+    } else if (doc?.kind === 'rfq') {
+      const po = await PurchaseOrder.findOne({ rfq: doc.id, status: { $nin: DEAD_PO } }).select('_id');
+      if (po) found.add(po._id.toString());
+    }
+  }
+  return found;
+}
+
+/** Open POs that do not have this document yet */
+async function waitingFor(type: DocumentType, filter: Record<string, unknown>): Promise<PurchaseOrderDocument[]> {
+  const pos = await PurchaseOrder.find({ ...filter, status: { $nin: FINISHED_PO } }).sort({ createdAt: -1 }).limit(50);
+  if (!pos.length) return [];
+  const have = new Set((await EmailMessage.find({ 'document.purchaseOrder': { $in: pos.map((p) => p._id) }, 'document.type': type }).distinct('document.purchaseOrder')).map(String));
+  return pos.filter((p) => !have.has(p._id.toString()));
+}
+
+export interface DocumentDecision {
+  type: DocumentType;
+  purchaseOrder: Types.ObjectId;
+}
+
+/**
+ * Which document an email carries and which PO it belongs to, or null when that is not certain:
+ *  - it must come from a sender Gmail verified, outside Spam, with a PDF, image, Word or Excel file attached;
+ *  - the type is named in the subject or a file name, and must suit the sender: the final invoice from the PO's own
+ *    vendor, the GRN from the Store (or an address the Admin listed as internal), the PO from staff or the PO system,
+ *    sent to that PO's vendor;
+ *  - the PO is the one its document numbers (PR, RFQ, PO, GRN or invoice number, in the subject, file names or the
+ *    reply's text) point to, or the link already made. Without a number, the only open PO of that vendor still waiting
+ *    for this document. Two different POs, or none, and nothing is attached.
+ */
+export async function decideDocument(message: EmailMessageDocument): Promise<DocumentDecision | null> {
+  if (message.direction !== 'IN' || message.category === 'SPAM' || !message.senderVerified) return null;
+  const files = message.attachments.filter(isDocumentFile);
+  if (!files.length) return null;
+  const sender = await senderOf(message.from.email);
+  if (!sender.kind) return null;
+  const named = namedTypes(message.subject, files.map((f) => f.filename));
+  // Each sender sends one kind: a vendor the invoice, the Store the GRN, other staff the PO
+  const fits: Record<NonNullable<Sender['kind']>, DocumentType> = { VENDOR: 'INVOICE', STORE: 'GRN', INTERNAL: 'PO' };
+  let type: DocumentType | undefined = named.length === 1 ? named[0] : named.find((t) => t === fits[sender.kind!]);
+  // Staff other than the Store may forward a GRN too, when the words say so plainly
+  if (!type && sender.kind === 'INTERNAL' && named.length === 1 && named[0] === 'GRN') type = 'GRN';
+  if (!type) return null;
+  if (type === 'INVOICE' && (sender.kind !== 'VENDOR' || NOT_FINAL.test(message.subject))) return null;
+  if (type === 'GRN' && sender.kind === 'VENDOR') return null;
+  if (type === 'PO' && sender.kind !== 'INTERNAL') return null;
+
+  const texts = [message.subject, ...files.map((f) => f.filename), replyText(message.bodyText ?? '').slice(0, 5000)];
+  const orders = await numberedOrders(texts);
+  if (message.links?.purchaseOrder) orders.add(message.links.purchaseOrder.toString());
+  let po: PurchaseOrderDocument | null = null;
+  if (orders.size > 1) return null;
+  if (orders.size === 1) po = await PurchaseOrder.findOne({ _id: [...orders][0], status: { $nin: DEAD_PO } });
+  else if (type === 'INVOICE') {
+    const open = await waitingFor('INVOICE', { vendor: sender.vendor });
+    po = open.length === 1 ? open[0] : null;
+  } else if (type === 'PO') {
+    // The PO goes to its vendor: the vendor among the recipients with exactly one awarded order waiting for it
+    const to = new Set(recipientsOf(message));
+    const candidates: PurchaseOrderDocument[] = [];
+    for (const candidate of await waitingFor('PO', {})) {
+      const addresses = await vendorAddresses(candidate.vendor);
+      if ([...addresses].some((a) => to.has(a))) candidates.push(candidate);
+    }
+    po = candidates.length === 1 ? candidates[0] : null;
+  } else {
+    // A GRN without a number: the only order waiting for one whose vendor is named, or whose requester it was sent to
+    const text = `${message.subject}\n${replyText(message.bodyText ?? '').slice(0, 5000)}`.toLowerCase();
+    const to = new Set(recipientsOf(message));
+    const candidates: PurchaseOrderDocument[] = [];
+    for (const candidate of await waitingFor('GRN', {})) {
+      const vendor = await Vendor.findById(candidate.vendor).select('companyName');
+      const vendorNamed = !!vendor?.companyName && vendor.companyName.trim().length >= 3 && text.includes(vendor.companyName.trim().toLowerCase());
+      const requesters = await PurchaseRequisition.find({ _id: { $in: candidate.requisitions } }).populate<{ requester: { email: string } }>('requester', 'email');
+      const sentToRequester = requesters.some((r) => r.requester?.email && to.has(r.requester.email.toLowerCase()));
+      if (vendorNamed || sentToRequester) candidates.push(candidate);
+    }
+    po = candidates.length === 1 ? candidates[0] : null;
+  }
+  if (!po) return null;
+
+  // The sender must belong on this order
+  if (type === 'INVOICE' && !(sender.vendor && po.vendor.equals(sender.vendor))) return null;
+  if (type === 'PO') {
+    const addresses = await vendorAddresses(po.vendor);
+    if (!recipientsOf(message).some((a) => addresses.has(a))) return null;
+  }
+  // An email already linked to another order or vendor is not moved
+  if (message.links?.purchaseOrder && !message.links.purchaseOrder.equals(po._id)) return null;
+  if (message.links?.vendor && !message.links.vendor.equals(po.vendor)) return null;
+  return { type, purchaseOrder: po._id };
+}
+
+/** Attaches an email's document to its PO (links included) and updates the PO's set. A person's choice is never changed. */
+export async function captureDocument(message: EmailMessageDocument): Promise<DocumentDecision | null> {
+  if (message.document?.source === 'manual') return null;
+  if (message.document?.purchaseOrder) return { type: message.document.type as DocumentType, purchaseOrder: message.document.purchaseOrder };
+  const decision = await decideDocument(message);
+  if (!decision) return null;
+  const po = await PurchaseOrder.findById(decision.purchaseOrder).select('vendor rfq requisitions');
+  if (!po) return null;
+  const set: Record<string, unknown> = { document: { type: decision.type, purchaseOrder: po._id, source: 'auto', at: new Date(), by: null } };
+  // Only empty links are filled: anything already linked stays as it is
+  const fill = { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null };
+  for (const [field, value] of Object.entries(fill)) if (value && !message.links?.[field as keyof typeof fill]) set[`links.${field}`] = value;
+  if (!message.matchMethod) set.matchMethod = 'subject';
+  const done = await EmailMessage.updateOne({ _id: message._id, $or: [{ document: { $exists: false } }, { document: null }] }, { $set: set, $pull: { suggestions: { id: po._id } } });
+  if (!done.modifiedCount) return null;
+  await refreshDocumentSet(po._id);
+  return decision;
+}
+
+/** Sets a document by hand (Procurement or Finance): a type and the PO, or NONE to say the email is not one. */
+export async function setDocument(message: EmailMessageDocument, type: DocumentType | 'NONE' | null, purchaseOrder: Types.ObjectId | null, by: string) {
+  const before = message.document?.purchaseOrder ?? null;
+  if (type === null) await EmailMessage.updateOne({ _id: message._id }, { $unset: { document: '' } });
+  else {
+    await EmailMessage.updateOne(
+      { _id: message._id },
+      { $set: { document: { type, purchaseOrder: type === 'NONE' ? null : purchaseOrder, source: 'manual', at: new Date(), by: new Types.ObjectId(by) }, ...(type !== 'NONE' && purchaseOrder && !message.links?.purchaseOrder && { 'links.purchaseOrder': purchaseOrder }) } },
+    );
+  }
+  if (before) await refreshDocumentSet(before);
+  if (purchaseOrder && (!before || !before.equals(purchaseOrder))) await refreshDocumentSet(purchaseOrder);
+}
+
+export interface DocumentSet {
+  PO: EmailMessageDocument[];
+  GRN: EmailMessageDocument[];
+  INVOICE: EmailMessageDocument[];
+}
+
+/** The documents attached to a PO, newest first, by type */
+export async function documentSet(poId: Types.ObjectId): Promise<DocumentSet> {
+  const rows = await EmailMessage.find({ 'document.purchaseOrder': poId, 'document.type': { $in: DOCUMENT_TYPES } }).sort({ receivedAt: -1 }).limit(60);
+  return { PO: rows.filter((r) => r.document?.type === 'PO'), GRN: rows.filter((r) => r.document?.type === 'GRN'), INVOICE: rows.filter((r) => r.document?.type === 'INVOICE') };
+}
+
+/**
+ * Flags the PO for Finance once its PO, GRN and invoice documents are all attached (and emails Finance once), or
+ * clears the flag if one was taken off before Finance verified it.
+ */
+export async function refreshDocumentSet(poId: Types.ObjectId): Promise<boolean> {
+  const types = new Set((await EmailMessage.find({ 'document.purchaseOrder': poId, 'document.type': { $in: DOCUMENT_TYPES } }).distinct('document.type')).map(String));
+  const complete = DOCUMENT_TYPES.every((t) => types.has(t));
+  if (complete) {
+    const flagged = await PurchaseOrder.updateOne({ _id: poId, 'documentReview.readyAt': { $exists: false } }, { $set: { 'documentReview.readyAt': new Date() } });
+    if (flagged.modifiedCount) await notifyRecord('purchaseOrder', poId.toString());
+  } else {
+    await PurchaseOrder.updateOne({ _id: poId, 'documentReview.readyAt': { $exists: true }, 'documentReview.verifiedAt': { $exists: false } }, { $unset: { 'documentReview.readyAt': '' } });
+  }
+  return complete;
+}
+
+/** Runs after an email is saved. Never throws: the sync must go on whatever happens here. */
+export async function afterImport(message: EmailMessageDocument): Promise<void> {
+  try {
+    await applyEmailApproval(message);
+  } catch (err) {
+    console.warn(`[mail] approval reply not applied (${(err as Error).name})`);
+  }
+  try {
+    await captureDocument(message);
+  } catch (err) {
+    console.warn(`[mail] document not attached (${(err as Error).name})`);
+  }
+}

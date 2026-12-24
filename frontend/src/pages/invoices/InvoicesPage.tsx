@@ -1,9 +1,10 @@
 import { Fragment, useState } from 'react';
-import { invoiceApi } from '../../api/services';
+import { invoiceApi, mailApi } from '../../api/services';
+import { DocumentsPanel } from '../../components/MailViews';
 import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
-import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
+import { Card, Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
 import type { Invoice } from '../../types';
@@ -76,6 +77,7 @@ export function InvoicesPage() {
         </>
       }
     >
+      {isFinance && <DocumentsToVerify />}
       {showForm && (
         <Modal title="Submit invoice" onClose={() => setShowForm(false)} extraWide dismissible={false}>
           <SubmitInvoiceForm
@@ -183,5 +185,59 @@ export function InvoicesPage() {
         </table>
       )}
     </Page>
+  );
+}
+
+/**
+ * Purchase orders whose PO, GRN and final invoice documents all arrived by email (the system address in CC). Finance
+ * compares them side by side and marks them verified. Hidden when there is nothing to verify.
+ */
+function DocumentsToVerify() {
+  const { data, error, reload } = useApi(() => mailApi.documentsToVerify(), []);
+  const [open, setOpen] = useState<string | null>(null);
+  if (error) return <ErrorBanner message={error} />;
+  if (!data?.waiting.length) return null;
+  const row = data.waiting.find((r) => r.id === open);
+  return (
+    <Card title={`Documents to verify (${data.waiting.length})`}>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>PO</th>
+            <th>Vendor</th>
+            <th className="num">Value</th>
+            <th>All three received</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {data.waiting.map((r) => (
+            <tr key={r.id}>
+              <td className="mono">{r.poNumber}</td>
+              <td>{r.vendor}</td>
+              <td className="num">{formatMoney(r.grandTotal)}</td>
+              <td>{formatDate(r.readyAt ?? undefined)}</td>
+              <td>
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => setOpen(r.id)}>
+                  View PO · GRN · Invoice
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {row && (
+        <Modal title={`Documents: ${row.poNumber} · ${row.vendor}`} onClose={() => setOpen(null)} extraWide>
+          <DocumentsPanel
+            ids={{ po: row.id }}
+            canVerify
+            onVerified={() => {
+              setOpen(null);
+              void reload();
+            }}
+          />
+        </Modal>
+      )}
+    </Card>
   );
 }

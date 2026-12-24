@@ -16,7 +16,10 @@
     "typecheck": "tsc -p backend --noEmit && tsc -p frontend && tsc -p tsconfig.json",
     "test:e2e": "cd backend && tsx scripts/e2e.ts",
     "mail:reclassify": "cd backend && tsx scripts/reclassify-other.ts",
-    "drive:check": "cd backend && tsx scripts/drive-check.ts"
+    "drive:check": "cd backend && tsx scripts/drive-check.ts",
+    "mail:catchup": "cd backend && tsx scripts/mail-catchup.ts",
+    "mail:recipients": "cd backend && tsx scripts/mail-recipients.ts",
+    "data:reset-transactions": "cd backend && tsx scripts/reset-transactions.ts"
   },
   "dependencies": {
     "@vercel/functions": "^2.2.13",

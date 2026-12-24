@@ -1,4 +1,7 @@
 import type {
+  DocumentReviewRow,
+  MailDocumentType,
+  RecordDocuments,
   ChatUnread,
   ComposeKind,
   ComposePreview,
@@ -130,6 +133,11 @@ export const mailApi = {
   outboundStatus: () => data<OutboundStatus>(api.get('/mail/outbound/status')),
   outboundPreview: (kind: ComposeKind, id: string) => data<ComposePreview>(api.get('/mail/outbound/preview', { params: { kind, id } })),
   outboundRecent: (kind: ComposeKind | 'requisition', id: string) => data<RecentSentEmail[]>(api.get('/mail/outbound/recent', { params: { kind, id } })),
+  /** The PO, GRN and invoice documents read from email for one PO (or a PR's PO) */
+  documents: (ids: { po?: string; pr?: string }) => data<RecordDocuments | null>(api.get('/mail/documents', { params: ids })),
+  documentsToVerify: () => data<{ waiting: DocumentReviewRow[]; verified: DocumentReviewRow[] }>(api.get('/mail/documents/review')),
+  verifyDocuments: (poId: string, remarks?: string) => data<{ ok: true }>(api.post(`/mail/documents/${poId}/verify`, { remarks })),
+  setDocument: (id: string, type: MailDocumentType | 'NONE' | null, number?: string) => data<MailMessage>(api.post(`/mail/${id}/document`, { type, number })),
 };
 
 /** An image the API serves only to signed-in users (a GRN photo kept in Drive). */

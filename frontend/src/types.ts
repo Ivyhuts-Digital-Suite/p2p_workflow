@@ -124,6 +124,10 @@ export interface JourneyTrack {
   poId?: string;
   /** Emails on this card's PR, RFQ or PO that the viewer may see; only sent to people with a Mailbox */
   emailCount?: number;
+  /** How many of those the viewer has not read yet */
+  emailUnread?: number;
+  /** PO cards: PO, GRN and invoice documents read from email, and Finance's flag */
+  documents?: { po: number; grn: number; invoice: number; ready: boolean; verified: boolean };
 }
 
 export interface User {
@@ -642,16 +646,52 @@ export interface MailSummary {
   snippet: string;
   receivedAt: string;
   category: MailCategory;
-  categorySource: 'rules' | 'gemini' | 'manual';
+  categorySource: 'rules' | 'gemini' | 'manual' | 'gmail';
   status: 'NEW' | 'REVIEWED' | 'DISMISSED';
   unread: boolean;
   attachmentCount: number;
   senderVerified: boolean;
+  /** An unverified sender mentions bank, account or payment details */
+  paymentAlert: boolean;
   senderType: 'VENDOR' | 'INTERNAL' | 'EXTERNAL' | 'UNKNOWN';
   links: { kind: MailLinkKind; id: string; label: string }[];
   suggestionCount: number;
-  sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | null;
+  sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | 'SKIPPED' | null;
   audienceLabel: string | null;
+  /** The PO, GRN or invoice document it carries (NONE: a person said it is not one) */
+  document: { type: MailDocumentType | 'NONE'; source: 'auto' | 'manual'; purchaseOrder: string | null } | null;
+  /** What a reply did: an emailed "Approved" applied to its requisition, or why not */
+  workflowAction: { result: 'APPLIED' | 'REFUSED'; detail: string } | null;
+}
+
+export type MailDocumentType = 'PO' | 'GRN' | 'INVOICE';
+
+export interface RecordDocument {
+  id: string;
+  type: MailDocumentType;
+  source: 'auto' | 'manual';
+  from: { name: string | null; email: string };
+  subject: string;
+  receivedAt: string;
+  attachments: { id: string; filename: string; mimeType: string; size: number }[];
+}
+
+/** One PO's documents read from email, side by side, and Finance's review */
+export interface RecordDocuments {
+  purchaseOrder: { id: string; poNumber: string };
+  PO: RecordDocument[];
+  GRN: RecordDocument[];
+  INVOICE: RecordDocument[];
+  review: { readyAt: string | null; verifiedAt: string | null; remarks: string | null };
+}
+
+export interface DocumentReviewRow {
+  id: string;
+  poNumber: string;
+  vendor: string;
+  grandTotal: number;
+  readyAt: string | null;
+  verifiedAt: string | null;
 }
 
 export interface MailMessage extends MailSummary {
@@ -703,7 +743,7 @@ export interface RecentSentEmail {
   to: { name: string | null; email: string }[];
   audience: 'VENDOR' | 'INTERNAL' | null;
   audienceLabel: string | null;
-  sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | null;
+  sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | 'SKIPPED' | null;
   event: string | null;
   from: string | null;
   attachments: string[];
@@ -715,5 +755,7 @@ export interface MailList {
   page: number;
   pageSize: number;
   canManage: boolean;
+  /** company: the shared mailbox, tabs by Gmail's direction. personal: "My mail", tabs from the person's own view. */
+  view: 'company' | 'personal';
   mailbox: { connected: boolean; needsReconnect: boolean; email: string | null; lastSyncAt: string | null; more: boolean };
 }

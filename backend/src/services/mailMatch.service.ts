@@ -98,7 +98,8 @@ const EMPTY_LINKS = (): IMailLinks => ({ vendor: null, purchaseRequisition: null
 
 /**
  * Links an incoming message to its records, most certain first:
- *  1. a reply to an email this app sent, recognised by its In-Reply-To or References header;
+ *  1. a reply to an email this app sent, recognised by its In-Reply-To or References header, from a sender Gmail
+ *     verified or from one of the people that email went to (a forwarded copy carries the same headers);
  *  2. a document number in the subject, from a sender Gmail verified and who belongs on that document;
  *  3. the sender's address alone, also only when verified.
  * Anything less certain (an unverified sender, a number in the body) becomes a suggestion for a person to confirm.
@@ -109,8 +110,17 @@ export async function matchMessage(mail: ParsedMail, known: IKnownAddress[]): Pr
 
   const replyIds = [mail.inReplyTo, ...mail.references].filter((v): v is string => !!v);
   if (replyIds.length) {
-    const original = await EmailMessage.findOne({ direction: 'OUT', messageIdHeader: { $in: replyIds } }).select('links');
-    if (original) return { links: { ...EMPTY_LINKS(), ...pickLinks(original.links) }, method: 'reply', senderType: sender.type, suggestions };
+    const original = await EmailMessage.findOne({ direction: 'OUT', messageIdHeader: { $in: replyIds } }).select('links to subject');
+    if (original) {
+      const from = mail.from.email.trim().toLowerCase();
+      const recipient = original.to.some((a) => a.email.trim().toLowerCase() === from);
+      if (mail.senderVerified || recipient) return { links: { ...EMPTY_LINKS(), ...pickLinks(original.links) }, method: 'reply', senderType: sender.type, suggestions };
+      // Anyone else: the records it replies to are only suggested, for Procurement to confirm
+      const about = original.subject.split(':')[0].slice(0, 40);
+      for (const [kind, id] of Object.entries(pickLinks(original.links)) as [LinkKind, Types.ObjectId | null][]) {
+        if (id) suggestions.push({ kind, id, label: `${LINK_LABEL[kind]} · reply to ${about}`, source: 'rules' });
+      }
+    }
   }
 
   const fromSubject: DocumentMatch[] = [];

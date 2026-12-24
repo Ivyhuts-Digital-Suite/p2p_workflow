@@ -98,9 +98,20 @@ interface Template {
   path?: string;
 }
 
-function render(t: Template) {
+/**
+ * The footer says what a reply can and cannot do. Staff are told replies do not approve anything; vendors that a
+ * quote must go through the portal (an emailed quote is stored and linked, but is not a bid).
+ */
+export function footerFor(audience: 'VENDOR' | 'INTERNAL', threadKey: string, event?: string): string {
+  // The one email a reply can act on: an approver's "Approved" approves the requisition (mailWorkflow.service.ts)
+  if (event === 'pr.approval') return 'This is an automatic message from Pulse Save. To approve, reply "Approved" from this email address, or approve or reject in Pulse Save. Any other reply doesn\'t change the requisition.';
+  if (audience === 'VENDOR') return 'This is an automatic message from Pulse Save. Submit quotes through the Vendor Portal: emailed quotes are not counted as bids. Replies reach the procurement team.';
+  const record = threadKey.startsWith('pr:') ? 'requisition' : threadKey.startsWith('po:') ? 'purchase order' : 'record';
+  return `This is an automatic message from Pulse Save. Approve or reject in Pulse Save: replies don't change the ${record}.`;
+}
+
+function render(t: Template, footer: string) {
   const url = t.path && env.publicAppUrl ? `${env.publicAppUrl}${t.path}` : undefined;
-  const footer = 'This is an automatic message from Pulse Save. Reply to this email to reach the procurement team.';
   const text = [t.heading, '', ...t.lines, ...(url ? ['', `Open in Pulse Save: ${url}`] : []), '', footer].join('\n');
   const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f1630;line-height:1.5">
 <h2 style="color:#4b2a7a;margin:0 0 12px">${escapeHtml(t.heading)}</h2>
@@ -113,12 +124,15 @@ ${url ? `<p style="margin:16px 0"><a href="${escapeHtml(url)}" style="background
 
 // ---- Queueing --------------------------------------------------------------------------------------
 
+/** An address, and the user account behind it when it is a member of staff */
+type Recipient = IMailAddress & { userId?: Types.ObjectId };
+
 interface Outgoing {
   event: string;
   journeyStep: string;
   audience: 'VENDOR' | 'INTERNAL';
   audienceLabel: string;
-  to: IMailAddress[];
+  to: Recipient[];
   threadKey: string;
   /** The same for every message in a thread: Gmail threads by subject as well as by headers */
   threadSubject: string;
@@ -134,9 +148,11 @@ interface Outgoing {
  * Files chosen in the send dialog go on vendor emails only, and only those that belong to the email's own records.
  */
 async function enqueue(out: Outgoing, triggeredBy?: string, attachmentKeys: string[] = []): Promise<Types.ObjectId | null> {
-  const to = out.to.filter((a, i, all) => a.email && all.findIndex((b) => b.email === a.email) === i);
+  const to = out.to.filter((a, i, all) => a.email && all.findIndex((b) => b.email === a.email) === i).map((a) => ({ name: a.name, email: a.email }));
   if (!to.length) return null;
-  const { text, html } = render(out.template);
+  // Every account it goes to, so each sees it in their own Received tab with their own read state
+  const recipientUserIds = out.to.flatMap((a) => (a.userId ? [a.userId] : [])).filter((id, i, all) => all.findIndex((o) => o.equals(id)) === i);
+  const { text, html } = render(out.template, footerFor(out.audience, out.threadKey, out.event));
   const settings = await loadSettings();
   const outAttachments =
     out.audience === 'VENDOR' && attachmentKeys.length
@@ -165,6 +181,7 @@ async function enqueue(out: Outgoing, triggeredBy?: string, attachmentKeys: stri
       threadKey: out.threadKey,
       dedupeKey: out.dedupeKey,
       triggeredBy: triggeredBy && Types.ObjectId.isValid(triggeredBy) ? new Types.ObjectId(triggeredBy) : null,
+      recipientUserIds,
       sendStatus: 'QUEUED',
       outAttachments,
     });
@@ -188,6 +205,12 @@ async function sendOne(id: Types.ObjectId, token: string, fromEmail: string): Pr
     { new: true },
   );
   if (!claimed) return;
+  // Reserved test addresses (demo accounts) are never emailed: they could only bounce back into the mailbox.
+  const deliverable = claimed.to.filter((a) => !(skipReserved && isReservedAddress(a.email)));
+  if (!deliverable.length) {
+    await EmailMessage.updateOne({ _id: claimed._id }, { $set: { sendStatus: 'SKIPPED', lastSendError: 'reserved_address' } });
+    return;
+  }
   try {
     const earlier = await EmailMessage.find({ threadKey: claimed.threadKey, sendStatus: 'SENT', _id: { $ne: claimed._id } }).sort({ sentAt: 1 }).select('gmailThreadId messageIdHeader');
     const threadId = earlier.find((m) => m.gmailThreadId)?.gmailThreadId;
@@ -210,7 +233,7 @@ async function sendOne(id: Types.ObjectId, token: string, fromEmail: string): Pr
     }
     const mime = buildMime({
       from: { name: env.emailFromName, email: fromEmail },
-      to: claimed.to,
+      to: deliverable,
       subject: claimed.subject,
       text: claimed.bodyText,
       html: claimed.bodyHtml ?? escapeHtml(claimed.bodyText),
@@ -269,17 +292,37 @@ export async function drainOutbox(deadline = Date.now() + 8000, ids?: Types.Obje
 
 const TEAM: Record<string, string> = { HOD: 'HOD', FINANCE: 'Finance', PROCUREMENT: 'Procurement', STORE: 'the Store', REQUESTER: 'the requester' };
 
-async function staff(role: Role, department?: Types.ObjectId | null): Promise<IMailAddress[]> {
+/**
+ * The active staff in a role. An HOD is always one department's: with no department there is no HOD to tell, rather
+ * than every HOD in the hospital.
+ */
+async function staff(role: Role, department?: Types.ObjectId | null): Promise<Recipient[]> {
   const filter: Record<string, unknown> = { role: activeRole(role), isActive: true };
-  if (activeRole(role) === ROLES.HOD && department) filter.department = department;
+  if (activeRole(role) === ROLES.HOD) {
+    if (!department) return [];
+    filter.department = department;
+  }
   const users = await User.find(filter).select('name email').limit(25);
-  return users.map((u) => ({ name: u.name, email: u.email }));
+  return users.map((u) => ({ name: u.name, email: u.email, userId: u._id }));
 }
 
-async function person(id?: Types.ObjectId | null): Promise<IMailAddress[]> {
+async function person(id?: Types.ObjectId | null): Promise<Recipient[]> {
   if (!id) return [];
   const user = await User.findById(id).select('name email isActive');
-  return user?.isActive ? [{ name: user.name, email: user.email }] : [];
+  return user?.isActive ? [{ name: user.name, email: user.email, userId: user._id }] : [];
+}
+
+/** Domains reserved for testing and documentation (RFC 2606, RFC 6761): mail to them can never be delivered. */
+const RESERVED_TLDS = ['local', 'test', 'example', 'invalid', 'localhost'];
+const RESERVED_DOMAINS = ['example.com', 'example.net', 'example.org'];
+let skipReserved = true;
+/** Tests whose fake Gmail stands in for real delivery treat the demo addresses as real; the default is to skip them. */
+export const setSkipReservedAddresses = (on: boolean) => {
+  skipReserved = on;
+};
+export function isReservedAddress(email: string): boolean {
+  const domain = email.trim().toLowerCase().split('@').pop() ?? '';
+  return RESERVED_TLDS.includes(domain.split('.').pop() ?? '') || RESERVED_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`));
 }
 
 async function vendorAddress(id?: Types.ObjectId | null): Promise<{ to: IMailAddress[]; name: string }> {
@@ -317,7 +360,13 @@ async function requisitionEmails(id: string): Promise<Outgoing[]> {
         links,
         template: {
           heading: `Requisition ${pr.prNumber} needs your approval`,
-          lines: [`Title: ${pr.title}`, `Estimated value: ${formatMoney(pr.totalEstimate)}`, `Priority: ${pr.priority}`, pr.neededBy ? `Needed by: ${dateText(pr.neededBy)}` : ''].filter(Boolean),
+          lines: [
+            `Title: ${pr.title}`,
+            `Estimated value: ${formatMoney(pr.totalEstimate)}`,
+            `Priority: ${pr.priority}`,
+            pr.neededBy ? `Needed by: ${dateText(pr.neededBy)}` : '',
+            'To approve without signing in, reply to this email with the word "Approved".',
+          ].filter(Boolean),
           path: '/requisitions',
         },
       });
@@ -419,6 +468,49 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
         template: { heading: `Purchase order ${po.poNumber} needs your approval`, lines: [`For: ${title}`, `Value: ${formatMoney(po.grandTotal)} including tax`], path: '/purchase-orders' },
       });
     }
+  }
+  // The winner hears at once that they were selected; the PO itself follows (issued here, or from the PO system)
+  const award = await RFQ.findById(po.rfq).select('rfqNumber awardedAt');
+  // Only around the award itself: an older PO still in approval is not announced late
+  const justAwarded = !!award?.awardedAt && Date.now() - award.awardedAt.getTime() < 3 * 24 * 3600_000;
+  if (([PO_STATUS.PENDING_APPROVAL, PO_STATUS.APPROVED] as string[]).includes(po.status) && !po.isEmergency && justAwarded) {
+    const vendor = await vendorAddress(po.vendor);
+    const rfqNumber = award?.rfqNumber ?? '';
+    out.push({
+      event: 'rfq.awarded',
+      journeyStep: 'Vendor selected',
+      audience: 'VENDOR',
+      audienceLabel: 'the vendor',
+      to: vendor.to,
+      threadKey: `rfq:${po.rfq}:vendor:${po.vendor}`,
+      threadSubject: `${rfqNumber || po.poNumber}: ${title} | Pulse Save`,
+      dedupeKey: `rfq.awarded:${po.rfq}:${po.vendor}`,
+      links,
+      template: {
+        heading: `You have been selected for ${rfqNumber || title}`,
+        lines: [`Dear ${vendor.name},`, `Your bid for ${title} was selected, for ${formatMoney(po.grandTotal)} including tax.`, 'The purchase order will follow by email. Please wait for it before you dispatch.'],
+        path: '/vendor/rfqs',
+      },
+    });
+  }
+  // Its PO, GRN and invoice documents all arrived by email: Finance verifies them side by side
+  if (po.documentReview?.readyAt && !po.documentReview.verifiedAt) {
+    out.push({
+      event: 'po.documents',
+      journeyStep: 'Invoice',
+      audience: 'INTERNAL',
+      audienceLabel: 'Finance',
+      to: await staff(ROLES.FINANCE),
+      threadKey: `po:${po._id}:internal`,
+      threadSubject: `${po.poNumber}: ${title} (documents) | Pulse Save`,
+      dedupeKey: `po.documents:${po._id}`,
+      links,
+      template: {
+        heading: `${po.poNumber}: PO, GRN and invoice are ready to verify`,
+        lines: [`For: ${title}`, 'The purchase order, goods receipt and final invoice documents arrived by email and are attached to the record.', 'Compare them side by side and mark them verified.'],
+        path: '/invoices',
+      },
+    });
   }
   if (([PO_STATUS.ISSUED, PO_STATUS.ACKNOWLEDGED] as string[]).includes(po.status)) {
     const vendor = await vendorAddress(po.vendor);
@@ -745,3 +837,41 @@ export const bodyField =
   (field: string): IdOf =>
   (_req, body) =>
     body?.[field];
+
+// ---- One-time backfill ---------------------------------------------------------------------------------
+
+export interface RecipientBackfillItem {
+  id: string;
+  subject: string;
+  date: string;
+  /** Names of the staff accounts found for its addresses (none: a vendor or an unknown address) */
+  users: string[];
+  done?: boolean;
+}
+
+/**
+ * Records the recipient accounts on emails sent before they were recorded, by matching their To and Cc addresses to
+ * staff accounts (vendors have no Mailbox). Every such email gets the list, even an empty one, which marks it done:
+ * running it again changes nothing. With `apply` unset it only lists what it would do.
+ */
+export async function backfillRecipientUserIds(opts: { apply: boolean; limit?: number }): Promise<RecipientBackfillItem[]> {
+  const pending = await EmailMessage.find({ direction: 'OUT', recipientUserIds: { $exists: false } })
+    .sort({ receivedAt: 1 })
+    .limit(opts.limit ?? 5000)
+    .select('to cc subject receivedAt sentAt');
+  const addresses = [...new Set(pending.flatMap((m) => [...m.to, ...m.cc].map((a) => a.email.trim().toLowerCase())))];
+  const users = await User.find({ email: { $in: addresses }, role: { $ne: ROLES.VENDOR } }).select('email name');
+  const byEmail = new Map(users.map((u) => [u.email, u]));
+  const items: RecipientBackfillItem[] = [];
+  for (const message of pending) {
+    const found = [...message.to, ...message.cc].map((a) => byEmail.get(a.email.trim().toLowerCase())).filter((u, i, all): u is NonNullable<typeof u> => !!u && all.indexOf(u) === i);
+    const item: RecipientBackfillItem = { id: message.id, subject: message.subject, date: (message.sentAt ?? message.receivedAt).toISOString(), users: found.map((u) => u.name) };
+    if (opts.apply) {
+      // Only while still unset, so a run alongside a new send, or a second run, never overwrites a recorded list
+      const result = await EmailMessage.updateOne({ _id: message._id, recipientUserIds: { $exists: false } }, { $set: { recipientUserIds: found.map((u) => u._id) } });
+      item.done = result.modifiedCount > 0;
+    }
+    items.push(item);
+  }
+  return items;
+}

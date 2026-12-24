@@ -64,6 +64,8 @@ a:hover { color: var(--primary); }
 /* ---- page ---- */
 .page { padding: 24px 32px; max-width: 1400px; }
 .page-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 20px; gap: 12px; flex-wrap: wrap; }
+.page-subtitle { margin: 4px 0 0; }
+.mail-tab-hint { margin: -6px 0 12px; }
 .page-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; margin-bottom: 18px; transition: border-color 0.15s; }
 .card:hover { border-color: var(--border-strong); }
@@ -408,6 +410,17 @@ legend { font-weight: 600; padding: 0 6px; }
 .mail-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 4px 0; }
 .mail-chip { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--border-strong); color: var(--muted); }
 .mail-chip-link { color: var(--lilac); border-color: rgba(198, 179, 255, 0.35); }
+.mail-chip-doc { color: #9be7b4; border-color: rgba(155, 231, 180, 0.35); }
+
+/* PO, GRN and final invoice documents read from email, side by side */
+.doc-panel { display: grid; gap: 10px; }
+.doc-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.doc-column { border: 1px solid rgba(198, 179, 255, 0.2); border-radius: 10px; padding: 10px; min-width: 0; }
+.doc-column h4 { margin: 0 0 8px; font-size: 0.95rem; }
+.doc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.doc-card { display: grid; gap: 4px; overflow-wrap: anywhere; }
+.doc-file { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+@media (max-width: 800px) { .doc-columns { grid-template-columns: 1fr; } }
 .mail-chip-out { color: var(--primary); border-color: var(--gold-line); }
 .mail-chip-warn { color: var(--danger); border-color: var(--danger-line); background: var(--danger-soft); }
 .mail-cat-invoice, .mail-cat-rfq_quote { color: var(--primary); border-color: var(--gold-line); }
@@ -468,3 +481,4 @@ legend { font-weight: 600; padding: 0 6px; }
 .send-email-tag { margin-left: 8px; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--gold-line); color: var(--muted); }
 .send-email-over { color: var(--danger); }
 .email-dialog-layer .modal-backdrop { z-index: 55; }
+.email-thread-unread { margin-left: 6px; }

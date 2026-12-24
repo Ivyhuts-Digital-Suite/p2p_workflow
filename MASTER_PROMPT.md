@@ -817,3 +817,95 @@ The user approved committing everything from Phases 65–70 to `main` as one com
    - Gmail and Drive tokens and connections are valid, and the Drive folder check passes.
    - The live `https://pulsesave.ivyhuts.com/api/cron/mail` no longer returns 404, and answers properly with and without `CRON_SECRET`.
 3. **Anything pending:** what is left to test in the browser, env var mismatches, and recommended next steps.
+
+## Phase 72: Diagnose why a real incoming email does not appear (no code changes yet)
+
+The user sent a real test email to `pulsesaveofficial@gmail.com`. It does not show up on localhost (`EMAIL_PROVIDER=gmail`, the `p2p-database` Atlas database) or on production. They asked for a diagnosis only, with no commit or push, and to wait for confirmation before changing code:
+1. Gmail sync and ingestion: does the connected account have the email (Gmail API), and what do `POST /api/admin/integrations/gmail/check-now` and `GET /api/mail?page=1&sync=1` return?
+2. Database and filters: is it already in `p2p-database` (perhaps under Other or Spam), or skipped by `MAIL_SYNC_INITIAL_DAYS`, `MAIL_SYNC_MAX_MESSAGES` or the query filters?
+3. Is `/api/cron/mail` on production running and returning 200, or failing (401 or 500)?
+4. Token validity, sync logs and Gemini classification logs: any silent failures?
+Report the exact root cause and the proposed fix first.
+
+## Phase 73: Stop losing mail that Gmail files as spam
+
+The user approved fixes 1–4 from the Phase 72 diagnosis, to be built locally with no commit or push, then typecheck, build and the e2e tests run:
+1. Import mail Gmail files as spam (category Spam, marked as Gmail's verdict) instead of skipping it. It stays out of work mail and the badges, and anyone who manages mail can re-file it.
+2. Follow label changes as well as new messages, so mail moved into the Inbox (for example "Not spam") is imported, or taken out of Spam if it was already saved.
+3. A one-time catch-up script (dry run by default, `--apply` to save) for mail already skipped.
+4. E2e tests for all of it.
+
+## Phase 74: Review a cleaner split between Gmail folders and work categories (no code changes yet)
+
+The user proposed separating two ideas that were mixed together: Gmail's folder (Inbox or Spam) and Pulse Save's work categories (Quote, Invoice, Delivery / GRN, Query, Spam, Other). Short real emails in the Inbox (for example "Ananya") were being filed as Spam by Gemini or the rules, while mail Gmail filed as spam (for example "ABC") was skipped. The proposal:
+1. Gmail's folder decides Spam: mail with Gmail's spam label is imported as Spam (kept out of work mail and the badges); Inbox mail is never filed as Spam automatically.
+2. Gemini and the rules sort Inbox mail into Quote, Invoice, Delivery / GRN, Query or Other only.
+3. Mirror label changes (into or out of Spam) on the next sync.
+4. A one-time catch-up script (dry run, `--apply`) for the last 7 days, with no duplicates.
+They asked for honest feedback (pros, cons, edge cases, changes to filters, badges or how Other behaves) without editing, committing or pushing.
+
+## Phase 75: Build the folder and category split
+
+The user approved all 8 adjustments from the Phase 74 review, to be built locally with no commit or push, and answered the open questions:
+1. Show Other by default in the Received view and the unread badge; hide only Spam and Dismissed.
+2. Add a daily 7-day Gmail label reconcile to the existing cron.
+3. Add a warning on unverified emails that mention bank or payment changes.
+Then run typecheck, build and the e2e tests, and give the command that runs the extended catch-up (re-sorting the 6 emails wrongly filed as Spam).
+
+## Phase 76: Review Mailbox access and labelling across roles (no code changes yet)
+
+The user described confusion in the Mailbox: everyone signs in with their own email, but every workflow email is sent from the one shared Gmail account (`pulsesaveofficial@gmail.com`), and the Mailbox shows that shared account. For example, the approval email for Riya's `PR-2026-00009` appears under Sent for both Riya and Harish (HOD), not under Received for Harish. Vendors should only ever see mail exchanged with their own address. Outbound mail should still come from the shared account, with no personal Gmail connections. They asked for honest feedback, without edits, on:
+1. Restricting the full Company Mailbox to Admin, Procurement and Finance, hiding it from Requester and HOD, and scoping vendors to their own mail.
+2. Keeping it visible but renamed ("Company Mailbox" / "Shared Procurement Desk") with a clear subtitle, still scoping vendors.
+3. A role-scoped, per-user view, if better.
+
+## Phase 77: Walk through the real-world email flow (no code changes yet)
+
+Before building Option 3, the user asked how email will really behave once real hospital staff and vendors use their own addresses, based strictly on the code and without edits:
+1. Staff: is the login email used only to sign in, or are real emails sent to and received from it? What happens in Harish's real inbox versus in Pulse Save when Riya submits a PR? Where does a staff reply go and how is it handled? Does anything ever go out from a personal address?
+2. Vendors: the same questions, plus how a vendor's reply to an RFQ or PO email appears and is linked in the shared mailbox.
+3. Blind spots and risks when moving from `@p2p.local` demo accounts to real addresses, and a practical plan for testing with dummy accounts that behave like real users.
+
+## Phase 78: Build Option 3 (role-based Mailbox views) and four real-world fixes
+
+Build locally only, with no commit or push, and without touching `.env`:
+1. **Option 3.**
+   - Admin, Auditor and Procurement keep the full shared view. It is titled "Company mailbox", with the subtitle "pulsesaveofficial@gmail.com: everything Pulse Save sends and receives". Received and Sent keep the real Gmail direction. No "My mail" switch for now.
+   - Requester, HOD, Store and Finance get "My mail", with tabs from the viewer's point of view. Received: emails Pulse Save sent to them, plus incoming mail linked to their records (scoped as today). Sent: emails their own actions sent to other people. An email both triggered by and addressed to them shows under Received only.
+   - The unread badge and "mark all read" use the same per-user filter. Journey cards are unchanged. Finance stays scoped. Vendors keep no Mailbox (403) and get no Messages view yet.
+2. **Recipient user ids.** Record the recipient user ids on sent email (group emails such as all HODs of a department keep working, each with their own read state). Add a one-time backfill script (dry run by default, `-- --apply` to save, safe to run twice).
+3. **Four fixes.**
+   - No real sending to `.local`, `.test` or `.example` addresses.
+   - Auto-link a reply only when Gmail verified the sender or the sender was one of the original recipients; otherwise it becomes a suggestion.
+   - Audience-specific footers: internal, "Approve or reject in Pulse Save: replies don't change the requisition."; vendor, "Submit quotes through the Vendor Portal: emailed quotes are not counted as bids."
+   - No fallback to emailing every HOD when a PR has no department.
+4. **E2e tests** for all of it, then typecheck, build and e2e, and a report: files changed, test results, the exact backfill commands, and edge cases to check locally.
+
+## Phase 79: Finish the recipient backfill, refresh unread badges at once, and a transaction reset script
+
+Minimal and local only: no refactoring of unrelated code, no change to existing workflows, no commit or push.
+1. Run `npm run mail:recipients -- --apply` to backfill the existing sent email (`PR-2026-00009`).
+2. When a message or thread is read, or "Mark all as read" is clicked, update unread state at once: the sidebar badge ("Company mailbox" / "My mail"), the Received and Sent tab counts, and the journey card "Check thread" unread dot or count all go down immediately and hide at 0. A new unseen email brings the badge back from 1, driven strictly by the server's unread count.
+3. Add `npm run data:reset-transactions` (dry run by default, `-- --apply` to delete).
+   - Deletes only transactions: PRs, RFQs, bids and quotes, POs, GRNs and service sign-offs, invoices, payments and treasury, journeys, chat messages, notifications and `EmailMessage` records. Resets document number counters to start from `00001`, and moves the Gmail sync cursor to the current latest `historyId` so old Gmail mail is not imported again.
+   - Keeps users, vendors, master data, the Admin, Gmail, Drive and Gemini settings, and all code.
+   - Run only a dry run on Atlas, printing the counts; never `--apply`.
+Then typecheck, build and the relevant tests, with a brief report: changed files, dry-run output and the `--apply` command.
+
+## Phase 80: Make the 9-step procurement flow run end to end over email
+
+Check the existing code against this flow, say what already works and what is missing, then fill only the gaps (keep all existing features and UI):
+1. A team member raises a PR; on submit the HOD is emailed for approval.
+2. The HOD replies "approved" (no sign-in); the system verifies the reply came from the HOD and marks the PR Approved.
+3. The PR creator floats an RFQ from the platform; every competing vendor is emailed an invitation.
+4. Vendors bid in a live reverse auction; when the timer ends the auction closes by itself and takes no more bids.
+5. The PR creator reviews the bids, picks the winner and confirms; the winning vendor is emailed.
+6. The PO is made in a separate system and emailed to the vendor with the system address in CC; the system reads it, takes the PO document and attaches it to the right PR.
+7. The Store emails the GRN (to the PR creator, the central team or others) with the system address in CC; it is attached to the same PR/PO.
+8. The vendor emails the final invoice with the system address in CC; it is attached to the same PR/PO.
+9. With the PO, GRN and final invoice in, all three are kept side by side on the record and it is flagged for Finance to verify.
+Read each document type (HOD reply, PO, GRN, final invoice) accurately so nothing is attached to the wrong PR. Then give a summary of the changes and a simple checklist to test every step end to end.
+
+## Phase 81: Procurement keeps floating RFQs and selecting the winner
+
+Confirmed: do not let the PR creator raise RFQs or pick the winning vendor. The Procurement team keeps doing both (steps 3 and 5 of Phase 80). No code change.

@@ -8,7 +8,7 @@ import { useMailCounts } from '../context/MailCountsContext';
 import { useApi } from '../hooks/useApi';
 import type { ChatUnread, JourneyStep, JourneyTrack, PendingAt } from '../types';
 import { formatDate, formatDateTime, formatMoney } from '../utils/format';
-import { RecordEmails } from './MailViews';
+import { DocumentsPanel, RecordEmails } from './MailViews';
 import { Modal } from './overlays';
 import { CHAT_READ_EVENT, PrChat, VendorChat } from './PrChat';
 import { Card, Empty, ErrorBanner, Stat } from './ui';
@@ -49,16 +49,55 @@ const emailRecipients = (e: { to: string; count: number }) => (e.count > 1 && e.
 function EmailThreadButton({ track }: { track: JourneyTrack }) {
   const { refresh } = useMailCounts();
   const [open, setOpen] = useState(false);
+  // The server's unread count for this card; reading one in the drawer lowers it at once.
+  const [unread, setUnread] = useState(track.emailUnread ?? 0);
+  useEffect(() => setUnread(track.emailUnread ?? 0), [track.emailUnread]);
   if (track.emailCount === undefined || (!track.prId && !track.rfqId && !track.poId)) return null;
   const count = track.emailCount;
   return (
     <>
       <button type="button" className="btn btn-sm email-thread-btn" onClick={() => setOpen(true)} aria-label={`View email thread for ${track.reference}: ${count} ${count === 1 ? 'email' : 'emails'}`}>
         ✉ View Email Thread{count > 0 && <span className="email-thread-count">{count > 99 ? '99+' : count}</span>}
+        {unread > 0 && (
+          <span className="count-badge email-thread-unread" aria-label={`${unread} unread`}>
+            {unread > 99 ? '99+' : unread}
+          </span>
+        )}
       </button>
       {open && (
         <Modal title={`Email thread: ${track.reference} ${track.title}`} onClose={() => setOpen(false)} wide>
-          <RecordEmails ids={{ pr: track.prId, rfq: track.rfqId, po: track.poId }} onRead={refresh} />
+          <RecordEmails
+            ids={{ pr: track.prId, rfq: track.rfqId, po: track.poId }}
+            onRead={() => {
+              setUnread((n) => Math.max(0, n - 1));
+              refresh();
+            }}
+          />
+        </Modal>
+      )}
+    </>
+  );
+}
+
+/**
+ * "Documents" on a PO card: the PO, GRN and final invoice read from email, side by side. It shows how many of the three
+ * are in, and whether Finance was flagged or has verified them. Finance can mark them verified from here.
+ */
+function DocumentsButton({ track }: { track: JourneyTrack }) {
+  const { hasRole } = useAuth();
+  const [open, setOpen] = useState(false);
+  const docs = track.documents;
+  if (!docs || !track.poId) return null;
+  const have = [docs.po, docs.grn, docs.invoice].filter((n) => n > 0).length;
+  const state = docs.verified ? ' · verified' : docs.ready ? ' · for Finance' : '';
+  return (
+    <>
+      <button type="button" className={`btn btn-sm${docs.ready && !docs.verified ? ' btn-primary' : ''}`} onClick={() => setOpen(true)} aria-label={`Documents for ${track.reference}: ${have} of 3${state}`}>
+        📄 Documents {have}/3{state}
+      </button>
+      {open && (
+        <Modal title={`Documents: ${track.reference} ${track.title}`} onClose={() => setOpen(false)} wide>
+          <DocumentsPanel ids={{ po: track.poId }} canVerify={hasRole('FINANCE')} />
         </Modal>
       )}
     </>
@@ -273,6 +312,7 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
           <span className="journey-actions">
             {track.yourAction && <GoToTask step={track.steps.find((s) => s.state === 'current')?.label} />}
             <EmailThreadButton track={track} />
+            <DocumentsButton track={track} />
             {canChat && <ChatButton count={unread} subject={track.reference} onClick={() => setChatting(true)} />}
           </span>
         </span>

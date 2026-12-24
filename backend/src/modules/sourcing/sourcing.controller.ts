@@ -8,7 +8,7 @@ import { Department } from '../../models/Department';
 import { PurchaseRequisition } from '../../models/PurchaseRequisition';
 import { RFQ, RfqDocument } from '../../models/RFQ';
 import { Vendor, VendorDocument } from '../../models/Vendor';
-import { evaluateRfqBids } from '../../services/bidEvaluation.service';
+import { closeExpiredRfqs, evaluateRfqBids } from '../../services/bidEvaluation.service';
 import { adjustCommitment, requisitionEstimate } from '../../services/budget.service';
 import { createPoFromBid, preparePoFromBid } from '../../services/purchaseOrder.service';
 import { licenceIssues } from '../../services/vendorCompliance.service';
@@ -113,6 +113,7 @@ export const createRfq = asyncHandler(async (req, res) => {
 
 export const listRfqs = asyncHandler(async (req, res) => {
   const user = currentUser(req);
+  await closeExpiredRfqs();
   if (isVendor(user)) {
     const rfqs = await RFQ.find(vendorRfqScope(user)).populate('department', 'name code').sort({ createdAt: -1 });
     const views = await vendorRfqViews(rfqs, user);
@@ -142,6 +143,7 @@ export const listRfqs = asyncHandler(async (req, res) => {
 
 export const getRfq = asyncHandler(async (req, res) => {
   const user = currentUser(req);
+  await closeExpiredRfqs();
   const rfq = await loadRfq(req.params.id, user);
   if (isVendor(user)) {
     const [view] = await vendorRfqViews([rfq], user);
@@ -583,6 +585,7 @@ export const setQualityScore = asyncHandler(async (req, res) => {
 // ---- Live bidding dashboard ---------------------------------------------------------
 
 export const biddingDashboard = asyncHandler(async (_req, res) => {
+  await closeExpiredRfqs();
   const now = new Date();
   const rfqs = await RFQ.find({ status: { $in: [RFQ_STATUS.PUBLISHED, RFQ_STATUS.CLOSED, RFQ_STATUS.AWARDED] } })
     .sort({ closeAt: 1 })

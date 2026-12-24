@@ -41,6 +41,10 @@ Maintenance scripts. Both use the database in `backend/.env`, so check `MONGO_UR
 npm run drive:check                       # uploads a tiny file to the Drive folder, reads it back, deletes it
 npm run mail:reclassify                   # dry run: what received mail filed as "Other" would become with Gemini
 npm run mail:reclassify -- --apply        # ...and save it (a category a person chose is never changed)
+npm run mail:catchup                      # dry run: the last 7 days of received mail compared with Gmail (missing mail, Spam moves, mail we filed as Spam)
+npm run mail:catchup -- --apply           # ...and fix it (safe to run twice; --days=N, 1-30, sets the window; the daily cron runs the same check)
+npm run mail:recipients                   # dry run: sent emails that do not yet record which staff accounts they went to
+npm run mail:recipients -- --apply        # ...and record them, for "My mail" (safe to run twice)
 ```
 
 ## Accounts and access
@@ -242,31 +246,36 @@ An Admin connects one Gmail account and one Google Drive account under **Setting
 - when someone opens the **Mailbox**;
 - every 60 seconds while it is open and visible;
 - on **Check now** (Mailbox) or **Check Mail Now** (Settings);
-- by the daily cron (`/api/cron/mail`, 03:00 UTC, which is as often as the Hobby plan allows).
+- by the daily cron (`/api/cron/mail`, 03:00 UTC, which is as often as the Hobby plan allows). It also compares the last 7 days with Gmail, bringing in anything missed and mirroring folder moves, because Gmail keeps its change history for only about a week.
 
 How a sync behaves:
 - An automatic sync is skipped if one ran in the last 30 seconds.
 - One run fetches at most `MAIL_SYNC_MAX_MESSAGES` messages in about 8 seconds, then picks up where it left off using Gmail's change history.
 - A lock in MongoDB keeps two instances from syncing at once. The local server and Vercel share the database, so a message is never imported twice.
-- The first sync reaches back `MAIL_SYNC_INITIAL_DAYS` days. Sent mail, drafts, spam and trash are skipped.
+- The first sync reaches back `MAIL_SYNC_INITIAL_DAYS` days. Sent mail, drafts and trash are skipped.
+- **Gmail's folder decides Spam.** Mail in Gmail's spam folder is imported as Spam, linked to nothing, without asking Gemini. It is hidden from the default Received view and the badge, and listed under Spam. Moves are mirrored on the next sync: "Not spam" (or any move out of Spam) sorts it again as if it had just arrived, and "Report spam" files it as Spam here and keeps its links. A category a person chose is never changed by a move.
 
 **Matching.** Each message is linked to its records, most certain first:
-1. A reply to an email Pulse Save sent, recognised by its `In-Reply-To` or `References` header.
+1. A reply to an email Pulse Save sent, recognised by its `In-Reply-To` or `References` header, when Gmail verified the sender or the sender is one of the people that email went to. Anyone else (for example someone sent a forwarded copy) only gets the records *suggested*.
 2. A document number in the subject (`PR-`, `RFQ-`, `PO-`, `INV-`, `MW-GRN-`), but only when Gmail verified the sender (DMARC, or DKIM or SPF for the From domain) and the sender belongs on that document: staff, the document's vendor, or a vendor invited to the RFQ.
 3. The sender's address alone (a known address, a vendor's email, a user account), also only when verified.
 
 Anything less certain becomes a **suggestion** that a person confirms. This covers an unverified sender, or a number mentioned only in the body. Mail is stored and shown as plain text only. Attachments are kept as details, and always download as files, never opened in the page.
 
-**Sorting.** Built-in keyword and attachment rules sort mail into Quote, Invoice, Delivery / GRN, Query, Spam or Other. Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`) is asked only when the rules are unsure. It gets the sender, subject, attachment names and the first 4,000 characters of the body, and can only *suggest* links. If Gemini fails, the rules decide and a later sync retries once. People can change the category, re-classify, link by typing a document number, unlink, mark reviewed or dismiss.
+**Sorting.** Built-in keyword and attachment rules sort Inbox mail into Quote, Invoice, Delivery / GRN, Query or Other. They never choose Spam, and neither can Gemini. Newsletters and notifications are Other. Other shows in the default Received view and counts in the badge, so a real person's email is never hidden. An unverified sender writing about bank, account or payment details gets a **Payment details** warning to confirm by phone before paying. Gemini (`GEMINI_API_KEY`, `GEMINI_MODEL`) is asked only when the rules are unsure. It gets the sender, subject, attachment names and the first 4,000 characters of the body, and can only *suggest* links. If Gemini fails, the rules decide and a later sync retries once. People can change the category, re-classify, link by typing a document number, unlink, mark reviewed or dismiss.
 
 **Who sees the Mailbox:**
 
 | Role | Mailbox |
 |---|---|
-| Procurement, Finance, Admin | All mail; can link, sort, review and save attachments to Drive |
-| Auditor | All mail, read-only |
-| Store | Only mail linked to a purchase order, read-only |
-| Requester, HOD, Vendor | No Mailbox |
+| Admin, Procurement | **Company mailbox**: all mail of the connected Gmail account. Received and Sent follow Gmail's direction. Can link, sort, review and save attachments to Drive |
+| Auditor | Company mailbox, read-only |
+| Requester, HOD, Store, Finance | **My mail**: only their own mail, with tabs from their point of view. Received holds what Pulse Save emailed them plus mail on their records (a requester's PRs, an HOD's department, the Store's POs; Finance's POs, invoices and invoice mail). Sent holds what their own actions emailed to other people. An email that is both is under Received only. Finance can also link and sort what it sees |
+| Vendor | No Mailbox |
+
+Sent emails record the staff accounts they went to, so "My mail" follows the account, not the address. The unread badge and "Mark all as read" use the same filter as each tab, so the badge always matches the tab. Journey cards list a record's emails whatever the tab.
+
+Emails are never sent to reserved test domains (`.local`, `.test`, `.example`, `.invalid`, `.localhost`, `example.com/.net/.org`): the demo accounts would only bounce. Such an email is marked "Not emailed (test address)" but still shows in My mail. With real and test addresses on one email, only the real ones get it. An HOD is always one department's: a PR without a department emails no HOD.
 
 **Workflow emails** (`EMAIL_PROVIDER=gmail`; off by default). They are sent from the connected Gmail account, one Gmail thread per record and audience, with the same subject on every message in a thread:
 
@@ -308,6 +317,33 @@ Gmail allows about 500 sent messages a day on a personal account, and 2,000 on W
 - Drive files made by the app are private, so photos are streamed through `GET /api/grn/:id/photos/:n` with the usual GRN access rules.
 - If Drive fails, the GRN is still recorded and its photos stay in the database. Without Drive connected, photos are stored as before.
 - **Settings > Move them to Drive** moves the photos of older GRNs in batches, and is safe to run again. The daily cron also moves a few.
+
+**The email-driven workflow** (`backend/src/services/mailWorkflow.service.ts`) runs on each email the sync saves, never on Spam:
+- **Approval by reply.** The HOD's approval email says they can reply "Approved". That reply approves the PR as the HOD, with the same checks as the Approve button (their step, their department, segregation of duties, budget). Every one of these must hold:
+  - it replies to that approval email, for the round and level still waiting;
+  - Gmail verified the sender;
+  - the sender is the active account the email went to;
+  - the first line starts with "Approved", "Approve", "Yes, approved" or "I approve", with no "not", "but", "hold", "reject" or a question in it.
+
+  Anything else is just an email. A refused "Approved" shows the reason in the Mailbox. Rejecting is still done in the app.
+- **PO, GRN and invoice documents from CC.** An email with a PDF, image, Word or Excel file, from a verified sender, is attached to a purchase order as one of three documents. The subject or file name must name the document, and the sender must suit it:
+  - **PO:** sent by staff, or by the PO system's address, to that order's vendor. Add the PO system's sending address in **Settings > Known addresses** as *Internal*.
+  - **GRN:** sent by the Store, or by staff when the words say GRN.
+  - **Final invoice:** sent by the order's own vendor. Pro-forma invoices and quotes are not taken.
+- **Finding the order.** The order is the one that the PR, RFQ, PO, GRN or invoice numbers in the subject, file names or reply text point to, or the one the reply thread already links. Without a number, it is taken only if exactly one candidate is left:
+  - **Invoice:** the vendor's only open order still without an invoice.
+  - **PO:** the only open order for a vendor among the recipients.
+  - **GRN:** the only open order whose vendor is named in the email, or whose requester the email was sent to.
+- **When nothing is attached.** If the numbers point to two orders, the vendor doesn't match, the sender isn't verified, there's no file, or the email already links to another record, nothing is attached. Procurement or Finance can set it by hand under **Document** in the Mailbox, and the sync never changes their choice. Removing the PO link takes off a document the sync attached.
+- **Side by side, then Finance.** PO cards have a **📄 Documents n/3** button that shows the three side by side. Once all three are in:
+  - the PO is flagged and Finance gets one email;
+  - the PO appears under **Documents to verify** on the Finance Invoices page;
+  - Finance marks it **verified** there.
+
+  This flag sits next to the platform's own GRN, invoice and three-way match, and changes none of them.
+- **Also new:**
+  - the winning vendor gets a "You have been selected" email at award, when the PO still waits for approval (an issued PO is emailed as before);
+  - bidding closes by itself once its time is up, when RFQs are opened or listed, and in the daily cron.
 
 ## API overview
 

@@ -249,9 +249,12 @@ export const submitRequisition = asyncHandler(async (req, res) => {
  * Takes the next approval step. The final step atomically commits the PR estimate against the
  * department budget, so the budget is locked only once the whole chain has approved.
  */
-export const approveRequisition = asyncHandler(async (req, res) => {
-  const user = currentUser(req);
-  const pr = await loadPr(req.params.id, user);
+/**
+ * Approves the pending step of a submitted PR as this person, with every check the Approve button has (their step,
+ * their department, segregation of duties, the budget). The last step commits the budget and approves the PR.
+ * Used by the Approve button and by an approver's emailed "Approved" reply.
+ */
+export async function approvePrAs(pr: PurchaseRequisitionDocument, user: AuthUser, remarks?: string): Promise<PurchaseRequisitionDocument> {
   assertStatus(pr, [PR_STATUS.SUBMITTED]);
   // A PR submitted before chains existed has none yet.
   if (!pr.approvals.length) pr.set('approvals', await approvalChain(pr));
@@ -260,12 +263,12 @@ export const approveRequisition = asyncHandler(async (req, res) => {
   step.status = APPROVAL_STATUS.APPROVED;
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
-  step.remarks = req.body.remarks;
+  step.remarks = remarks;
 
   if (pr.approvals.some((a) => a.status === APPROVAL_STATUS.PENDING)) {
-    audit(pr, `APPROVED_L${step.level}`, user, req.body.remarks);
+    audit(pr, `APPROVED_L${step.level}`, user, remarks);
     await pr.save();
-    return res.json(pr);
+    return pr;
   }
 
   const committed = await Department.findOneAndUpdate(
@@ -280,15 +283,21 @@ export const approveRequisition = asyncHandler(async (req, res) => {
   if (!committed) throw ApiError.unprocessable('Insufficient department budget to approve this PR');
 
   pr.status = PR_STATUS.APPROVED;
-  pr.approval = { by: oid(user.id), at: new Date(), remarks: req.body.remarks };
-  audit(pr, 'APPROVED', user, req.body.remarks);
+  pr.approval = { by: oid(user.id), at: new Date(), remarks };
+  audit(pr, 'APPROVED', user, remarks);
   try {
     await pr.save();
   } catch (err) {
     await Department.updateOne({ _id: pr.department }, { $inc: { 'budget.committed': -pr.totalEstimate } });
     throw err;
   }
-  res.json(pr);
+  return pr;
+}
+
+export const approveRequisition = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const pr = await loadPr(req.params.id, user);
+  res.json(await approvePrAs(pr, user, req.body.remarks));
 });
 
 export const rejectRequisition = asyncHandler(async (req, res) => {

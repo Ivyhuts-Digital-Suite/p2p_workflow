@@ -57,6 +57,11 @@ export interface IPurchaseOrder {
   /** Copied from the RFQ, so cancelling the PO can undo the budget change made at award */
   budgetVariance?: number;
   shortClose?: { reason: string; by: Types.ObjectId; at: Date; releasedBudget: number };
+  /**
+   * The PO, GRN and final invoice documents read from email (CC'd to the system address). Set ready once all three are
+   * attached, which flags the PO for Finance to verify; cleared again if one is taken off before Finance verifies.
+   */
+  documentReview?: { readyAt?: Date; verifiedAt?: Date; verifiedBy?: Types.ObjectId; remarks?: string };
 }
 
 export type PurchaseOrderDocument = HydratedDocument<IPurchaseOrder>;
@@ -119,6 +124,10 @@ const poSchema = new Schema<IPurchaseOrder>(
       by: { type: Schema.Types.ObjectId, ref: 'User' },
       at: Date,
       releasedBudget: Number,
+    },
+    documentReview: {
+      type: new Schema({ readyAt: Date, verifiedAt: Date, verifiedBy: { type: Schema.Types.ObjectId, ref: 'User' }, remarks: String }, { _id: false }),
+      default: undefined,
     },
   },
   { timestamps: true, optimisticConcurrency: true },

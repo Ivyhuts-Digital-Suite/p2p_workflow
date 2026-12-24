@@ -2,7 +2,7 @@ import { Request, Response } from 'express';
 import { FilterQuery, Types } from 'mongoose';
 import { ROLES } from '../../constants/roles';
 import { currentUser } from '../../middleware/auth';
-import { EmailMessage, EmailMessageDocument, IEmailMessage, LinkKind, MAIL_CATEGORIES } from '../../models/EmailMessage';
+import { DocumentType, EmailMessage, EmailMessageDocument, IEmailMessage, LinkKind, MAIL_CATEGORIES } from '../../models/EmailMessage';
 import { Invoice } from '../../models/Invoice';
 import { PurchaseOrder } from '../../models/PurchaseOrder';
 import { PurchaseRequisition } from '../../models/PurchaseRequisition';
@@ -11,9 +11,11 @@ import { Vendor } from '../../models/Vendor';
 import { readDriveFile, saveAttachmentToDrive } from '../../services/driveStorage.service';
 import { GoogleError, gateway } from '../../services/googleGateway.service';
 import { accessTokenFor, loadSettings } from '../../services/integrations.service';
-import { mailScope } from '../../services/mailAccess.service';
+import { hasCompanyMailbox, mailScope, mailTab } from '../../services/mailAccess.service';
+import { paymentChangeAlert } from '../../services/mailClassify.service';
 import { resolveDocument } from '../../services/mailMatch.service';
 import { reclassify, syncMailbox } from '../../services/mailSync.service';
+import { captureDocument, documentSet, refreshDocumentSet, setDocument } from '../../services/mailWorkflow.service';
 import { COMPOSE_KINDS, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
@@ -70,10 +72,15 @@ function summaryView(message: EmailMessageDocument, user: AuthUser) {
     attachmentCount: message.attachments.length,
     senderVerified: message.senderVerified,
     senderType: message.senderType,
+    // Saved when it arrived; older mail is checked here (the list has the snippet, the full view the whole text)
+    paymentAlert: message.direction === 'IN' && (!!message.paymentAlert || paymentChangeAlert({ senderVerified: message.senderVerified, subject: message.subject, bodyText: message.bodyText ?? message.snippet })),
     links: linksView(message),
     suggestionCount: message.suggestions.length,
     sendStatus: message.sendStatus ?? null,
     audienceLabel: message.audienceLabel ?? null,
+    // The PO, GRN or invoice document it carries, and what a reply did (an emailed approval)
+    document: message.document ? { type: message.document.type, source: message.document.source, purchaseOrder: message.document.purchaseOrder?.toString() ?? null } : null,
+    workflowAction: message.workflowAction ? { result: message.workflowAction.result, detail: message.workflowAction.detail } : null,
   };
 }
 
@@ -124,8 +131,9 @@ export const listMail = asyncHandler(async (req, res) => {
   const and: FilterQuery<IEmailMessage>[] = [await scopeFor(user)];
   const q = asText(req.query.q);
   if (q) and.push({ $text: { $search: q.slice(0, 200) } });
+  // A tab: Gmail's direction in the company mailbox, the person's own point of view in "My mail"
   const direction = asText(req.query.direction);
-  if (direction === 'IN' || direction === 'OUT') and.push({ direction });
+  if (direction === 'IN' || direction === 'OUT') and.push(await mailTab(user, direction));
   const category = asText(req.query.category);
   if (category && (MAIL_CATEGORIES as readonly string[]).includes(category)) and.push({ category });
   else if (category === 'ALL') {
@@ -171,6 +179,7 @@ export const listMail = asyncHandler(async (req, res) => {
     page,
     pageSize: PAGE_SIZE,
     canManage: MANAGERS.includes(user.role),
+    view: hasCompanyMailbox(user) ? 'company' : 'personal',
     mailbox: {
       connected: !!settings.gmailConnectedAt,
       needsReconnect: settings.gmailNeedsReconnect,
@@ -181,19 +190,22 @@ export const listMail = asyncHandler(async (req, res) => {
   });
 });
 
-/** Incoming mail the Received tab hides by default (`work=1`): it shows only work mail until someone asks for the rest. */
-const NOT_WORK = ['OTHER', 'SPAM'];
+/**
+ * Incoming mail the Received tab hides by default (`work=1`) and the badge leaves out: only Spam, which is Gmail's
+ * verdict (or a person's). Other stays visible: a real person's email filed there must not go unseen.
+ */
+const NOT_WORK = ['SPAM'];
 
 /**
- * What counts as unread for each tab, per person. Received matches the Received tab's default view (work mail only,
- * nothing dismissed); Sent counts emails Pulse Save actually delivered.
+ * What counts as unread for each tab, per person: the tab itself (mailTab, the same filter its list uses), not read by
+ * them. Received matches the Received tab's default view (no Spam, nothing dismissed); Sent counts emails Pulse Save
+ * actually delivered.
  */
 async function unreadFilters(user: AuthUser) {
-  const scope = await scopeFor(user);
   const notRead = { readBy: { $ne: new Types.ObjectId(user.id) } };
   return {
-    IN: { $and: [scope, notRead, { direction: 'IN', category: { $nin: NOT_WORK }, status: { $ne: 'DISMISSED' } }] },
-    OUT: { $and: [scope, notRead, { direction: 'OUT', sendStatus: 'SENT' }] },
+    IN: { $and: [await mailTab(user, 'IN'), notRead, { category: { $nin: NOT_WORK }, status: { $ne: 'DISMISSED' } }] },
+    OUT: { $and: [await mailTab(user, 'OUT'), notRead, { sendStatus: 'SENT' }] },
   } as Record<'IN' | 'OUT', FilterQuery<IEmailMessage>>;
 }
 
@@ -354,6 +366,9 @@ export const linkMail = asyncHandler(async (req, res) => {
   }
   if (!message.matchMethod) set.matchMethod = 'manual';
   await EmailMessage.updateOne({ _id: message._id }, { $set: set, $pull: { suggestions: { id: linkedId } } });
+  // Linked to its PO by hand, a PO, GRN or invoice document can now be attached
+  const linked = await EmailMessage.findById(message._id);
+  if (linked && !linked.document) await captureDocument(linked).catch(() => null);
   res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
 });
 
@@ -361,6 +376,12 @@ export const unlinkMail = asyncHandler(async (req, res) => {
   const message = await findInScope(req);
   const { kind } = req.body as { kind: LinkKind };
   await EmailMessage.updateOne({ _id: message._id }, { $set: { [`links.${kind}`]: null } });
+  // Unlinked from its PO, a document read automatically goes with it (one a person set stays)
+  const poId = message.document?.purchaseOrder;
+  if (kind === 'purchaseOrder' && poId && message.document?.source === 'auto') {
+    await EmailMessage.updateOne({ _id: message._id }, { $unset: { document: '' } });
+    await refreshDocumentSet(poId);
+  }
   res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
 });
 
@@ -387,4 +408,99 @@ export const reclassifyMail = asyncHandler(async (req, res) => {
   const fresh = await EmailMessage.findById(message._id);
   await reclassify(fresh!, true);
   res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, currentUser(req)));
+});
+
+// ---- PO, GRN and invoice documents read from email --------------------------------------------------------
+
+const documentView = (m: EmailMessageDocument) => ({
+  id: m.id,
+  type: m.document?.type,
+  source: m.document?.source,
+  from: addressText(m.from),
+  subject: m.subject,
+  receivedAt: m.receivedAt,
+  attachments: m.attachments.map((a) => ({ id: a._id.toString(), filename: a.filename, mimeType: a.mimeType, size: a.size })),
+});
+
+/** Roles that see every PO's documents: they verify, source or oversee them */
+const ALL_DOCUMENTS = [ROLES.ADMIN, ROLES.AUDITOR, ROLES.PROCUREMENT, ROLES.FINANCE] as string[];
+
+/** The PO behind a PR or PO id, if the caller may see its documents */
+async function documentOrder(req: Request) {
+  const user = currentUser(req);
+  const po = asId(req.query.po);
+  const pr = asId(req.query.pr);
+  const order = po
+    ? await PurchaseOrder.findById(po).select('poNumber vendor requisitions documentReview')
+    : pr
+      ? await PurchaseOrder.findOne({ requisitions: pr, status: { $nin: ['CANCELLED', 'REJECTED'] } }).sort({ createdAt: -1 }).select('poNumber vendor requisitions documentReview')
+      : null;
+  if (!order) return null;
+  if (!ALL_DOCUMENTS.includes(user.role)) {
+    // Others see the documents their Mailbox would show them on this order
+    const visible = await EmailMessage.exists({ $and: [{ 'links.purchaseOrder': order._id }, await scopeFor(user)] });
+    if (!visible && user.role !== ROLES.STORE) return null;
+  }
+  return order;
+}
+
+/** One PO's PO, GRN and invoice documents side by side, with Finance's review. */
+export const recordDocuments = asyncHandler(async (req, res) => {
+  const order = await documentOrder(req);
+  if (!order) return res.json(null);
+  const set = await documentSet(order._id);
+  const review = order.documentReview;
+  res.json({
+    purchaseOrder: { id: order.id, poNumber: order.poNumber },
+    PO: set.PO.map(documentView),
+    GRN: set.GRN.map(documentView),
+    INVOICE: set.INVOICE.map(documentView),
+    review: { readyAt: review?.readyAt ?? null, verifiedAt: review?.verifiedAt ?? null, remarks: review?.remarks ?? null },
+  });
+});
+
+/** POs whose three documents are in and Finance has not verified, oldest first (and the last few verified). */
+export const documentsToVerify = asyncHandler(async (_req, res) => {
+  const [waiting, verified] = await Promise.all([
+    PurchaseOrder.find({ 'documentReview.readyAt': { $exists: true }, 'documentReview.verifiedAt': { $exists: false } }).sort({ 'documentReview.readyAt': 1 }).limit(100).populate('vendor', 'companyName'),
+    PurchaseOrder.find({ 'documentReview.verifiedAt': { $exists: true } }).sort({ 'documentReview.verifiedAt': -1 }).limit(10).populate('vendor', 'companyName'),
+  ]);
+  const row = (po: (typeof waiting)[number]) => ({
+    id: po.id,
+    poNumber: po.poNumber,
+    vendor: (po.vendor as unknown as { companyName?: string } | null)?.companyName ?? '',
+    grandTotal: po.grandTotal,
+    readyAt: po.documentReview?.readyAt ?? null,
+    verifiedAt: po.documentReview?.verifiedAt ?? null,
+  });
+  res.json({ waiting: waiting.map(row), verified: verified.map(row) });
+});
+
+/** Finance confirms the PO, GRN and invoice documents agree. */
+export const verifyDocuments = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  if (!Types.ObjectId.isValid(req.params.poId)) throw ApiError.notFound('Purchase order');
+  const done = await PurchaseOrder.updateOne(
+    { _id: req.params.poId, 'documentReview.readyAt': { $exists: true }, 'documentReview.verifiedAt': { $exists: false } },
+    { $set: { 'documentReview.verifiedAt': new Date(), 'documentReview.verifiedBy': new Types.ObjectId(user.id), 'documentReview.remarks': req.body.remarks } },
+  );
+  if (!done.modifiedCount) throw ApiError.unprocessable('These documents are not waiting for verification');
+  res.json({ ok: true });
+});
+
+/** Procurement or Finance says which document an email carries and for which order, that it is none, or clears it. */
+export const setMailDocument = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const message = await findInScope(req);
+  if (message.direction !== 'IN') throw ApiError.unprocessable('Only received email carries documents');
+  const { type, number } = req.body as { type: DocumentType | 'NONE' | null; number?: string };
+  let po: Types.ObjectId | null = null;
+  if (type && type !== 'NONE') {
+    const doc = await resolveDocument(number!);
+    po = doc?.links.purchaseOrder ?? (doc?.links.purchaseRequisition ? ((await PurchaseOrder.findOne({ requisitions: doc.links.purchaseRequisition }).sort({ createdAt: -1 }).select('_id'))?._id ?? null) : null);
+    if (!po && doc?.kind === 'rfq') po = (await PurchaseOrder.findOne({ rfq: doc.id }).sort({ createdAt: -1 }).select('_id'))?._id ?? null;
+    if (!po) throw ApiError.unprocessable(`No purchase order found for ${number}`);
+  }
+  await setDocument(message, type, po, user.id);
+  res.json(fullView((await EmailMessage.findById(message._id).populate(LINK_POPULATE))!, user));
 });

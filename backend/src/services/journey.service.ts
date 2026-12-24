@@ -96,6 +96,10 @@ export interface JourneyTrack {
   poId?: string;
   /** Emails linked to this track's PR, RFQ or PO that the viewer may see (only for those with a Mailbox) */
   emailCount?: number;
+  /** How many of those this person has not read yet */
+  emailUnread?: number;
+  /** PO cards: how many PO, GRN and invoice documents arrived by email, and whether Finance was flagged and verified them */
+  documents?: { po: number; grn: number; invoice: number; ready: boolean; verified: boolean };
   startedAt: Date;
 }
 
@@ -630,13 +634,22 @@ export async function attachEmailCounts(tracks: JourneyTrack[], user: AuthUser):
   const or = tracks.flatMap(trackRecordFilter);
   if (!or.length) return tracks;
   const rows = await EmailMessage.find({ $and: [{ $or: or }, await mailScope(user)] })
-    .select('links')
+    .select('links readBy document')
     .limit(2000)
     .lean();
+  const poIds = tracks.flatMap((t) => (t.poId ? [t.poId] : []));
+  const reviews = new Map((poIds.length ? await PurchaseOrder.find({ _id: { $in: poIds } }).select('documentReview').lean() : []).map((po) => [String(po._id), po.documentReview]));
   return tracks.map((track) => {
     const has = (id: unknown, want?: string) => !!want && !!id && String(id) === want;
-    const emailCount = rows.filter((m) => has(m.links?.purchaseRequisition, track.prId) || has(m.links?.rfq, track.rfqId) || has(m.links?.purchaseOrder, track.poId)).length;
-    return { ...track, emailCount };
+    const mine = rows.filter((m) => has(m.links?.purchaseRequisition, track.prId) || has(m.links?.rfq, track.rfqId) || has(m.links?.purchaseOrder, track.poId));
+    const emailUnread = mine.filter((m) => !(m.readBy ?? []).some((r) => String(r) === user.id)).length;
+    if (!track.poId) return { ...track, emailCount: mine.length, emailUnread };
+    // The PO, GRN and invoice documents read from email, for the card's Documents button
+    const docs = rows.filter((m) => has(m.document?.purchaseOrder, track.poId));
+    const count = (type: string) => docs.filter((m) => m.document?.type === type).length;
+    const review = reviews.get(track.poId);
+    const documents = { po: count('PO'), grn: count('GRN'), invoice: count('INVOICE'), ready: !!review?.readyAt, verified: !!review?.verifiedAt };
+    return { ...track, emailCount: mine.length, emailUnread, documents };
   });
 }
 

@@ -3,7 +3,7 @@ import { INTERNAL_ROLES, ROLES } from '../../constants/roles';
 import { authenticate, authorize } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import * as ctrl from './mail.controller';
-import { categorySchema, linkSchema, readAllSchema, statusSchema, unlinkSchema } from './mail.validation';
+import { categorySchema, documentSchema, linkSchema, readAllSchema, statusSchema, unlinkSchema, verifyDocumentsSchema } from './mail.validation';
 
 /**
  * The Mailbox. The Admin, the Auditor (reads only: the shared guard blocks its writes) and Procurement see all of it;
@@ -23,6 +23,11 @@ router.get('/outbound/status', staff, ctrl.outboundStatus);
 router.get('/outbound/preview', staff, ctrl.outboundPreview);
 router.get('/outbound/recent', staff, ctrl.outboundRecent);
 
+// PO, GRN and invoice documents read from email: one record's set side by side, and Finance's list to verify
+router.get('/documents', readers, ctrl.recordDocuments);
+router.get('/documents/review', authorize(ROLES.FINANCE, ROLES.PROCUREMENT), ctrl.documentsToVerify);
+router.post('/documents/:poId/verify', authorize(ROLES.FINANCE), validate(verifyDocumentsSchema), ctrl.verifyDocuments);
+
 router.get('/', readers, ctrl.listMail);
 router.get('/record', readers, ctrl.recordMail);
 router.get('/unread', readers, ctrl.unreadCounts);
@@ -37,5 +42,6 @@ router.post('/:id/unlink', managers, validate(unlinkSchema), ctrl.unlinkMail);
 router.post('/:id/status', managers, validate(statusSchema), ctrl.setStatus);
 router.post('/:id/category', managers, validate(categorySchema), ctrl.setCategory);
 router.post('/:id/reclassify', managers, ctrl.reclassifyMail);
+router.post('/:id/document', managers, validate(documentSchema), ctrl.setMailDocument);
 
 export default router;

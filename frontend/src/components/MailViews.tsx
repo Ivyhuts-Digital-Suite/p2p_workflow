@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { errorMessage } from '../api/client';
 import { mailApi } from '../api/services';
 import { useApi } from '../hooks/useApi';
-import type { MailCategory, MailMessage, MailSummary } from '../types';
+import type { MailCategory, MailDocumentType, MailMessage, MailSummary, RecordDocument, RecordDocuments } from '../types';
 import { formatDateTime } from '../utils/format';
 import { toast } from './overlays';
 import { Empty, ErrorBanner } from './ui';
@@ -16,7 +16,10 @@ export const CATEGORY_LABEL: Record<MailCategory, string> = {
   OTHER: 'Other',
 };
 
-export const SEND_LABEL: Record<string, string> = { QUEUED: 'Queued', SENDING: 'Sending', SENT: 'Sent', FAILED: 'Not sent' };
+export const DOCUMENT_LABEL: Record<MailDocumentType, string> = { PO: 'purchase order', GRN: 'GRN', INVOICE: 'final invoice' };
+const DOCUMENT_CHIP: Record<MailDocumentType, string> = { PO: 'PO document', GRN: 'GRN document', INVOICE: 'Invoice document' };
+
+export const SEND_LABEL: Record<string, string> = { QUEUED: 'Queued', SENDING: 'Sending', SENT: 'Sent', FAILED: 'Not sent', SKIPPED: 'Not emailed (test address)' };
 
 export const sizeText = (bytes: number) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`);
 
@@ -90,13 +93,28 @@ export function MailBadges({ message }: { message: MailSummary }) {
           Sent by Pulse Save{message.sendStatus && message.sendStatus !== 'SENT' ? `: ${SEND_LABEL[message.sendStatus]}` : ''}
         </span>
       ) : (
-        <span className={`mail-chip mail-cat-${message.category.toLowerCase()}`} title={message.categorySource === 'gemini' ? 'Sorted by Gemini' : message.categorySource === 'manual' ? 'Set by a person' : 'Sorted by the built-in rules'}>
+        <span className={`mail-chip mail-cat-${message.category.toLowerCase()}`} title={message.categorySource === 'gemini' ? 'Sorted by Gemini' : message.categorySource === 'manual' ? 'Set by a person' : message.categorySource === 'gmail' ? 'Gmail filed this as spam. Mark it "Not spam" in Gmail and it is sorted again here, or change its category here.' : 'Sorted by the built-in rules'}>
           {CATEGORY_LABEL[message.category]}
         </span>
       )}
       {message.direction === 'IN' && !message.senderVerified && (
         <span className="mail-chip mail-chip-warn" title="Gmail could not confirm this sender's address. Links from it are suggestions only.">
           Unverified sender
+        </span>
+      )}
+      {message.paymentAlert && (
+        <span className="mail-chip mail-chip-warn" title="An unverified sender mentions bank, account or payment details. Confirm by phone, on a number you already have, before paying or changing anything.">
+          ⚠ Payment details
+        </span>
+      )}
+      {message.document && message.document.type !== 'NONE' && (
+        <span className="mail-chip mail-chip-doc" title={message.document.source === 'manual' ? 'Attached by a person' : 'Read from this email and attached to its purchase order'}>
+          📄 {DOCUMENT_CHIP[message.document.type]}
+        </span>
+      )}
+      {message.workflowAction && (
+        <span className={`mail-chip ${message.workflowAction.result === 'APPLIED' ? 'mail-chip-doc' : 'mail-chip-warn'}`} title={message.workflowAction.detail}>
+          {message.workflowAction.result === 'APPLIED' ? '✓ Approved by email' : 'Email approval not applied'}
         </span>
       )}
       {message.links.map((l) => (
@@ -124,6 +142,13 @@ export function MessageBody({ message, children }: { message: MailMessage; child
         <span className="muted small">{formatDateTime(message.receivedAt)}</span>
       </header>
       <MailBadges message={message} />
+      {message.workflowAction && <p className={message.workflowAction.result === 'APPLIED' ? 'muted small' : 'save-error small'}>{message.workflowAction.detail}</p>}
+      {message.paymentAlert && (
+        <div className="alert alert-warning small" role="alert">
+          This sender could not be verified and the email mentions bank, account or payment details. Fraudsters use emails like this to
+          redirect payments. Confirm by phone, on a number you already have for this vendor, before paying or changing any details.
+        </div>
+      )}
       {message.summary && (
         <p className="mail-summary">
           <span className="muted small">Summary (Gemini): </span>
@@ -170,6 +195,8 @@ export function MessageBody({ message, children }: { message: MailMessage; child
 export function RecordEmails({ ids, onRead }: { ids: { pr?: string; rfq?: string; po?: string }; onRead?: () => void }) {
   const { data, error } = useApi(() => mailApi.forRecord(ids), [ids.pr, ids.rfq, ids.po]);
   const [open, setOpen] = useState<string | null>(null);
+  // Read here since the list loaded: shown as read straight away
+  const [read, setRead] = useState<Set<string>>(() => new Set());
   if (error) return <ErrorBanner message={error} />;
   if (!data) return <p className="muted">Loading emails…</p>;
   if (!data.length) return <Empty>No emails on this record yet.</Empty>;
@@ -179,7 +206,14 @@ export function RecordEmails({ ids, onRead }: { ids: { pr?: string; rfq?: string
     const next = open === m.id ? null : m.id;
     setOpen(next);
     // Reading it here counts as reading it in the Mailbox.
-    if (next && m.unread) void mailApi.get(m.id).then(() => onRead?.(), () => {});
+    if (next && m.unread && !read.has(m.id))
+      void mailApi.get(m.id).then(
+        () => {
+          setRead((r) => new Set(r).add(m.id));
+          onRead?.();
+        },
+        () => {},
+      );
   };
   return (
     <>
@@ -189,7 +223,7 @@ export function RecordEmails({ ids, onRead }: { ids: { pr?: string; rfq?: string
       <ul className="mail-record-list">
         {ordered.map((m) => (
           <li key={m.id}>
-            <button type="button" className={`mail-record-row${m.unread ? ' mail-row-unread' : ''}`} aria-expanded={open === m.id} onClick={() => toggle(m)}>
+            <button type="button" className={`mail-record-row${m.unread && !read.has(m.id) ? ' mail-row-unread' : ''}`} aria-expanded={open === m.id} onClick={() => toggle(m)}>
               <span className={`mail-record-dir ${m.direction === 'OUT' ? 'mail-dir-out' : 'mail-dir-in'}`}>{m.direction === 'OUT' ? 'Sent' : 'Received'}</span>
               <span className="mail-record-who">{m.direction === 'OUT' ? `To ${m.audienceLabel ?? m.to[0]?.email ?? ''}` : `From ${m.from.name ? decodeEntities(m.from.name) : m.from.email}`}</span>
               <span className="mail-record-subject">{decodeEntities(m.subject) || '(no subject)'}</span>
@@ -206,5 +240,100 @@ export function RecordEmails({ ids, onRead }: { ids: { pr?: string; rfq?: string
         ))}
       </ul>
     </>
+  );
+}
+
+const COLUMNS: { type: MailDocumentType; title: string }[] = [
+  { type: 'PO', title: 'Purchase order' },
+  { type: 'GRN', title: 'Goods receipt (GRN)' },
+  { type: 'INVOICE', title: 'Final invoice' },
+];
+
+function DocumentCard({ doc }: { doc: RecordDocument }) {
+  return (
+    <li className="doc-card">
+      <span className="small">
+        <strong>{decodeEntities(doc.subject) || '(no subject)'}</strong>
+      </span>
+      <span className="muted small">
+        From {doc.from.name ? decodeEntities(doc.from.name) : doc.from.email} · {formatDateTime(doc.receivedAt)}
+        {doc.source === 'manual' && ' · attached by hand'}
+      </span>
+      {doc.attachments.map((a) => (
+        <span key={a.id} className="doc-file">
+          <button type="button" className="btn btn-sm" onClick={() => void (canPreview(a.mimeType) ? previewAttachment(doc.id, a) : downloadAttachment(doc.id, a))}>
+            {canPreview(a.mimeType) ? '👁' : '⬇'} {a.filename}
+          </button>
+          <span className="muted small">{sizeText(a.size)}</span>
+        </span>
+      ))}
+    </li>
+  );
+}
+
+/**
+ * The PO, GRN and final invoice documents read from email for one order, side by side, with Finance's flag. Finance
+ * marks them verified here once they agree.
+ */
+export function DocumentsPanel({ ids, canVerify, onVerified }: { ids: { po?: string; pr?: string }; canVerify?: boolean; onVerified?: () => void }) {
+  const { data, error, loading, reload } = useApi(() => mailApi.documents(ids), [ids.po, ids.pr]);
+  const [remarks, setRemarks] = useState('');
+  const [busy, setBusy] = useState(false);
+  if (error) return <ErrorBanner message={error} />;
+  if (loading && !data) return <p className="muted">Loading documents…</p>;
+  if (!data) return <Empty>No purchase order on this record yet, so no documents.</Empty>;
+  const docs: RecordDocuments = data;
+  const verify = async () => {
+    setBusy(true);
+    try {
+      await mailApi.verifyDocuments(docs.purchaseOrder.id, remarks.trim() || undefined);
+      toast(`${docs.purchaseOrder.poNumber}: documents verified.`);
+      void reload();
+      onVerified?.();
+    } catch (err) {
+      toast(errorMessage(err), 'info');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="doc-panel">
+      <p className="small">
+        {docs.review.verifiedAt ? (
+          <span className="mail-chip mail-chip-doc">✓ Verified by Finance {formatDateTime(docs.review.verifiedAt)}</span>
+        ) : docs.review.readyAt ? (
+          <span className="mail-chip mail-chip-warn">Flagged for Finance to verify · {formatDateTime(docs.review.readyAt)}</span>
+        ) : (
+          <span className="muted">Waiting for {COLUMNS.filter((c) => !docs[c.type].length).map((c) => c.title.toLowerCase()).join(', ')}. Email it with the system address in CC.</span>
+        )}
+        {docs.review.remarks && <span className="muted"> · {docs.review.remarks}</span>}
+      </p>
+      <div className="doc-columns">
+        {COLUMNS.map((c) => (
+          <section key={c.type} className="doc-column">
+            <h4>
+              {c.title} {docs[c.type].length > 0 ? '✓' : ''}
+            </h4>
+            {docs[c.type].length ? (
+              <ul className="doc-list">
+                {docs[c.type].map((d) => (
+                  <DocumentCard key={d.id} doc={d} />
+                ))}
+              </ul>
+            ) : (
+              <p className="muted small">Not received yet.</p>
+            )}
+          </section>
+        ))}
+      </div>
+      {canVerify && docs.review.readyAt && !docs.review.verifiedAt && (
+        <div className="mail-action-row">
+          <input className="input input-sm" placeholder="Remarks (optional)" value={remarks} onChange={(e) => setRemarks(e.target.value)} aria-label="Verification remarks" />
+          <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void verify()}>
+            Mark verified
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
