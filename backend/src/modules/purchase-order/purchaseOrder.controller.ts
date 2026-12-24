@@ -27,6 +27,7 @@ import { loadDirectory, poPendingAt } from '../../services/workflow.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
 import { overrideRemarks } from '../../utils/adminOverride';
+import { emailGuide, GuideKind } from '../../services/emailGuide.service';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { round2 } from '../../utils/money';
 import { oid } from '../../utils/objectId';
@@ -320,7 +321,7 @@ export const rejectPurchaseOrder = asyncHandler(async (req, res) => {
   step.status = APPROVAL_STATUS.REJECTED;
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
-  step.remarks = overrideRemarks(user, req.body.remarks);
+  step.remarks = overrideRemarks(user, req.body.remarks, true);
   po.status = PO_STATUS.REJECTED;
   await po.save();
   res.json(po);
@@ -373,4 +374,21 @@ export const uploadPoFile = asyncHandler(async (req, res) => {
 export const downloadPoFile = asyncHandler(async (req, res) => {
   const po = await loadPo(req.params.id, currentUser(req));
   await sendStoredFile(res, po.files, req.params.fileId);
+});
+
+/** Who may email in which document: Procurement sends the PO, the Store the GRN, the vendor its final invoice. */
+const GUIDE_ROLES: Record<GuideKind, string[]> = {
+  po: [ROLES.PROCUREMENT, ROLES.ADMIN],
+  grn: [ROLES.STORE, ROLES.PROCUREMENT, ROLES.ADMIN],
+  invoice: [ROLES.VENDOR, ROLES.FINANCE, ROLES.ADMIN],
+};
+
+/** "Email instead?": the To, CC and Subject that let Pulse Save file a PO, GRN or invoice sent by email. */
+export const getEmailGuide = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const kind = String(req.query.kind ?? '') as GuideKind;
+  if (!GUIDE_ROLES[kind]) throw ApiError.badRequest('kind must be po, grn or invoice');
+  if (!GUIDE_ROLES[kind].includes(user.role)) throw ApiError.forbidden('This guide is not for your role');
+  const po = await loadPo(req.params.id, user);
+  res.json(await emailGuide(kind, po));
 });

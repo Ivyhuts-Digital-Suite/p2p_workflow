@@ -9,6 +9,7 @@ import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
+import { useFocusRow } from '../../components/focusRow';
 import type { Requisition } from '../../types';
 import { ITEM_TYPE_LABELS } from '../../types';
 import { formatDate, formatMoney, productName } from '../../utils/format';
@@ -134,6 +135,7 @@ export function RequisitionsPage() {
     [statusFilter],
   );
   const action = useAction(reload);
+  useFocusRow(data);
   const email = useOutboundEmail();
 
   const isHod = hasRole('HOD');
@@ -314,7 +316,7 @@ export function RequisitionsPage() {
           </thead>
           <tbody>
             {data.map((pr) => (
-              <tr key={pr._id}>
+              <tr key={pr._id} id={`row-${pr._id}`}>
                 <td className="mono">
                   <button className="link" onClick={() => setViewing(pr)} title="Open the PR, its journey and conversation">
                     {pr.prNumber}

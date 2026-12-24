@@ -17,6 +17,7 @@ const approvers = authorize(ROLES.PROCUREMENT, ROLES.HOD, ROLES.FINANCE);
 router.get('/', ctrl.listPurchaseOrders);
 router.get('/summary', ctrl.purchaseOrderSummary);
 router.get('/invoiceable', authorize(ROLES.VENDOR, ROLES.FINANCE), ctrl.listInvoiceablePurchaseOrders);
+router.get('/:id/email-guide', ctrl.getEmailGuide);
 router.get('/:id', ctrl.getPurchaseOrder);
 router.post('/:id/files', procurement, rawUpload, ctrl.uploadPoFile);
 router.get('/:id/files/:fileId', ctrl.downloadPoFile);

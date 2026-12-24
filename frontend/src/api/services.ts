@@ -214,6 +214,7 @@ export const poApi = {
   summary: () => data<PoSummary>(api.get('/purchase-orders/summary')),
   invoiceable: () => data<PurchaseOrder[]>(api.get('/purchase-orders/invoiceable')),
   createFromBid: (bidId: string) => data<PurchaseOrder>(api.post(`/purchase-orders/from-bid/${bidId}`, {})),
+  emailGuide: (id: string, kind: 'po' | 'grn' | 'invoice') => data<{ to: string[]; cc: string | null; subject: string }>(api.get(`/purchase-orders/${id}/email-guide`, { params: { kind } })),
   approve: (id: string, remarks?: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/approve`, { remarks })),
   reject: (id: string, remarks: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/reject`, { remarks })),
   issue: (id: string, emailAttachments?: string[]) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/issue`, undefined, emailOpts(emailAttachments))),

@@ -5,6 +5,7 @@ import { LockBanner } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
+import { useFocusRow } from '../../components/focusRow';
 import { NEEDS_COMMISSIONING } from '../../types';
 import { formatDate, poLabel, productName } from '../../utils/format';
 
@@ -18,6 +19,7 @@ export function ServiceEntriesPage() {
   const canDecide = hasRole('HOD');
   const pos = useApi(() => poApi.list({ view: 'active' }));
   const entries = useApi(() => serviceEntryApi.list());
+  useFocusRow(entries.data);
   const [poId, setPoId] = useState('');
   const [lineId, setLineId] = useState('');
   const [quantity, setQuantity] = useState(1);
@@ -142,7 +144,7 @@ export function ServiceEntriesPage() {
           </thead>
           <tbody>
             {entries.data.map((entry) => (
-              <tr key={entry._id}>
+              <tr key={entry._id} id={`row-${entry._id}`}>
                 <td className="mono">{entry.entryNumber}</td>
                 <td>{entry.type === 'SERVICE' ? 'Service' : 'Commissioning'}</td>
                 <td className="mono">{entry.purchaseOrder?.poNumber}</td>

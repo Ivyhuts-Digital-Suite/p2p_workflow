@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, isTransientError } from '../api/client';
-import { chatApi, journeyApi, poApi, requisitionApi, serviceEntryApi } from '../api/services';
+import { chatApi, journeyApi, requisitionApi } from '../api/services';
 import { navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import { useMailCounts } from '../context/MailCountsContext';
@@ -183,60 +183,15 @@ function emailLine(e: NonNullable<JourneyStep['emails']>[number]) {
   return `✉ ${what} sent to ${emailRecipients(e)} · ${formatDate(e.at)}`;
 }
 
-/** Admin on the current approval or sign-off: do it with a reason, recorded as an Admin override */
-function AdminOverride({ step, onDone }: { step: JourneyStep; onDone?: () => void }) {
-  const [open, setOpen] = useState(false);
-  const [reason, setReason] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+/** Admin on the current approval or sign-off: straight to the page where it is done, with that record highlighted */
+const ADMIN_TASK_PAGE = { pr: '/requisitions', po: '/purchase-orders', signoff: '/service-entries' } as const;
+function AdminOverride({ step }: { step: JourneyStep }) {
   const task = step.adminTask;
   if (!task) return null;
-  const signOff = task.kind === 'signoff';
-  const decide = async (approve: boolean) => {
-    setBusy(true);
-    setError(null);
-    try {
-      const remarks = reason.trim();
-      if (task.kind === 'pr') await (approve ? requisitionApi.approve(task.id, remarks) : requisitionApi.reject(task.id, remarks));
-      else if (task.kind === 'po') await (approve ? poApi.approve(task.id, remarks) : poApi.reject(task.id, remarks));
-      else await (approve ? serviceEntryApi.accept(task.id, remarks) : serviceEntryApi.reject(task.id, remarks));
-      toast(`${step.label}: ${approve ? (signOff ? 'accepted' : 'approved') : 'rejected'} by Admin override`);
-      setOpen(false);
-      onDone?.();
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  };
   return (
-    <>
-      <button type="button" className="btn btn-sm" onClick={() => setOpen(true)} title="Take this step yourself, with a reason, recorded as an Admin override">
-        Do it myself
-      </button>
-      {open && (
-        <Modal title={`Do it myself: ${step.label}`} onClose={() => setOpen(false)}>
-          <ErrorBanner message={error} onClose={() => setError(null)} />
-          <p className="small">This step is waiting on someone else. Doing it yourself is recorded as <strong>(by Admin override)</strong> in its history, with your reason.</p>
-          <label>
-            Reason *
-            <textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} minLength={3} required />
-          </label>
-          <div className="form-footer">
-            <div className="spacer" />
-            <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>
-              Cancel
-            </button>
-            <button type="button" className="btn btn-danger" disabled={busy || reason.trim().length < 3} onClick={() => void decide(false)}>
-              Reject
-            </button>
-            <button type="button" className="btn btn-primary" disabled={busy || reason.trim().length < 3} onClick={() => void decide(true)}>
-              {signOff ? 'Accept' : 'Approve'}
-            </button>
-          </div>
-        </Modal>
-      )}
-    </>
+    <Link className="btn btn-sm" to={`${ADMIN_TASK_PAGE[task.kind]}?focus=${task.id}`} title="Open this record to do the step yourself; it is recorded as an Admin override">
+      Do it myself
+    </Link>
   );
 }
 
@@ -248,7 +203,7 @@ function stepPill(step: JourneyStep) {
   return `${step.label} · ${a.decision === 'rejected' ? 'rejected ' : ''}${how} · ${a.by}${a.override ? ' (Admin override)' : ''}`;
 }
 
-function Step({ step, prId, details = true, onChanged }: { step: JourneyStep; prId?: string; details?: boolean; onChanged?: () => void }) {
+function Step({ step, prId, details = true }: { step: JourneyStep; prId?: string; details?: boolean }) {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   // Finished steps fold to one line unless the card's details are open; the active and blocked steps always show everything
@@ -283,7 +238,7 @@ function Step({ step, prId, details = true, onChanged }: { step: JourneyStep; pr
         {step.state === 'current' && isAdmin && (
           <span className="step-detail step-admin">
             <GoToTask step={step.label} label="Open task" />
-            <AdminOverride step={step} onDone={onChanged} />
+            <AdminOverride step={step} />
           </span>
         )}
         {step.emails?.map((e) => (
@@ -458,7 +413,7 @@ function CardChat({ track }: { track: JourneyTrack }) {
 }
 
 /** One track: every step from start to finish, the current one highlighted, and who it waits on. */
-export function TrackView({ track, withChat = false, unread = 0, onChatClosed, onChanged }: { track: JourneyTrack; withChat?: boolean; unread?: number; onChatClosed?: () => void; onChanged?: () => void }) {
+export function TrackView({ track, withChat = false, unread = 0, onChatClosed }: { track: JourneyTrack; withChat?: boolean; unread?: number; onChatClosed?: () => void }) {
   const [details, setDetails] = useState(() => openDetails.has(track.id));
   const toggleDetails = () => {
     if (details) openDetails.delete(track.id);
@@ -517,12 +472,12 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed, o
               <span className="journey-stage-label">{stage.group}</span>
               <ol className="journey-stage-steps">
                 {stage.steps.map((step) => (
-                  <Step key={step.label} step={step} prId={track.prId} details={details} onChanged={onChanged} />
+                  <Step key={step.label} step={step} prId={track.prId} details={details} />
                 ))}
               </ol>
             </li>
           ) : (
-            <Step key={index} step={stage.steps[0]} prId={track.prId} details={details} onChanged={onChanged} />
+            <Step key={index} step={stage.steps[0]} prId={track.prId} details={details} />
           ),
         )}
       </ol>
@@ -619,7 +574,7 @@ export function JourneyPath() {
       {data && data.tracks.length > 0 && !shown.length && <Empty>{filter === 'mine' ? 'No actions pending for you.' : 'Nothing completed yet.'}</Empty>}
       <div className="journeys">
         {shown.map((track) => (
-          <TrackView key={track.id} track={track} withChat unread={cardUnread(track, unread.data, user?.role)} onChatClosed={refreshUnread} onChanged={() => void reload()} />
+          <TrackView key={track.id} track={track} withChat unread={cardUnread(track, unread.data, user?.role)} onChatClosed={refreshUnread} />
         ))}
       </div>
     </Card>

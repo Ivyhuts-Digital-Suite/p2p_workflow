@@ -1,3 +1,4 @@
+import { EmailInstead } from '../../components/EmailInstead';
 import { FormEvent, useState } from 'react';
 import { FilePicker, uploadFiles } from '../../components/Files';
 import { OcrStatus, matchLines, useOcrAutofill } from '../../components/Ocr';
@@ -100,6 +101,7 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
   return (
     <form className="form" onSubmit={onSubmit}>
       <ErrorBanner message={pos.error ?? action.error} onClose={action.clearError} />
+      <EmailInstead poId={poId || undefined} kind="invoice" />
       {locked ? (
         <div className="grid-2">
           <label>

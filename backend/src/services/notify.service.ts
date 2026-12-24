@@ -16,6 +16,7 @@ import { Vendor } from '../models/Vendor';
 /** INR 1,23,456.00 */
 const formatMoney = (n?: number) => `INR ${(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 import { GoogleError, gateway } from './googleGateway.service';
+import { emailGuide, guideLine } from './emailGuide.service';
 import { accessTokenFor, loadSettings } from './integrations.service';
 import { ATTACHMENTS_HEADER, Attachable, LoadedFile, MAX_EMAIL_ATTACHMENTS, listAttachables, loadAttachment, parseAttachmentKeys, resolveAttachments } from './outboundAttachments.service';
 import { activeRole } from './workflow.service';
@@ -50,6 +51,7 @@ export function buildMime(opts: { from: IMailAddress; to: IMailAddress[]; subjec
   const head = [
     `From: ${formatAddress(opts.from)}`,
     `To: ${opts.to.map(formatAddress).join(', ')}`,
+    `Reply-To: ${formatAddress(opts.from)}`,
     `Subject: ${encodeWord(noBreaks(opts.subject))}`,
     'MIME-Version: 1.0',
     ...(opts.inReplyTo ? [`In-Reply-To: ${noBreaks(opts.inReplyTo)}`] : []),
@@ -127,7 +129,7 @@ function render(t: Template, footer: string) {
 <p style="margin:0 0 8px"><strong>${WHY}:</strong> ${escapeHtml(t.why)}</p>
 <p style="margin:0 0 16px"><strong>${TODO}:</strong> ${escapeHtml(t.todo)}</p>
 ${t.lines.map((l) => (l ? `<p style="margin:0 0 8px">${escapeHtml(l)}</p>` : '<br>')).join('\n')}
-${url ? `<p style="margin:16px 0"><a href="${escapeHtml(url)}" style="background:#f5c542;color:#1a0d2a;padding:8px 14px;border-radius:6px;text-decoration:none;font-weight:bold">Open in Pulse Save</a></p>` : ''}
+${url ? `<p style="margin:16px 0"><a href="${escapeHtml(url)}">Open in Pulse Save</a></p>` : ''}
 <p style="color:#777;font-size:12px;margin-top:20px">${escapeHtml(footer)}</p>
 </body></html>`;
   return { text, html };
@@ -345,13 +347,21 @@ async function vendorAddress(id?: Types.ObjectId | null): Promise<{ to: IMailAdd
 const approvalLabel = (role: string) => (activeRole(role) === ROLES.HOD ? 'HOD approval' : `${activeRole(role).charAt(0)}${activeRole(role).slice(1).toLowerCase()} approval`);
 const dateText = (d?: Date) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
 
+/** A plain, business-like subject under about 60 characters: "PO-2026-00001: Office chairs (approval)" */
+export function subjectLine(reference: string, title: string, tag?: string): string {
+  const end = tag ? ` (${tag})` : '';
+  const room = 60 - reference.length - 2 - end.length;
+  const name = title.length > room ? `${title.slice(0, Math.max(room - 1, 8)).trimEnd()}…` : title;
+  return `${reference}: ${name}${end}`;
+}
+
 // ---- Events ------------------------------------------------------------------------------------------
 
 /** Emails for a requisition's current state: its next approver, or the requester once it is decided. */
 async function requisitionEmails(id: string): Promise<Outgoing[]> {
   const pr = await PurchaseRequisition.findById(id);
   if (!pr) return [];
-  const thread = { threadKey: `pr:${pr._id}`, threadSubject: `${pr.prNumber}: ${pr.title} | Pulse Save`, audience: 'INTERNAL' as const };
+  const thread = { threadKey: `pr:${pr._id}`, threadSubject: subjectLine(pr.prNumber, pr.title), audience: 'INTERNAL' as const };
   const links: IMailLinks = { purchaseRequisition: pr._id, rfq: pr.rfq ?? null, purchaseOrder: pr.purchaseOrder ?? null, vendor: null, invoice: null };
   // Each submission (a new PR, an edit, a resubmission) routes it afresh, so each one is told once.
   const rounds = (action: string) => pr.history.filter((h) => h.action === action).length;
@@ -438,7 +448,7 @@ async function rfqEmails(id: string): Promise<Outgoing[]> {
     audienceLabel: 'the vendor',
     to: [{ name: vendor.contactPerson || vendor.companyName, email: vendor.email }],
     threadKey: `rfq:${rfq._id}:vendor:${vendor._id}`,
-    threadSubject: `${rfq.rfqNumber}: ${rfq.title} | Pulse Save`,
+    threadSubject: subjectLine(rfq.rfqNumber, rfq.title),
     dedupeKey: `rfq.published:${rfq._id}:${vendor._id}`,
     links: { rfq: rfq._id, vendor: vendor._id, purchaseRequisition: null, purchaseOrder: null, invoice: null },
     template: {
@@ -471,14 +481,17 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
         audienceLabel: chosen[0]?.name ?? TEAM[activeRole(next.role)] ?? activeRole(next.role),
         to: chosen.length ? chosen : await staff(next.role as Role, po.department),
         threadKey: `po:${po._id}:internal`,
-        threadSubject: `${po.poNumber}: ${title} (approval) | Pulse Save`,
+        threadSubject: subjectLine(po.poNumber, title, 'approval'),
         dedupeKey: `po.approval:${po._id}:${next.level}`,
         links,
           template: {
           heading: `Your approval is needed for ${po.poNumber}`,
           why: `The purchase order for "${title}" (${formatMoney(po.grandTotal)} including tax) is above its creator's approval limit, and ${chosen.length ? 'you were chosen to approve it' : 'you are the next approver'}.`,
           todo: 'Open Pulse Save to approve or reject it. Replying to this email does not approve it.',
-          lines: [`Purchase order: ${po.poNumber}`],
+          lines: [
+            `Purchase order: ${po.poNumber}`,
+            activeRole(next.role) === ROLES.PROCUREMENT ? guideLine('once approved, the PO goes to the vendor on its own. To send it yourself,', await emailGuide('po', po)) ?? '' : '',
+          ].filter(Boolean),
           path: '/purchase-orders',
         },
       });
@@ -498,7 +511,7 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       audienceLabel: 'the vendor',
       to: vendor.to,
       threadKey: `rfq:${po.rfq}:vendor:${po.vendor}`,
-      threadSubject: `${rfqNumber || po.poNumber}: ${title} | Pulse Save`,
+      threadSubject: subjectLine(rfqNumber || po.poNumber, title),
       dedupeKey: `rfq.awarded:${po.rfq}:${po.vendor}`,
       links,
       template: {
@@ -520,7 +533,7 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       audienceLabel: 'Finance',
       to: await staff(ROLES.FINANCE),
       threadKey: `po:${po._id}:internal`,
-      threadSubject: `${po.poNumber}: ${title} (documents) | Pulse Save`,
+      threadSubject: subjectLine(po.poNumber, title, 'documents'),
       dedupeKey: `po.documents:${po._id}`,
       links,
       template: {
@@ -541,7 +554,7 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       audienceLabel: 'the vendor',
       to: vendor.to,
       threadKey: `po:${po._id}:vendor`,
-      threadSubject: `${po.poNumber}: ${title} | Pulse Save`,
+      threadSubject: subjectLine(po.poNumber, title),
       dedupeKey: `po.issued:${po._id}`,
       links,
       template: {
@@ -554,6 +567,7 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
           `Payment terms: ${po.paymentTerms}`,
           po.expectedDeliveryDate ? `Expected delivery: ${dateText(po.expectedDeliveryDate)}` : '',
           po.deliveryAddress ? `Deliver to: ${po.deliveryAddress}` : '',
+          guideLine('send your final invoice', await emailGuide('invoice', po), 'Replying to this email with the invoice attached also works.') ?? '',
         ].filter(Boolean),
         path: '/purchase-orders',
       },
@@ -585,7 +599,7 @@ async function goodsReceiptEmails(id: string): Promise<Outgoing[]> {
       audienceLabel: 'the vendor',
       to: vendor.to,
       threadKey: `po:${po._id}:vendor`,
-      threadSubject: `${po.poNumber}: ${rfq?.title ?? po.poNumber} | Pulse Save`,
+      threadSubject: subjectLine(po.poNumber, rfq?.title ?? po.poNumber),
       dedupeKey: `grn.recorded:${grn._id}`,
       grn: grn._id,
       links: { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null, invoice: null },
@@ -623,7 +637,7 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
         audienceLabel: 'the vendor',
         to: vendor.to,
         threadKey: `po:${po._id}:vendor`,
-        threadSubject: `${po.poNumber}: ${title} | Pulse Save`,
+        threadSubject: subjectLine(po.poNumber, title),
         dedupeKey: `invoice.rejected:${invoice._id}`,
         links,
         template: {
@@ -647,7 +661,7 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
         audienceLabel: 'Finance',
         to: await staff(ROLES.FINANCE),
         threadKey: `po:${po._id}:internal`,
-        threadSubject: `${po.poNumber}: ${title} (approval) | Pulse Save`,
+        threadSubject: subjectLine(po.poNumber, title, 'approval'),
         dedupeKey: `invoice.received:${invoice._id}`,
         links,
         template: {
@@ -680,7 +694,7 @@ async function paymentEmails(id: string): Promise<Outgoing[]> {
       audienceLabel: 'the vendor',
       to: vendor.to,
       threadKey: `po:${po._id}:vendor`,
-      threadSubject: `${po.poNumber}: ${rfq?.title ?? po.poNumber} | Pulse Save`,
+      threadSubject: subjectLine(po.poNumber, rfq?.title ?? po.poNumber),
       dedupeKey: `payment.released:${payment._id}`,
       links: { invoice: invoice._id, purchaseOrder: po._id, vendor: payment.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null },
       template: {
@@ -717,7 +731,7 @@ export async function notifyReplyRefused(messageId: Types.ObjectId, prId: string
       audienceLabel: 'the approver',
       to: await person(userId),
       threadKey: `pr:${pr._id}`,
-      threadSubject: `${pr.prNumber}: ${pr.title} | Pulse Save`,
+      threadSubject: subjectLine(pr.prNumber, pr.title),
       dedupeKey: `pr.reply-refused:${messageId}`,
       links: { purchaseRequisition: pr._id, rfq: pr.rfq ?? null, purchaseOrder: pr.purchaseOrder ?? null, vendor: null, invoice: null },
       template: {
@@ -863,7 +877,7 @@ export interface ComposePreview {
  */
 export async function composePreview(kind: ComposeKind, id: string): Promise<ComposePreview | null> {
   const vendorRecipients = async (vendorId?: Types.ObjectId | null) => (await vendorAddress(vendorId)).to.map((a) => ({ name: a.name ?? '', email: a.email, label: 'Vendor' }));
-  const poSubject = async (po: { poNumber: string; rfq: Types.ObjectId }) => `${po.poNumber}: ${(await RFQ.findById(po.rfq).select('title'))?.title ?? po.poNumber} | Pulse Save`;
+  const poSubject = async (po: { poNumber: string; rfq: Types.ObjectId }) => subjectLine(po.poNumber, (await RFQ.findById(po.rfq).select('title'))?.title ?? po.poNumber);
   const base = { maxBytes: MAX_EMAIL_ATTACHMENTS };
   if (kind === 'rfq') {
     const rfq = await RFQ.findById(id);
@@ -873,7 +887,7 @@ export async function composePreview(kind: ComposeKind, id: string): Promise<Com
       : await Vendor.find({ status: VENDOR_STATUS.APPROVED }).select('companyName contactPerson email').limit(100);
     return {
       ...base,
-      subject: `${rfq.rfqNumber}: ${rfq.title} | Pulse Save`,
+      subject: subjectLine(rfq.rfqNumber, rfq.title),
       recipients: vendors.map((v) => ({ name: v.contactPerson || v.companyName, email: v.email, label: `Vendor · ${v.companyName}` })),
       attachables: await listAttachables({ rfq: rfq._id }, { rfqPdf: true }),
     };

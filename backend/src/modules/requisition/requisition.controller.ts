@@ -311,7 +311,7 @@ export async function rejectPrAs(pr: PurchaseRequisitionDocument, user: AuthUser
   assertStatus(pr, [PR_STATUS.SUBMITTED]);
   if (!pr.approvals.length) pr.set('approvals', await approvalChain(pr));
   const step = assertCanActOnStep(pr, user);
-  remarks = overrideRemarks(user, remarks) ?? remarks;
+  remarks = overrideRemarks(user, remarks, true) ?? remarks;
   step.status = APPROVAL_STATUS.REJECTED;
   step.source = source;
   step.actedBy = oid(user.id);

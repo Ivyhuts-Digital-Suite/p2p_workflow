@@ -994,3 +994,18 @@ Proceed with the four recommendations in this order: 1, 2, 4, 3. Add the PO appr
 - **`po.approval` email:** send it to exactly the approver chosen, in the "Why you're getting this" and "What you need to do" format, and confirm it with a toast and a Journey line ("PO approval email sent to <Name>").
 
 Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 90: Admin "Do it myself" without popup, compact card buttons, email routing guide, spam-safe emails, OCR check
+
+Apply these together in one pass, with minimal changes:
+1. **Admin "Do it myself":** remove the popup and its warning text. The button goes straight to the page where the task is done (PR approval, PO approval or service sign-off), focused on that record. Approving there needs no reason; rejecting still does.
+2. **Compact card buttons:** put Go to task, Show details, View Email Thread and the chat icon in one horizontal row that wraps on narrow screens.
+3. **Email routing guide:** show the real To, CC (the connected Pulse Save mailbox) and Subject for each document:
+   - PO: Procurement to the vendor, subject `Purchase Order <PO>`.
+   - GRN: the Store to Procurement and Finance, subject `GRN <PO>`.
+   - Final invoice: the vendor to Finance, subject `Invoice <PO>`.
+   Show it in workflow emails as a "How to send by email" line, and say that replying to the PO email with the invoice attached also works. In the portal, show an "Email instead?" strip with Copy buttons in the invoice form, the goods receipt form and the PO files area.
+4. **Spam prevention:** plain subjects under about 60 characters, with no `|`, no capitals-only and no spam words. Every email has a plain-text part, a clear From name, a Reply-To and minimal HTML, and keeps the "Why you're getting this" and "What you need to do" lines.
+5. **Precision OCR:** check that it stays on for CC'd attachments and upload forms, never overwrites edited fields, and fails gracefully.
+
+Then typecheck, build and e2e, and commit and push to `main`.

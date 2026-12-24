@@ -317,7 +317,8 @@ legend { font-weight: 600; padding: 0 6px; }
 .quick-message:hover { border-color: var(--gold-line); }
 .quick-message-on { border-color: var(--primary); background: var(--gold-soft); color: var(--primary); }
 .journey-message-wrap { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end; }
-.journey-actions { display: flex; flex-direction: column; gap: 4px; align-items: stretch; }
+.journey-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: flex-end; }
+.journey-actions .btn-sm { padding: 3px 8px; min-height: 0; line-height: 1.3; }
 .journey-actions:empty { display: none; }
 .message-unread { font-weight: 600; }
 .pr-detail { display: flex; flex-direction: column; gap: 12px; }
@@ -503,3 +504,8 @@ legend { font-weight: 600; padding: 0 6px; }
 .file-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 0.85rem; max-width: 100%; overflow-wrap: anywhere; }
 .file-chip-x { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 1rem; line-height: 1; }
 .file-chip-x:hover { color: var(--text); }
+/* A row opened from a journey card ("Do it myself") */
+tr.row-focus > td { background: var(--gold-soft); }
+/* "Email instead?": To, CC and Subject with copy buttons */
+.email-hint { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; padding: 6px 10px; margin: 0 0 8px; border: 1px dashed var(--gold-line); border-radius: 6px; font-size: 0.85rem; }
+.email-hint-field { display: inline-flex; gap: 4px; align-items: baseline; word-break: break-all; }

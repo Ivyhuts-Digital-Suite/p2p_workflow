@@ -1,3 +1,4 @@
+import { EmailInstead } from '../../components/EmailInstead';
 import { Fragment, useState } from 'react';
 import { RecordFiles } from '../../components/Files';
 import { poApi } from '../../api/services';
@@ -7,6 +8,7 @@ import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
+import { useFocusRow } from '../../components/focusRow';
 import type { PurchaseOrder } from '../../types';
 import { ITEM_TYPE_LABELS } from '../../types';
 import { formatDate, formatDateTime, formatMoney, productName } from '../../utils/format';
@@ -29,6 +31,7 @@ export function PurchaseOrdersPage() {
     [view, myQueue],
   );
   const summary = useApi(() => poApi.summary());
+  useFocusRow(data);
   const email = useOutboundEmail();
   const action = useAction(async () => {
     await Promise.all([reload(), summary.reload()]);
@@ -216,7 +219,7 @@ export function PurchaseOrdersPage() {
           <tbody>
             {rows.map((po) => (
               <Fragment key={po._id}>
-                <tr>
+                <tr id={`row-${po._id}`}>
                   <td className="mono">
                     <button className="link" onClick={() => setExpanded(expanded === po._id ? null : po._id)}>
                       {po.poNumber}
@@ -267,6 +270,7 @@ export function PurchaseOrdersPage() {
                       {po.rfq && <p className="small">From RFQ <span className="mono">{po.rfq.rfqNumber}</span> · last updated {formatDate(po.updatedAt)}</p>}
                       <div className="small">
                         <strong>PO documents</strong> <span className="muted">(a signed or external PO copy)</span>
+                        {hasRole('PROCUREMENT') && po.status !== 'CANCELLED' && <EmailInstead poId={po._id} kind="po" />}
                         <RecordFiles key={po._id} files={po.files} basePath={`/purchase-orders/${po._id}/files`} canUpload={hasRole('PROCUREMENT') && po.status !== 'CANCELLED'} />
                       </div>
                       <table className="table inner">

@@ -2251,15 +2251,31 @@ async function main() {
         await User.updateOne({ _id: procUser._id }, { $set: { doaLimit: ownLimit } });
         await User.deleteMany({ _id: { $in: [buyerA._id, buyerB._id] } });
 
+        // Phase 90: "Email instead?" — the real addresses, the mailbox in CC, and a subject the rules recognise
+        const financeEmail = (await User.findOne({ role: 'FINANCE' }))!.email;
+        const invoiceGuide = await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=invoice`, t.vendor1);
+        check('email guide: the vendor sends the final invoice to Finance, the mailbox in CC', invoiceGuide.status === 200 && invoiceGuide.body.to.includes(financeEmail) && invoiceGuide.body.cc === 'office@hospital.test' && invoiceGuide.body.subject === `Invoice ${docFlow.po.poNumber}`, invoiceGuide.body);
+        const grnGuide = (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=grn`, t.store)).body;
+        check('email guide: the Store sends the GRN to the buyer and Finance', grnGuide.to.includes('procurement@p2p.local') && grnGuide.to.includes(financeEmail) && grnGuide.subject === `GRN ${docFlow.po.poNumber}`, grnGuide);
+        const poGuide = (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=po`, t.procurement)).body;
+        check('email guide: Procurement sends the PO to the vendor', poGuide.to.join() === vendor1Email.toLowerCase() && poGuide.subject === `Purchase Order ${docFlow.po.poNumber}`, poGuide);
+        check('email guide: only the role that sends it gets it', (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=po`, t.vendor1)).status === 403 && (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=grn`, t.requester)).status === 403);
+        check('email guide: another vendor cannot read it for this PO', (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=invoice`, t.vendor2)).status === 404);
+        const issuedMail = await EmailMessage.findOne({ event: 'po.issued', 'links.purchaseOrder': docFlow.po._id });
+        check('email guide: the PO email tells the vendor how to email the invoice', !!issuedMail && issuedMail.bodyText.includes(`How to send by email: send your final invoice To: ${financeEmail}`) && issuedMail.bodyText.includes('CC: office@hospital.test') && issuedMail.bodyText.includes('Replying to this email'), issuedMail?.bodyText);
+        const recentOut = await EmailMessage.find({ direction: 'OUT' }).sort({ createdAt: -1 }).limit(40);
+        check('spam: workflow subjects are plain and under about 60 characters', recentOut.every((m) => m.subject.length <= 70 && !m.subject.includes('|') && m.subject !== m.subject.toUpperCase()), recentOut.map((m) => m.subject).filter((x) => x.length > 70 || x.includes('|')));
+        check('spam: every email has a plain-text part', recentOut.every((m) => !!m.bodyText?.trim()));
+
         // Phase 89: Admin can open any waiting task, and do an approval step only with a reason
         const adminPr = await raisePr('Admin override PR', 'GOODS', 1, 30);
         const adminCard = (await call('GET', `/requisitions/${adminPr._id}/journey`, t.admin)).body;
         check('admin: the waiting approval step offers Admin the task', adminCard.steps.some((s: any) => s.state === 'current' && s.adminTask?.kind === 'pr' && s.adminTask.id === String(adminPr._id)), adminCard.steps);
         check('admin: no one else is offered it', !(await call('GET', `/requisitions/${adminPr._id}/journey`, t['hod.it'])).body.steps.some((s: any) => s.adminTask));
-        check('admin: doing it without a reason is refused', (await call('POST', `/requisitions/${adminPr._id}/approve`, t.admin, {})).status === 400);
-        const overridden = await call('POST', `/requisitions/${adminPr._id}/approve`, t.admin, { remarks: 'HOD on leave' });
+        check('admin: rejecting without a reason is refused', (await call('POST', `/requisitions/${adminPr._id}/reject`, t.admin, { remarks: '' })).status >= 400);
+        const overridden = await call('POST', `/requisitions/${adminPr._id}/approve`, t.admin, {});
         const overrideStep = overridden.body.approvals?.find((a: any) => a.status === 'APPROVED');
-        check('admin: with a reason it is recorded as an Admin override', overridden.status === 200 && /HOD on leave \(by Admin override\)/.test(overrideStep?.remarks ?? ''), overridden.body.approvals);
+        check('admin: approving needs no reason, and is recorded as an Admin override', overridden.status === 200 && overrideStep?.remarks === '(by Admin override)', overridden.body.approvals);
         check('admin: the card shows the Admin override', (await call('GET', `/requisitions/${adminPr._id}/journey`, t.admin)).body.steps.some((s: any) => s.approval?.override === true));
         check('admin: no override on vendor, receipt or payment steps', !(await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.admin)).body.steps.some((s: any) => s.adminTask));
         await settled();
@@ -2420,6 +2436,7 @@ async function main() {
       const mime = buildMime({ from: { name: 'Pulse Save', email: 'office@hospital.test' }, to: [{ name: 'Evil\r\nBcc: x@evil.test', email: 'v@x.test' }], subject: 'Hi\r\nBcc: y@evil.test ₹', text: 't', html: '<b>t</b>' });
       const head = mime.split('\r\n\r\n')[0];
       check('mail: line breaks in names and subjects cannot inject headers', !/^Bcc:/im.test(head) && /^Subject: =\?UTF-8\?B\?/m.test(head), head);
+      check('mail: every email says where replies go', /^Reply-To: .*office@hospital\.test/m.test(head), head);
 
       // GRN photos: in Drive when it is connected, streamed only to those who may see the GRN
       const grnSaved = await GoodsReceipt.findById(grn.body._id);
@@ -2458,7 +2475,7 @@ async function main() {
         return { status: res.status, body: text ? JSON.parse(text) : null };
       };
       const outStatus = await call('GET', '/mail/outbound/status', t.store);
-      check('send: staff learn that actions email, and from which address', outStatus.status === 200 && outStatus.body.enabled === true && outStatus.body.from.email === 'office@hospital.test' && outStatus.body.from.name === 'Pulse Save', outStatus.body);
+      check('send: staff learn that actions email, and from which address', outStatus.status === 200 && outStatus.body.enabled === true && outStatus.body.from.email === 'office@hospital.test' && outStatus.body.from.name === env.emailFromName, outStatus.body);
       check('send: vendors cannot ask', (await call('GET', '/mail/outbound/status', t.vendor1)).status === 403);
 
       const attachFlow = await acceptedPo('Mail attach gauze', 'GOODS', 2, 50);

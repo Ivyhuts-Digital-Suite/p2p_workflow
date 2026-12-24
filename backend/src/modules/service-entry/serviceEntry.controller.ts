@@ -89,7 +89,7 @@ async function claimDecision(req: Request, user: AuthUser, status: string) {
   }
   const decided = await ServiceEntry.findOneAndUpdate(
     { _id: entry._id, status: SERVICE_ENTRY_STATUS.PENDING },
-    { $set: { status, decidedBy: oid(user.id), decidedAt: new Date(), decisionRemarks: overrideRemarks(user, req.body.remarks) } },
+    { $set: { status, decidedBy: oid(user.id), decidedAt: new Date(), decisionRemarks: overrideRemarks(user, req.body.remarks, status === SERVICE_ENTRY_STATUS.REJECTED) } },
     { new: true },
   );
   if (!decided) throw ApiError.unprocessable('This sign-off has already been decided');

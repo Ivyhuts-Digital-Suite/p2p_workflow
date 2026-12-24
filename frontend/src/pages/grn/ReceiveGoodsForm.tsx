@@ -1,3 +1,4 @@
+import { EmailInstead } from '../../components/EmailInstead';
 import { ChangeEvent, FormEvent, useState } from 'react';
 import { toast } from '../../components/overlays';
 import { FilePicker, uploadFiles } from '../../components/Files';
@@ -160,6 +161,7 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
   return (
     <form className="form" onSubmit={(e) => void onSubmit(e)}>
       <ErrorBanner message={action.error} onClose={action.clearError} />
+      <EmailInstead poId={po._id} kind="grn" />
       <div className="grid-3">
         <label>
           Purchase order
