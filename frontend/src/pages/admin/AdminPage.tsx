@@ -1,7 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { adminApi } from '../../api/services';
-import { askNumber } from '../../components/overlays';
-import { Card, Empty, ErrorBanner, Page } from '../../components/ui';
+import { askNumber, confirmAction } from '../../components/overlays';
+import { Card, Empty, ErrorBanner, Page, PasswordInput } from '../../components/ui';
 import { ROLE_LABELS } from '../../config/navigation';
 import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
@@ -33,6 +33,15 @@ function UsersSection({ canEdit, departments }: { canEdit: boolean; departments:
     void action.run(() => adminApi.updateUser(id, { doaLimit: value }), 'Limit updated');
   };
 
+  const removeUser = async (u: { _id: string; name: string; email: string }) => {
+    const sure = await confirmAction(
+      `Remove ${u.name}?`,
+      `${u.name} (${u.email}) will be deleted and can no longer sign in, and their role or department slot is freed for a new user. Records they took part in keep their history. This cannot be undone.`,
+      'Remove user',
+    );
+    if (sure) void action.run(() => adminApi.deleteUser(u._id), `${u.name} removed`);
+  };
+
   return (
     <Card title="Users">
       <ErrorBanner message={error ?? action.error} onClose={action.clearError} />
@@ -54,7 +63,7 @@ function UsersSection({ canEdit, departments }: { canEdit: boolean; departments:
             </label>
             <label>
               Temporary password
-              <input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={8} />
+              <PasswordInput value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required minLength={8} autoComplete="new-password" />
             </label>
             <label>
               Role
@@ -129,6 +138,11 @@ function UsersSection({ canEdit, departments }: { canEdit: boolean; departments:
                   {canEdit && u.role !== 'VENDOR' && (
                     <button className="btn btn-sm" disabled={action.busy} onClick={() => void editLimit(u._id, u.doaLimit)}>
                       Edit limit
+                    </button>
+                  )}
+                  {canEdit && u._id !== me?._id && (
+                    <button className="btn btn-sm btn-danger" disabled={action.busy} onClick={() => void removeUser(u)}>
+                      Remove
                     </button>
                   )}
                 </td>

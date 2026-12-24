@@ -2,7 +2,7 @@ import { FormEvent, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { errorMessage } from '../api/client';
 import { PortalLayout, RoleCards } from '../components/RolePortal';
-import { ErrorBanner } from '../components/ui';
+import { ErrorBanner, PasswordInput } from '../components/ui';
 import { DEMO_PASSWORD, ROLE_CARDS, RoleCardConfig, cardForDemoAccount } from '../config/roles';
 import { useAuth } from '../context/AuthContext';
 import type { Role } from '../types';
@@ -62,7 +62,7 @@ export function LoginPage() {
           </label>
           <label>
             Password
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required />
+            <PasswordInput value={password} onChange={(e) => setPassword(e.target.value)} required autoComplete="current-password" />
           </label>
         </div>
         <button className="btn btn-primary" disabled={busy || !card}>

@@ -18,6 +18,7 @@ router.use(authenticate);
 router.get('/users', authorize(ROLES.ADMIN), ctrl.listUsers);
 router.post('/users', authorize(ROLES.ADMIN), validate(createUserSchema), ctrl.createUser);
 router.patch('/users/:id', authorize(ROLES.ADMIN), validate(updateUserSchema), ctrl.updateUser);
+router.delete('/users/:id', authorize(ROLES.ADMIN), ctrl.deleteUser);
 
 router.get('/departments', authorize(...INTERNAL_ROLES), ctrl.listDepartments);
 router.post('/departments', authorize(ROLES.ADMIN), validate(departmentSchema), ctrl.createDepartment);

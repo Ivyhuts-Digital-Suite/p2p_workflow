@@ -909,3 +909,12 @@ Read each document type (HOD reply, PO, GRN, final invoice) accurately so nothin
 ## Phase 81: Procurement keeps floating RFQs and selecting the winner
 
 Confirmed: do not let the PR creator raise RFQs or pick the winning vendor. The Procurement team keeps doing both (steps 3 and 5 of Phase 80). No code change.
+
+## Phase 82: Four small fixes in user management, the auth screens and the journey card
+
+Without touching existing workflows or unrelated code:
+1. The Single Master Account Policy counts only active users: once a user is deactivated, the Admin can create a new active user for the same role or department straight away (user creation and the signup role-availability check).
+2. Administration → Users gets a Remove button with a confirmation dialog. An Admin cannot remove their own signed-in account. Removing a user deletes them from the Users table and frees their role or department slot.
+3. Every password field (login, signup, Admin's temporary password, reset or change password) gets a show/hide (eye) toggle.
+4. The journey card's View Email Thread button shows one unread badge, not two. It clears as soon as the emails are read (in the drawer or the Mailbox) and comes back from 1 when a new unseen email arrives.
+Then typecheck, build and e2e, and commit and push to `main` once they pass.

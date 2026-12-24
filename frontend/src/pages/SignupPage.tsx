@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { errorMessage } from '../api/client';
 import { authApi } from '../api/services';
 import { PortalLayout, RoleCards } from '../components/RolePortal';
-import { ErrorBanner } from '../components/ui';
+import { ErrorBanner, PasswordInput } from '../components/ui';
 import { RoleCardConfig } from '../config/roles';
 import { useAuth } from '../context/AuthContext';
 import { useApi } from '../hooks/useApi';
@@ -207,11 +207,11 @@ export function SignupPage() {
                 )}
                 <label>
                   Password * <span className="muted small">(min 8 characters)</span>
-                  <input type="password" value={form.password} onChange={set('password')} required minLength={8} />
+                  <PasswordInput value={form.password} onChange={set('password')} required minLength={8} autoComplete="new-password" />
                 </label>
                 <label>
                   Confirm password *
-                  <input type="password" value={form.confirmPassword} onChange={set('confirmPassword')} required minLength={8} />
+                  <PasswordInput value={form.confirmPassword} onChange={set('confirmPassword')} required minLength={8} autoComplete="new-password" />
                 </label>
                 {!isVendor && options.data?.registrationCodeRequired && (
                   <label>

@@ -70,6 +70,8 @@ export const adminApi = {
     data<User>(api.post('/admin/users', body)),
   updateUser: (id: string, body: Partial<{ role: Role; department: string | null; doaLimit: number; isActive: boolean }>) =>
     data<User>(api.patch(`/admin/users/${id}`, body)),
+  /** Removes the user for good, freeing their role or department slot */
+  deleteUser: (id: string) => data<{ removed: string; name: string }>(api.delete(`/admin/users/${id}`)),
   departments: () => data<Department[]>(api.get('/admin/departments')),
   createDepartment: (body: { name: string; code: string; costCenter?: string; budget: { fiscalYear: string; allocated: number } }) =>
     data<Department>(api.post('/admin/departments', body)),

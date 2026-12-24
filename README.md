@@ -62,7 +62,7 @@ The login and sign-up pages use one role card per team. A selected card must mat
 | Internal & External Auditor | `AUDITOR` | `auditor@p2p.local` | One |
 | System Administrator / Owner | `ADMIN` | `admin@p2p.local` | One can sign up; an Admin creates any more (Administration > Users) |
 
-**Single Master Account Policy:** the single-account limits above (Store, Finance, Auditor, and one Head of Department per department) are enforced by unique indexes on `User`, so concurrent sign-ups can't both succeed and an admin can't get around them. Admin is not under the index, but Admin self sign-up stays closed once an Admin exists. One account can hold any number of live sessions.
+**Single Master Account Policy:** the single-account limits above (Store, Finance, Auditor, and one Head of Department per department) are enforced by unique indexes on `User`, so concurrent sign-ups can't both succeed and an admin can't get around them. Admin is not under the index, but Admin self sign-up stays closed once an Admin exists. One account can hold any number of live sessions. A **deactivated** account no longer holds its slot (it is marked `retired`), so the Admin can create its replacement at once; a sign-up still waiting for activation keeps its slot. **Administration → Users → Remove** deletes a user for good (never your own account) and frees their slot; records they worked on keep their history.
 
 **Sign-up:**
 - A vendor gives company name, contact person, email, password, phone, PAN and GSTIN, and is signed in straight away with status `PENDING`. To be approved they add bank details under **Company Profile**; bidding unlocks once Procurement approves them. A GSTIN can only be registered once.

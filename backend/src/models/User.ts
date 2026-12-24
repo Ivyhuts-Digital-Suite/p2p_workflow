@@ -14,6 +14,12 @@ export interface IUser {
   /** Delegation of Authority: maximum document value this user may give final approval for */
   doaLimit: number;
   isActive: boolean;
+  /**
+   * Deactivated by an Admin. A retired account no longer holds its role's or department's single slot (Single Master
+   * Account Policy), so a replacement can be created. A sign-up waiting for activation is inactive but not retired:
+   * it keeps the slot, so two people cannot sign up for the same one.
+   */
+  retired: boolean;
   lastLoginAt?: Date;
 }
 
@@ -34,6 +40,7 @@ const userSchema = new Schema<IUser, UserModel, IUserMethods>(
     vendor: { type: Schema.Types.ObjectId, ref: 'Vendor' },
     doaLimit: { type: Number, default: 0, min: 0 },
     isActive: { type: Boolean, default: true },
+    retired: { type: Boolean, default: false },
     lastLoginAt: Date,
   },
   {
@@ -47,15 +54,21 @@ const userSchema = new Schema<IUser, UserModel, IUserMethods>(
   },
 );
 
-// Single Master Account Policy, enforced by the database so concurrent sign-ups cannot both succeed.
+// Single Master Account Policy, enforced by the database so concurrent sign-ups cannot both succeed. A deactivated
+// (retired) or removed account does not hold the slot, so a new one can be created for that role or department.
 userSchema.index(
   { role: 1 },
-  { unique: true, name: 'single_master_account', partialFilterExpression: { role: { $in: MASTER_ROLES } } },
+  { unique: true, name: 'single_master_account', partialFilterExpression: { role: { $in: MASTER_ROLES }, retired: false } },
 );
 userSchema.index(
   { role: 1, department: 1 },
-  { unique: true, name: 'single_hod_per_department', partialFilterExpression: { role: ROLES.HOD } },
+  { unique: true, name: 'single_hod_per_department', partialFilterExpression: { role: ROLES.HOD, retired: false } },
 );
+
+// Deactivating retires the account (frees its slot); activating takes the slot back, refused if it is taken.
+userSchema.pre('save', function () {
+  if (!this.isNew && this.isModified('isActive')) this.retired = !this.isActive;
+});
 
 userSchema.pre('save', async function () {
   if (!this.isModified('password')) return;

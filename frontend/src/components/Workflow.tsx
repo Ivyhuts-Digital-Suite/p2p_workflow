@@ -56,8 +56,15 @@ function EmailThreadButton({ track }: { track: JourneyTrack }) {
   const count = track.emailCount;
   return (
     <>
-      <button type="button" className="btn btn-sm email-thread-btn" onClick={() => setOpen(true)} aria-label={`View email thread for ${track.reference}: ${count} ${count === 1 ? 'email' : 'emails'}`}>
-        ✉ View Email Thread{count > 0 && <span className="email-thread-count">{count > 99 ? '99+' : count}</span>}
+      <button
+        type="button"
+        className="btn btn-sm email-thread-btn"
+        onClick={() => setOpen(true)}
+        title={`${count} ${count === 1 ? 'email' : 'emails'}${unread > 0 ? `, ${unread} unread` : ''}`}
+        aria-label={`View email thread for ${track.reference}: ${count} ${count === 1 ? 'email' : 'emails'}${unread > 0 ? `, ${unread} unread` : ''}`}
+      >
+        ✉ View Email Thread
+        {/* One pill only: the unread count, hidden at 0. The total is in the tooltip. */}
         {unread > 0 && (
           <span className="count-badge email-thread-unread" aria-label={`${unread} unread`}>
             {unread > 99 ? '99+' : unread}
@@ -359,7 +366,17 @@ function isCompleted(track: JourneyTrack) {
 /** Each open piece of the caller's work, step by step, and who it is waiting on. */
 export function JourneyPath() {
   const { user } = useAuth();
-  const { data, error } = useApi(() => journeyApi.mine());
+  const { data, error, reload } = useApi(() => journeyApi.mine());
+  // The cards' email unread counts follow the server: whenever the Mailbox counts change (mail read here or on the
+  // Mailbox page, or new mail found by the 60-second check), the cards are read again.
+  const { counts: mailCounts } = useMailCounts();
+  const mailTotal = mailCounts?.total;
+  const seenMailTotal = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (mailTotal === undefined) return;
+    if (seenMailTotal.current !== undefined && seenMailTotal.current !== mailTotal) void reload();
+    seenMailTotal.current = mailTotal;
+  }, [mailTotal, reload]);
   // A transient failure (503 or no answer) keeps the last counts quietly; the next 15 s tick tries again.
   const lastUnread = useRef<ChatUnread>({ prs: {}, rfqs: {} });
   const unread = useApi(() =>

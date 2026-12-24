@@ -58,7 +58,7 @@ export async function migrateDatabase(): Promise<void> {
     await ensureUserIndexes();
   } catch (err) {
     const duplicates = await User.aggregate([
-      { $match: { role: { $in: MASTER_ROLES } } },
+      { $match: { role: { $in: MASTER_ROLES }, retired: false } },
       { $group: { _id: '$role', emails: { $push: '$email' }, count: { $sum: 1 } } },
       { $match: { count: { $gt: 1 } } },
     ]);
@@ -70,12 +70,19 @@ export async function migrateDatabase(): Promise<void> {
 }
 
 /**
- * The unique indexes on User. The Single Master Account index used to cover ADMIN too; an index left over from
- * then is dropped so it is rebuilt without it. Safe to run on every start, and from several instances at once.
+ * The unique indexes on User. An index left over from an older rule is dropped so it is rebuilt as it is now: the
+ * Single Master Account index once covered ADMIN, and both indexes once counted deactivated accounts too. Safe to run
+ * on every start, and from several instances at once.
  */
 export async function ensureUserIndexes() {
+  // Accounts from before `retired` existed: a deactivated one is retired, so it frees its slot
+  await User.collection.updateMany({ retired: { $exists: false } }, [{ $set: { retired: { $eq: ['$isActive', false] } } }]);
   const indexes = await User.collection.indexes().catch(() => []);
-  const stale = indexes.find((i) => i.name === 'single_master_account' && JSON.stringify(i.partialFilterExpression ?? {}).includes(ROLES.ADMIN));
-  if (stale) await User.collection.dropIndex('single_master_account').catch(() => undefined);
+  for (const name of ['single_master_account', 'single_hod_per_department']) {
+    const spec = indexes.find((i) => i.name === name);
+    const filter = JSON.stringify(spec?.partialFilterExpression ?? {});
+    const stale = spec && (!filter.includes('retired') || (name === 'single_master_account' && filter.includes(ROLES.ADMIN)));
+    if (stale) await User.collection.dropIndex(name).catch(() => undefined);
+  }
   await User.createIndexes();
 }

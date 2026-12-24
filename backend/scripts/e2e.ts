@@ -2435,6 +2435,40 @@ async function main() {
     check('a second Auditor is still refused', another.status >= 400 && another.status < 500, another);
   }
 
+  // ---- Single Master Account Policy counts only active users; Admin can remove users ------------------
+  {
+    const indexFilter = async (name: string) => JSON.stringify((await mongoose.connection.collection('users').indexes()).find((i) => i.name === name)?.partialFilterExpression ?? {});
+    check('the single-account indexes leave out deactivated (retired) users', (await indexFilter('single_master_account')).includes('retired') && (await indexFilter('single_hod_per_department')).includes('retired'));
+    const hod = (await User.findOne({ email: 'hod.it@p2p.local' }))!;
+    check('a second active HOD for IT is still refused', (await call('POST', '/admin/users', t.admin, { name: 'New IT HOD', email: 'new.hod.it@company.test', password: PASSWORD, role: 'HOD', department: it._id, doaLimit: 0 })).status === 409);
+    await call('PATCH', `/admin/users/${hod._id}`, t.admin, { isActive: false });
+    const newHod = await call('POST', '/admin/users', t.admin, { name: 'New IT HOD', email: 'new.hod.it@company.test', password: PASSWORD, role: 'HOD', department: it._id, doaLimit: 0 });
+    check('once the HOD is deactivated, Admin can create a new HOD for the department', newHod.status === 201, newHod.body);
+    check('sign-up still shows the department as having an HOD', (await call('GET', '/auth/signup-options')).body.departments.find((d: { _id: string }) => d._id === it._id)?.hodClaimed === true);
+    const back = await call('PATCH', `/admin/users/${hod._id}`, t.admin, { isActive: true });
+    check('the old HOD cannot be reactivated while the new one is active', back.status === 409 && /Single Master/.test(back.body.message), back.body);
+
+    const store = (await User.findOne({ role: 'STORE', isActive: true }))!;
+    await call('PATCH', `/admin/users/${store._id}`, t.admin, { isActive: false });
+    check('a deactivated Store account frees the role on sign-up', !(await call('GET', '/auth/signup-options')).body.claimedRoles.includes('STORE') && (await User.findById(store._id))?.retired === true);
+    const pending = await call('POST', '/auth/register-internal', undefined, { role: 'AUDITOR', name: 'Pending Auditor', email: 'pending.auditor@company.test', password: PASSWORD });
+    check('a role held by an active account stays taken on sign-up', pending.status === 409);
+    const newStore = await call('POST', '/admin/users', t.admin, { name: 'New Store', email: 'new.store@company.test', password: PASSWORD, role: 'STORE', doaLimit: 0 });
+    check('and Admin can create a new Store account', newStore.status === 201, newStore.body);
+
+    const adminId = (await call('GET', '/auth/me', t.admin)).body._id;
+    check('an Admin cannot remove their own account', (await call('DELETE', `/admin/users/${adminId}`, t.admin)).status === 422);
+    check('only an Admin can remove users', (await call('DELETE', `/admin/users/${newStore.body._id}`, t.procurement)).status === 403);
+    const removed = await call('DELETE', `/admin/users/${newStore.body._id}`, t.admin);
+    check('Admin removes a user, who disappears from the Users table', removed.status === 200 && !((await call('GET', '/admin/users', t.admin)).body as { _id: string }[]).some((u) => u._id === newStore.body._id));
+    check('a removed user cannot sign in', (await call('POST', '/auth/login', undefined, { email: 'new.store@company.test', password: PASSWORD })).status === 401);
+    const again = await call('POST', '/admin/users', t.admin, { name: 'Another Store', email: 'new.store@company.test', password: PASSWORD, role: 'STORE', doaLimit: 0 });
+    check('the slot and the email are free again', again.status === 201, again.body);
+    check('removing an unknown user is a 404', (await call('DELETE', `/admin/users/${'0'.repeat(24)}`, t.admin)).status === 404);
+    await call('DELETE', `/admin/users/${newHod.body._id}`, t.admin);
+    check('removing an HOD clears the department\u2019s HOD', !(await mongoose.connection.collection('departments').findOne({ hod: new mongoose.Types.ObjectId(newHod.body._id) })));
+  }
+
   // ---- Database outage -------------------------------------------------------------------
   const waitFor = async (condition: () => boolean | Promise<boolean>, timeoutMs: number) => {
     const deadline = Date.now() + timeoutMs;

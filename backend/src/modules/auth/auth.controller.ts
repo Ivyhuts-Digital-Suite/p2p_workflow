@@ -68,10 +68,10 @@ export const registerVendor = asyncHandler(async (req, res) => {
 /** What the sign-up page needs: which master accounts are taken, and the departments to join. */
 export const signupOptions = asyncHandler(async (_req, res) => {
   const [claimedRoles, departments, hods] = await Promise.all([
-    User.distinct('role', { role: { $in: SINGLE_SIGNUP_ROLES } }),
+    User.distinct('role', { role: { $in: SINGLE_SIGNUP_ROLES }, retired: { $ne: true } }),
     // Read live on every request, so a department an Admin adds is offered immediately.
     Department.find({ isActive: { $ne: false } }).select('name code').sort({ name: 1 }).lean(),
-    User.distinct('department', { role: ROLES.HOD }),
+    User.distinct('department', { role: ROLES.HOD, retired: { $ne: true } }),
   ]);
   const hodDepartments = hods.map(String);
   res.json({
@@ -105,13 +105,14 @@ export const registerInternal = asyncHandler(async (req, res) => {
   if (await User.exists({ email: fields.email })) {
     throw ApiError.conflict('An account with this email already exists');
   }
-  if (SINGLE_SIGNUP_ROLES.includes(role) && (await User.exists({ role }))) {
+  // An active account, or a sign-up waiting for activation, holds a role's single slot; a deactivated one does not
+  if (SINGLE_SIGNUP_ROLES.includes(role) && (await User.exists({ role, retired: { $ne: true } }))) {
     throw ApiError.conflict('Single Master Account Policy: an account already exists for this role');
   }
   if (fields.department && !(await Department.exists({ _id: fields.department, isActive: { $ne: false } }))) {
     throw ApiError.unprocessable('Department not found');
   }
-  if (role === ROLES.HOD && (await User.exists({ role, department: fields.department }))) {
+  if (role === ROLES.HOD && (await User.exists({ role, department: fields.department, retired: { $ne: true } }))) {
     throw ApiError.conflict('Single Master Account Policy: this department already has a Head of Department');
   }
 

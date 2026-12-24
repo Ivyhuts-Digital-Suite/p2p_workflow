@@ -36,6 +36,19 @@ export const updateUser = asyncHandler(async (req, res) => {
   res.json(user);
 });
 
+/**
+ * Removes a user for good, freeing their role or department slot. Not one's own account. Records they took part in
+ * keep their history (by id); the user simply no longer appears. A department that named them as HOD is cleared.
+ */
+export const deleteUser = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user) throw ApiError.notFound('User');
+  if (user.id === currentUser(req).id) throw ApiError.unprocessable('You cannot remove your own account');
+  await User.deleteOne({ _id: user._id });
+  await Department.updateMany({ hod: user._id }, { $unset: { hod: '' } });
+  res.json({ removed: user.id, name: user.name });
+});
+
 // ---- Departments & budgets -------------------------------------------------------
 
 export const listDepartments = asyncHandler(async (_req, res) => {

@@ -105,6 +105,12 @@ input::placeholder, textarea::placeholder { color: rgba(167, 151, 181, 0.7); }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--gold-line); outline-offset: 0; border-color: var(--primary); }
 input:disabled, select:disabled, textarea:disabled, input[readonly] { background: rgba(255, 255, 255, 0.03); color: var(--muted); }
 input.narrow { width: 90px; }
+/* A password field and its show/hide (eye) button */
+.password-field { position: relative; display: flex; align-items: center; }
+.password-field input { flex: 1; width: 100%; padding-right: 40px; }
+.password-toggle { position: absolute; right: 4px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 30px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
+.password-toggle:hover, .password-toggle[aria-pressed='true'] { color: var(--text); }
+.password-toggle:focus-visible { outline: 2px solid var(--gold-line); }
 fieldset { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; max-height: 260px; overflow: auto; }
 legend { font-weight: 600; padding: 0 6px; }
 .form-footer { display: flex; align-items: center; gap: 12px; margin-top: 14px; flex-wrap: wrap; }
