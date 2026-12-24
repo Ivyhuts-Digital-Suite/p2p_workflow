@@ -1009,3 +1009,7 @@ Apply these together in one pass, with minimal changes:
 5. **Precision OCR:** check that it stays on for CC'd attachments and upload forms, never overwrites edited fields, and fails gracefully.
 
 Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 91: Readable OCR auto-fill highlight on the dark theme
+
+After `pulse invoice.png` was uploaded to Submit Invoice, OCR worked ("Auto-filled via OCR (6 fields)", total ₹17.70). But the fields it filled (Invoice number, Invoice date, Qty billed, Unit price, GST %, Invoice total as printed) and the "Auto-filled via OCR" badge had a solid white background behind light text, so the values could not be read. Replace it with a subtle amber tint, an amber border and high-contrast text. Check the GRN and quote forms too, since they share the same classes. Then typecheck, build and e2e, and commit and push to `main`.
