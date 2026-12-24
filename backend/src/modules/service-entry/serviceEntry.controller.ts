@@ -9,6 +9,7 @@ import { rematchOpenInvoices } from '../../services/matching.service';
 import { refreshReceiptStatus, updatePurchaseOrder } from '../../services/purchaseOrder.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
+import { overrideRemarks } from '../../utils/adminOverride';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { round2 } from '../../utils/money';
 import { oid } from '../../utils/objectId';
@@ -88,7 +89,7 @@ async function claimDecision(req: Request, user: AuthUser, status: string) {
   }
   const decided = await ServiceEntry.findOneAndUpdate(
     { _id: entry._id, status: SERVICE_ENTRY_STATUS.PENDING },
-    { $set: { status, decidedBy: oid(user.id), decidedAt: new Date(), decisionRemarks: req.body.remarks } },
+    { $set: { status, decidedBy: oid(user.id), decidedAt: new Date(), decisionRemarks: overrideRemarks(user, req.body.remarks) } },
     { new: true },
   );
   if (!decided) throw ApiError.unprocessable('This sign-off has already been decided');

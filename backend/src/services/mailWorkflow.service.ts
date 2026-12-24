@@ -332,6 +332,9 @@ export async function captureDocument(message: EmailMessageDocument): Promise<Do
   const fill = { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null };
   for (const [field, value] of Object.entries(fill)) if (value && !message.links?.[field as keyof typeof fill]) set[`links.${field}`] = value;
   if (!message.matchMethod) set.matchMethod = 'subject';
+  // The category follows the document, unless a person chose it (a PO has no category of its own)
+  const category = decision.type === 'INVOICE' ? 'INVOICE' : decision.type === 'GRN' ? 'DELIVERY' : undefined;
+  if (category && message.category !== category && message.categorySource !== 'manual') Object.assign(set, { category, categorySource: 'rules' });
   const done = await EmailMessage.updateOne({ _id: message._id, $or: [{ document: { $exists: false } }, { document: null }] }, { $set: set, $pull: { suggestions: { id: po._id } } });
   if (!done.modifiedCount) return null;
   await refreshDocumentSet(po._id);
@@ -403,6 +406,45 @@ export async function ocrHint(message: EmailMessageDocument): Promise<OcrHint | 
   if (set.category) message.category = category!;
   const type = sure && (DOCUMENT_TYPES as readonly string[]).includes(result.documentType.value) ? (result.documentType.value as DocumentType) : undefined;
   return type || refs.length ? { type, texts: refs } : null;
+}
+
+const RECHECK_DAYS = 30;
+
+/**
+ * Emails whose document could not be placed because their PR or RFQ had no PO yet (a PO emailed before the award was
+ * saved, say) are looked at again once it has one: for one PO when it is created, or a few at a time on each sync.
+ * Each email is looked at again once; the same rules apply, so nothing is attached that would not have been.
+ */
+export async function recheckWaitingDocuments(opts: { poId?: Types.ObjectId; limit?: number } = {}): Promise<number> {
+  const filter: Record<string, unknown> = {
+    direction: 'IN',
+    category: { $ne: 'SPAM' },
+    senderVerified: true,
+    $and: [{ $or: [{ document: { $exists: false } }, { document: null }] }],
+    documentRecheckedAt: { $exists: false },
+    'attachments.0': { $exists: true },
+    receivedAt: { $gte: new Date(Date.now() - RECHECK_DAYS * 24 * 3600_000) },
+  };
+  if (opts.poId) {
+    const po = await PurchaseOrder.findById(opts.poId).select('rfq requisitions');
+    if (!po) return 0;
+    (filter.$and as unknown[]).push({ $or: [{ 'links.purchaseRequisition': { $in: po.requisitions } }, { 'links.rfq': po.rfq }] });
+  } else {
+    const ordered = await PurchaseRequisition.find({ purchaseOrder: { $ne: null }, updatedAt: { $gte: new Date(Date.now() - RECHECK_DAYS * 24 * 3600_000) } }).distinct('_id');
+    if (!ordered.length) return 0;
+    filter['links.purchaseRequisition'] = { $in: ordered };
+  }
+  const waiting = await EmailMessage.find(filter).sort({ receivedAt: -1 }).limit(opts.limit ?? 20);
+  let placed = 0;
+  for (const message of waiting) {
+    await EmailMessage.updateOne({ _id: message._id }, { $set: { documentRecheckedAt: new Date() } });
+    try {
+      if (await captureDocument(message)) placed++;
+    } catch (err) {
+      console.warn(`[mail] document recheck failed (${(err as Error).name})`);
+    }
+  }
+  return placed;
 }
 
 /** Sets a document by hand (Procurement or Finance): a type and the PO, or NONE to say the email is not one. */

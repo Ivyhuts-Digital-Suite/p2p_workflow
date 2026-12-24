@@ -19,6 +19,8 @@ import { Invoice, InvoiceDocument } from '../models/Invoice';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
 import { EMAIL_APPROVAL_REMARK, FOLLOW_UP_COOLDOWN_MS, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
 import { User } from '../models/User';
+import { ADMIN_OVERRIDE } from '../utils/adminOverride';
+import { Vendor } from '../models/Vendor';
 import { Payment, PaymentDocument } from '../models/Payment';
 import { RFQ, RfqDocument } from '../models/RFQ';
 import { ServiceEntry } from '../models/ServiceEntry';
@@ -49,6 +51,14 @@ interface RawStep {
   waiting?: string;
   /** A date shown with the step: when bidding ends, or when it closed */
   deadline?: StepDeadline;
+  /** An approval or sign-off Admin may take over ("Do it myself"): what it is and its record */
+  override?: AdminTask;
+}
+
+/** An approval or sign-off Admin can take over, with a reason, from the journey card */
+export interface AdminTask {
+  kind: 'pr' | 'po' | 'signoff';
+  id: string;
 }
 
 interface StepDeadline {
@@ -73,11 +83,13 @@ export interface JourneyStep {
   /** When bidding ends, or when it closed */
   deadline?: StepDeadline;
   /** Workflow emails sent at this step, by who they went to ("the vendor", "HOD") */
-  emails?: { to: string; count: number; at: Date }[];
+  emails?: StepEmail[];
   /** How, by whom and when a requisition approval was given. `emailId` (the reply) is sent to Auditors only. */
-  approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string };
+  approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** An emailed "Approved" reply that could not be applied, and why */
   replyNotice?: string;
+  /** Admin only, on the current approval or sign-off: what "Do it myself" acts on */
+  adminTask?: AdminTask;
   /** On a waiting approval: when a follow-up was last emailed, and whether this person may send one (and from when) */
   followUp?: { lastAt?: Date; canSend: boolean; nextAt?: Date };
 }
@@ -189,7 +201,10 @@ function toTrack(id: string, reference: string, title: string, raw: RawStep[], u
     const [doneText, pendingText] = stepWords(s);
     const shown = { label: s.label, detail: s.detail, group: s.group, deadline: s.deadline };
     if (s.done) return { ...shown, state: 'done', status: doneText };
-    if (index === currentIndex) return { ...shown, state: s.blocked ? 'blocked' : 'current', status: s.blocked ?? s.note ?? pendingText };
+    if (index === currentIndex) {
+      const adminTask = user.role === ROLES.ADMIN && !s.blocked && s.override ? s.override : undefined;
+      return { ...shown, state: s.blocked ? 'blocked' : 'current', status: s.blocked ?? s.note ?? pendingText, ...(adminTask && { adminTask }) };
+    }
     return { ...shown, state: 'locked', status: 'Upcoming' };
   });
   const mine = !!current && !current.blocked && current.owner?.role === user.role;
@@ -217,6 +232,8 @@ interface PoRecords {
   invoices: InvoiceDocument[];
   payments: PaymentDocument[];
   pendingSignOff: boolean;
+  /** The oldest sign-off waiting for the HOD, for Admin's "Do it myself" */
+  signOffEntry?: string;
 }
 
 const PAST_BOOKING: string[] = [INVOICE_STATUS.BOOKED, INVOICE_STATUS.TAX_VERIFIED, INVOICE_STATUS.PAID];
@@ -256,6 +273,7 @@ function deliveryAndPaymentSteps(po: IPurchaseOrder, records: PoRecords, at: Dir
       done: finished,
       owner: at(ROLES.HOD, po.department),
       detail: records.pendingSignOff ? 'Awaiting acceptance' : undefined,
+      ...(records.signOffEntry && { override: { kind: 'signoff' as const, id: records.signOffEntry } }),
     });
   }
 
@@ -340,6 +358,7 @@ function requisitionSteps(pr: IPurchaseRequisition, at: Directory): RawStep[] {
       done: approved || step.status === 'APPROVED',
       owner: at(step.role, pr.department),
       action: 'Approve PR',
+      ...(pr.status === PR_STATUS.SUBMITTED && step.status === 'PENDING' && { override: { kind: 'pr' as const, id: String((pr as IPurchaseRequisition & { _id: unknown })._id) } }),
     });
   }
   return steps;
@@ -396,6 +415,7 @@ function orderSteps(po: PurchaseOrderDocument | undefined, at: Directory): RawSt
       done: generated,
       owner: next ? at(next.role, po?.department) : at(ROLES.PROCUREMENT),
       action: next ? 'Approve PO' : 'Create PO',
+      ...(next && po && { override: { kind: 'po' as const, id: po._id.toString() } }),
       blocked: po?.status === PO_STATUS.REJECTED ? 'PO rejected at approval' : undefined,
       note: approver ? `PO approval pending: above Procurement authority, waiting for ${TEAM_WORD[approver] ?? approver}` : undefined,
     },
@@ -406,10 +426,11 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
   const ids = pos.map((po) => po._id);
   const [invoices, pendingSignOff] = await Promise.all([
     Invoice.find({ purchaseOrder: { $in: ids } }),
-    ServiceEntry.find({ purchaseOrder: { $in: ids }, status: SERVICE_ENTRY_STATUS.PENDING }).distinct('purchaseOrder'),
+    ServiceEntry.find({ purchaseOrder: { $in: ids }, status: SERVICE_ENTRY_STATUS.PENDING }).select('purchaseOrder').sort({ createdAt: 1 }),
   ]);
   const payments = await Payment.find({ invoice: { $in: invoices.map((i) => i._id) } });
-  const signOff = new Set(pendingSignOff.map(String));
+  const signOff = new Map<string, string>();
+  for (const e of pendingSignOff) if (!signOff.has(e.purchaseOrder.toString())) signOff.set(e.purchaseOrder.toString(), e._id.toString());
   return (po: PurchaseOrderDocument): PoRecords => {
     const own = invoices.filter((i) => i.purchaseOrder.equals(po._id));
     const invoiceIds = new Set(own.map((i) => i._id.toString()));
@@ -417,6 +438,7 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
       invoices: own,
       payments: payments.filter((p) => invoiceIds.has(p.invoice.toString())),
       pendingSignOff: signOff.has(po._id.toString()),
+      signOffEntry: signOff.get(po._id.toString()),
     };
   };
 }
@@ -585,7 +607,34 @@ async function vendorTracks(user: AuthUser): Promise<JourneyTrack[]> {
 }
 
 /** On a vendor's own track, a step can have another name than on the buyer's. */
-const VENDOR_STEP: Record<string, string> = { 'RFQ published': 'RFQ received', 'PO generated': 'PO received' };
+const VENDOR_STEP: Record<string, string> = { 'RFQ published': 'RFQ received', 'PO generated': 'PO received', 'Vendor selected': 'Selected by the buyer' };
+
+/** What each workflow email is, for its breadcrumb ("Award email sent to TechNova") */
+const EMAIL_WHAT: Record<string, string> = {
+  'pr.approval': 'Approval request',
+  'pr.ready': 'Sourcing request',
+  'pr.rejected': 'Sent-back email',
+  'pr.reply-refused': 'Reply notice',
+  'rfq.published': 'RFQ invitation',
+  'rfq.awarded': 'Award email',
+  'po.approval': 'PO approval email',
+  'po.issued': 'PO email',
+  'po.documents': 'Documents email',
+  'grn.recorded': 'Delivery note',
+  'invoice.received': 'Invoice email',
+  'invoice.rejected': 'Invoice rejection',
+  'payment.released': 'Payment advice',
+};
+
+export interface StepEmail {
+  to: string;
+  count: number;
+  at: Date;
+  /** "Award email"; absent for older or unknown events */
+  what?: string;
+  /** sent; sending (queued, not out yet); failed (not delivered, retried or given up) */
+  state: 'sent' | 'sending' | 'failed';
+}
 
 /**
  * Adds "email sent" breadcrumbs to each step: the workflow emails linked to the track's PR, RFQ or PO.
@@ -598,10 +647,16 @@ export async function attachEmails(tracks: JourneyTrack[], user: AuthUser): Prom
     { 'links.rfq': { $in: ids((t) => t.rfqId) } },
     { 'links.purchaseOrder': { $in: ids((t) => t.poId) } },
   ];
-  const filter: FilterQuery<IEmailMessage> = { direction: 'OUT', sendStatus: 'SENT', $or: or };
+  // Sent, and also still on its way or failed, so the card never claims an email that did not go
+  const filter: FilterQuery<IEmailMessage> = { direction: 'OUT', sendStatus: { $in: ['SENT', 'QUEUED', 'SENDING', 'FAILED'] }, $or: or };
   if (user.role === ROLES.VENDOR) Object.assign(filter, { audience: 'VENDOR', 'links.vendor': user.vendor });
-  const sent = tracks.length ? await EmailMessage.find(filter).select('links journeyStep audienceLabel sentAt').sort({ sentAt: 1 }).limit(500) : [];
+  const sent = tracks.length ? await EmailMessage.find(filter).select('links journeyStep audienceLabel audience event sendStatus sentAt createdAt').sort({ createdAt: 1 }).limit(500) : [];
   if (!sent.length) return tracks;
+  // A vendor email names the vendor ("Award email sent to TechNova"); an RFQ invitation to many is counted instead
+  const vendorIds = [...new Set(sent.filter((m) => m.audience === 'VENDOR' && m.links?.vendor).map((m) => m.links!.vendor!.toString()))];
+  const vendorNames = new Map((await Vendor.find({ _id: { $in: vendorIds } }).select('companyName')).map((v) => [v._id.toString(), v.companyName]));
+  const recipient = (m: (typeof sent)[number]) =>
+    m.audience === 'VENDOR' && m.event !== 'rfq.published' && m.links?.vendor ? vendorNames.get(m.links.vendor.toString()) ?? m.audienceLabel ?? 'the vendor' : m.audienceLabel ?? 'recipients';
   return tracks.map((track) => {
     const mine = sent.filter(
       (m) =>
@@ -613,13 +668,19 @@ export async function attachEmails(tracks: JourneyTrack[], user: AuthUser): Prom
     const steps = track.steps.map((step) => {
       const here = mine.filter((m) => m.journeyStep && (user.role === ROLES.VENDOR ? VENDOR_STEP[m.journeyStep] ?? m.journeyStep : m.journeyStep) === step.label);
       if (!here.length) return step;
-      const byAudience = new Map<string, { to: string; count: number; at: Date }>();
+      const byAudience = new Map<string, StepEmail>();
       for (const m of here) {
-        const to = m.audienceLabel ?? 'recipients';
-        const entry = byAudience.get(to) ?? { to, count: 0, at: m.sentAt! };
+        const to = recipient(m);
+        const what = m.event ? EMAIL_WHAT[m.event] : undefined;
+        const key = `${what ?? ''}|${to}`;
+        const at = m.sentAt ?? (m as unknown as { createdAt: Date }).createdAt;
+        const state: StepEmail['state'] = m.sendStatus === 'SENT' ? 'sent' : m.sendStatus === 'FAILED' ? 'failed' : 'sending';
+        const entry = byAudience.get(key) ?? { to, count: 0, at, what, state };
         entry.count++;
-        if (m.sentAt && m.sentAt > entry.at) entry.at = m.sentAt;
-        byAudience.set(to, entry);
+        if (at > entry.at) entry.at = at;
+        // One not out yet shows as sending; one failed shows as failed
+        if (state === 'failed' || (state === 'sending' && entry.state === 'sent')) entry.state = state;
+        byAudience.set(key, entry);
       }
       return { ...step, emails: [...byAudience.values()] };
     });
@@ -658,7 +719,7 @@ export async function attachApprovals(tracks: JourneyTrack[], user: AuthUser): P
       const shown = (kind: 'PR_APPROVAL' | 'PR_REJECTION') => {
         const source = a.source ?? (a.remarks === EMAIL_APPROVAL_REMARK ? 'email' : 'portal');
         const reply = source === 'email' ? [...mine].reverse().find((m) => m.workflowAction?.kind === kind && m.workflowAction.result === 'APPLIED' && (!a.actedBy || m.workflowAction.by?.equals(a.actedBy))) : undefined;
-        return { source, by: (a.actedBy && names.get(a.actedBy.toString())) || 'the approver', at: a.actedAt!, ...(user.role === ROLES.AUDITOR && reply && { emailId: reply._id.toString() }) };
+        return { source, by: (a.actedBy && names.get(a.actedBy.toString())) || 'the approver', at: a.actedAt!, ...(a.remarks?.includes(ADMIN_OVERRIDE) && { override: true }), ...(user.role === ROLES.AUDITOR && reply && { emailId: reply._id.toString() }) };
       };
       if (a.status === 'APPROVED' && a.actedAt && step.state === 'done') {
         step.approval = { ...shown('PR_APPROVAL'), decision: 'approved' };

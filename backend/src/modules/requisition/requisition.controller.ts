@@ -18,6 +18,7 @@ import { trackForRequisition } from '../../services/journey.service';
 import { activeRole, loadDirectory, prPendingAt } from '../../services/workflow.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
+import { overrideRemarks } from '../../utils/adminOverride';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { oid } from '../../utils/objectId';
 import { nextDocNumber } from '../../utils/sequence';
@@ -263,6 +264,7 @@ export async function approvePrAs(pr: PurchaseRequisitionDocument, user: AuthUse
   if (!pr.approvals.length) pr.set('approvals', await approvalChain(pr));
 
   const step = assertCanActOnStep(pr, user);
+  remarks = overrideRemarks(user, remarks);
   step.status = APPROVAL_STATUS.APPROVED;
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
@@ -309,6 +311,7 @@ export async function rejectPrAs(pr: PurchaseRequisitionDocument, user: AuthUser
   assertStatus(pr, [PR_STATUS.SUBMITTED]);
   if (!pr.approvals.length) pr.set('approvals', await approvalChain(pr));
   const step = assertCanActOnStep(pr, user);
+  remarks = overrideRemarks(user, remarks) ?? remarks;
   step.status = APPROVAL_STATUS.REJECTED;
   step.source = source;
   step.actedBy = oid(user.id);

@@ -164,6 +164,8 @@ function MessageActions({ message, onChange }: { message: MailMessage; onChange:
  * Which document the email carries (PO, GRN or final invoice) and the order it belongs to. The sync sets it when it is
  * certain; a person sets or corrects it here, and the sync never changes their choice.
  */
+export const DOCUMENTS_CHANGED = 'pulse:documents-changed';
+
 function DocumentControl({ message, busy, run }: { message: MailMessage; busy: boolean; run: (work: () => Promise<MailMessage>, done?: string) => Promise<void> }) {
   const current = message.document?.type ?? '';
   const [type, setType] = useState<string>(current);
@@ -176,7 +178,11 @@ function DocumentControl({ message, busy, run }: { message: MailMessage; busy: b
       onSubmit={(e) => {
         e.preventDefault();
         const chosen = type === '' ? null : (type as MailDocumentType | 'NONE');
-        void run(() => mailApi.setDocument(message.id, chosen, needsNumber ? number.trim() : undefined), chosen === null ? 'Document cleared.' : chosen === 'NONE' ? 'Marked as not a document.' : `Attached as the ${DOCUMENT_LABEL[chosen]}.`).then(() => setNumber(''));
+        void run(() => mailApi.setDocument(message.id, chosen, needsNumber ? number.trim() : undefined), chosen === null ? 'Document cleared.' : chosen === 'NONE' ? 'Marked as not a document.' : `Attached as the ${DOCUMENT_LABEL[chosen]}.`).then(() => {
+          setNumber('');
+          // Journey cards on screen recount their documents at once
+          window.dispatchEvent(new Event(DOCUMENTS_CHANGED));
+        });
       }}
     >
       <label className="small">

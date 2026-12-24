@@ -461,20 +461,22 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
   const out: Outgoing[] = [];
   if (po.status === PO_STATUS.PENDING_APPROVAL) {
     const next = po.approvals.find((a) => a.status === 'PENDING');
+    // Sent to the one approver chosen for it, or else to everyone who can take that level
+    const chosen = next?.assignedTo ? await person(next.assignedTo) : [];
     if (next) {
       out.push({
         event: 'po.approval',
         journeyStep: 'PO generated',
         audience: 'INTERNAL',
-        audienceLabel: TEAM[activeRole(next.role)] ?? activeRole(next.role),
-        to: await staff(next.role as Role, po.department),
+        audienceLabel: chosen[0]?.name ?? TEAM[activeRole(next.role)] ?? activeRole(next.role),
+        to: chosen.length ? chosen : await staff(next.role as Role, po.department),
         threadKey: `po:${po._id}:internal`,
         threadSubject: `${po.poNumber}: ${title} (approval) | Pulse Save`,
         dedupeKey: `po.approval:${po._id}:${next.level}`,
         links,
           template: {
           heading: `Your approval is needed for ${po.poNumber}`,
-          why: `The purchase order for "${title}" (${formatMoney(po.grandTotal)} including tax) is above Procurement's limit, and you are the next approver.`,
+          why: `The purchase order for "${title}" (${formatMoney(po.grandTotal)} including tax) is above its creator's approval limit, and ${chosen.length ? 'you were chosen to approve it' : 'you are the next approver'}.`,
           todo: 'Open Pulse Save to approve or reject it. Replying to this email does not approve it.',
           lines: [`Purchase order: ${po.poNumber}`],
           path: '/purchase-orders',

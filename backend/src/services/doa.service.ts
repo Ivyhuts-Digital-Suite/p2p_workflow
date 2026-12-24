@@ -56,6 +56,9 @@ export function assertCanApprove(po: PurchaseOrderDocument, user: AuthUser): IPo
   if (!isAdmin && step.role === ROLES.HOD && user.department !== po.department.toString()) {
     throw ApiError.forbidden('Only the HOD of the ordering department can approve this level');
   }
+  if (!isAdmin && step.assignedTo && step.assignedTo.toString() !== user.id) {
+    throw ApiError.forbidden('This approval was sent to another approver');
+  }
   if (po.createdBy.toString() === user.id) {
     throw ApiError.forbidden('Segregation of duties: the PO creator cannot approve it');
   }

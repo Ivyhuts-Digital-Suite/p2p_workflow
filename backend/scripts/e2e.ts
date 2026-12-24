@@ -2198,6 +2198,71 @@ async function main() {
         check('documents: only Finance verifies', (await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.procurement, {})).status === 403);
         const verified = await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.finance, { remarks: 'PO, GRN and invoice agree' });
         check('documents: Finance marks them verified', verified.status === 200 && !!(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.verifiedAt && !(await call('GET', '/mail/documents/review', t.finance)).body.waiting.some((r: { id: string }) => r.id === String(docFlow.po._id)));
+
+        // Phase 89: a PO emailed before the PO existed is picked up once the vendor is selected
+        const earlyPr = await approvedPr('Early PO email', 'GOODS', 1, 40);
+        const earlyRfq = await publishedRfq('Early PO email RFQ', earlyPr._id);
+        const earlyBid = await placeBid(earlyRfq, 'vendor1', 40);
+        const earlyDoc = deliver({ from: 'Hospital ERP <erp@hospital.test>', to: vendor1Email, cc: 'office@hospital.test', subject: `Purchase Order for ${earlyPr.prNumber}`, body: 'Attached.', verified: true, attachments: pdf('pulse PO.pdf') });
+        await sync();
+        check('documents: a PO email before the PO exists waits', !(await docOf(earlyDoc)));
+        await call('POST', `/sourcing/rfqs/${earlyRfq._id}/close`, t.procurement);
+        const earlyAward = await call('POST', `/sourcing/rfqs/${earlyRfq._id}/award`, t.procurement, { bidId: earlyBid.body._id });
+        let rechecked = false;
+        for (let i = 0; i < 30 && !rechecked; i++) { await sleep(100); rechecked = String((await docOf(earlyDoc))?.purchaseOrder) === String(earlyAward.body.po?._id); }
+        check('documents: once the PO is created the waiting email is set to Document PO', rechecked && (await docOf(earlyDoc))?.type === 'PO', await docOf(earlyDoc));
+        await settled();
+
+        // Phase 89: "Send PO for approval to" — above the creator's limit, with several buyers who can approve it
+        const procUser = (await User.findOne({ email: 'procurement@p2p.local' }))!;
+        const ownLimit = procUser.doaLimit;
+        await User.updateOne({ _id: procUser._id }, { $set: { doaLimit: 50 } });
+        const buyerA = await User.create({ name: 'Anand Buyer', email: 'procurement3@p2p.local', password: PASSWORD, role: 'PROCUREMENT', doaLimit: 100_000 });
+        const buyerB = await User.create({ name: 'Bela Buyer', email: 'procurement4@p2p.local', password: PASSWORD, role: 'PROCUREMENT', doaLimit: 100_000 });
+        t.procurement3 = await login('procurement3');
+        t.procurement4 = await login('procurement4');
+        const bigPr = await approvedPr('Approver choice monitor', 'GOODS', 1, 80);
+        const bigRfq = await publishedRfq('Approver choice RFQ', bigPr._id);
+        const bigBid = await placeBid(bigRfq, 'vendor1', 80);
+        await call('POST', `/sourcing/rfqs/${bigRfq._id}/close`, t.procurement);
+        const choices = (await call('GET', `/sourcing/rfqs/${bigRfq._id}/award-approvers?bidId=${bigBid.body._id}`, t.procurement)).body;
+        check('PO approver: both buyers who can approve it are offered, not its creator', choices.needsApproval === true && choices.role === 'PROCUREMENT' && choices.approvers.map((a: any) => a.name).join() === 'Anand Buyer,Bela Buyer', choices);
+        check('PO approver: a vendor cannot list them', (await call('GET', `/sourcing/rfqs/${bigRfq._id}/award-approvers?bidId=${bigBid.body._id}`, t.vendor1)).status === 403);
+        check('PO approver: someone who cannot approve it is refused', (await call('POST', `/sourcing/rfqs/${bigRfq._id}/award`, t.procurement, { bidId: bigBid.body._id, approverId: String(procUser._id) })).status === 422);
+        const chosenAward = await call('POST', `/sourcing/rfqs/${bigRfq._id}/award`, t.procurement, { bidId: bigBid.body._id, approverId: String(buyerB._id) });
+        const chosenPo = chosenAward.body.po;
+        const waitingLevel = chosenPo?.approvals.find((a: any) => a.status === 'PENDING');
+        check('PO approver: the chosen buyer is recorded on the waiting level', chosenPo?.status === 'PENDING_APPROVAL' && String(waitingLevel?.assignedTo) === String(buyerB._id), chosenPo?.approvals);
+        await settled();
+        const approvalMail = await EmailMessage.find({ event: 'po.approval', 'links.purchaseOrder': chosenPo._id });
+        check('PO approver: the approval email goes to the chosen buyer only, by name', approvalMail.length === 1 && approvalMail[0].to.map((r) => r.email).join() === 'procurement4@p2p.local' && approvalMail[0].audienceLabel === 'Bela Buyer' && /chosen to approve/.test(approvalMail[0].bodyText ?? ''), approvalMail.map((m) => [m.to, m.audienceLabel]));
+        const approvalStep = ((await call('GET', '/journey', t.procurement)).body.tracks as any[]).find((tr) => tr.prId === String(bigPr._id))?.steps.find((s: any) => s.label === 'PO generated');
+        check('PO approver: the card says the approval email was sent to them', !!approvalStep?.emails?.some((e: any) => e.what === 'PO approval email' && e.to === 'Bela Buyer' && e.state === 'sent'), approvalStep);
+        // The award email names the vendor, and the vendor sees it under their own step name
+        const awardStep = ((await call('GET', '/journey', t.procurement)).body.tracks as any[]).find((tr) => tr.prId === String(bigPr._id))?.steps.find((s: any) => s.label === 'Vendor selected');
+        check('award: staff see the award email named after the vendor', !!awardStep?.emails?.some((e: any) => e.what === 'Award email' && e.to === 'TechNova Systems Pvt Ltd' && e.state === 'sent'), awardStep);
+        const v1Me = (await call('GET', '/auth/me', t.vendor1)).body;
+        const vendorAward = (await attachEmails([{ id: 'x', reference: 'x', title: 'x', message: '', yourAction: false, startedAt: new Date(), rfqId: String(bigRfq._id), poId: String(chosenPo._id), steps: [{ label: 'Selected by the buyer', status: '', state: 'done' }] } as any], { ...v1Me, id: v1Me._id, vendor: vendor1 }))[0];
+        check('award: the vendor sees it under "Selected by the buyer"', !!vendorAward.steps[0].emails?.some((e: any) => e.what === 'Award email'), vendorAward.steps);
+        check('PO approver: the other buyer cannot approve it', (await call('POST', `/purchase-orders/${chosenPo._id}/approve`, t.procurement3, {})).status === 403);
+        const chosenApproves = await call('POST', `/purchase-orders/${chosenPo._id}/approve`, t.procurement4, {});
+        check('PO approver: the chosen buyer approves and the PO is issued', chosenApproves.status === 200 && chosenApproves.body.status === 'ISSUED', chosenApproves.body);
+        await settled();
+        await User.updateOne({ _id: procUser._id }, { $set: { doaLimit: ownLimit } });
+        await User.deleteMany({ _id: { $in: [buyerA._id, buyerB._id] } });
+
+        // Phase 89: Admin can open any waiting task, and do an approval step only with a reason
+        const adminPr = await raisePr('Admin override PR', 'GOODS', 1, 30);
+        const adminCard = (await call('GET', `/requisitions/${adminPr._id}/journey`, t.admin)).body;
+        check('admin: the waiting approval step offers Admin the task', adminCard.steps.some((s: any) => s.state === 'current' && s.adminTask?.kind === 'pr' && s.adminTask.id === String(adminPr._id)), adminCard.steps);
+        check('admin: no one else is offered it', !(await call('GET', `/requisitions/${adminPr._id}/journey`, t['hod.it'])).body.steps.some((s: any) => s.adminTask));
+        check('admin: doing it without a reason is refused', (await call('POST', `/requisitions/${adminPr._id}/approve`, t.admin, {})).status === 400);
+        const overridden = await call('POST', `/requisitions/${adminPr._id}/approve`, t.admin, { remarks: 'HOD on leave' });
+        const overrideStep = overridden.body.approvals?.find((a: any) => a.status === 'APPROVED');
+        check('admin: with a reason it is recorded as an Admin override', overridden.status === 200 && /HOD on leave \(by Admin override\)/.test(overrideStep?.remarks ?? ''), overridden.body.approvals);
+        check('admin: the card shows the Admin override', (await call('GET', `/requisitions/${adminPr._id}/journey`, t.admin)).body.steps.some((s: any) => s.approval?.override === true));
+        check('admin: no override on vendor, receipt or payment steps', !(await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.admin)).body.steps.some((s: any) => s.adminTask));
+        await settled();
         check('documents: verifying twice is refused', (await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.finance, {})).status === 422);
 
         // A person settles what the sync would not
@@ -2342,7 +2407,7 @@ async function main() {
       const me = async (who: string) => (await call('GET', '/auth/me', t[who])).body;
       const staffSees = (await attachEmails([track({ prId: String(flow.pr._id), rfqId: String(flow.rfq._id), poId: String(flow.po._id) })], { ...(await me('procurement')), id: (await me('procurement'))._id }))[0];
       const stepEmails = (tr: typeof staffSees, label: string) => tr.steps.find((s) => s.label === label)?.emails ?? [];
-      check('journey: staff see an email breadcrumb on each step that sent one', stepEmails(staffSees, 'HOD approval').some((e) => e.to === 'HOD') && stepEmails(staffSees, 'PO generated').some((e) => e.to === 'the vendor') && stepEmails(staffSees, 'Goods receipt & inspection').length === 1 && stepEmails(staffSees, 'RFQ published').some((e) => e.to === 'the vendor' && e.count >= 2), staffSees.steps);
+      check('journey: staff see an email breadcrumb on each step that sent one', stepEmails(staffSees, 'HOD approval').some((e) => e.to === 'HOD') && stepEmails(staffSees, 'PO generated').some((e) => e.what === 'PO email' && e.to === 'TechNova Systems Pvt Ltd') && stepEmails(staffSees, 'Goods receipt & inspection').length === 1 && stepEmails(staffSees, 'RFQ published').some((e) => e.to === 'the vendor' && e.count >= 2), staffSees.steps);
       const v1 = await me('vendor1');
       const vendorSees = (await attachEmails([track({ rfqId: String(flow.rfq._id), poId: String(flow.po._id) })], { ...v1, id: v1._id, vendor: vendor1 }))[0];
       check('journey: a vendor sees only their own emails, under their own step names', stepEmails(vendorSees, 'PO received').length === 1 && stepEmails(vendorSees, 'RFQ received')[0]?.count === 1 && !stepEmails(vendorSees, 'HOD approval').length, vendorSees.steps);

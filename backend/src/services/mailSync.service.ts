@@ -8,7 +8,7 @@ import { accessTokenFor, driveReady, forgetAccessToken, loadSettings } from './i
 import { ClassifyInput, classifyMessage, paymentChangeAlert } from './mailClassify.service';
 import { matchMessage } from './mailMatch.service';
 import { ParsedMail, parseGmailMessage } from './mailParse';
-import { afterImport } from './mailWorkflow.service';
+import { afterImport, recheckWaitingDocuments } from './mailWorkflow.service';
 import { drainOutbox } from './notify.service';
 
 /** A sync run stops starting new work after this long, well inside a serverless function's limit. */
@@ -410,6 +410,7 @@ export async function syncMailbox(opts: { force?: boolean } = {}): Promise<SyncR
       },
     );
     await saveLinkedAttachments(deadline);
+    if (Date.now() < deadline) await recheckWaitingDocuments({ limit: 10 }).catch(() => 0);
     await retryClassification(deadline, imported);
     await drainOutbox(deadline);
     return { status: 'synced', saved, more, lastSyncAt: finished };

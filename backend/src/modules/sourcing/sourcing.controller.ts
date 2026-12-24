@@ -12,7 +12,7 @@ import { RFQ, RfqDocument } from '../../models/RFQ';
 import { Vendor, VendorDocument } from '../../models/Vendor';
 import { closeExpiredRfqs, evaluateRfqBids } from '../../services/bidEvaluation.service';
 import { adjustCommitment, requisitionEstimate } from '../../services/budget.service';
-import { createPoFromBid, preparePoFromBid } from '../../services/purchaseOrder.service';
+import { createPoFromBid, eligiblePoApprovers, pickPoApprover, preparePoFromBid } from '../../services/purchaseOrder.service';
 import { licenceIssues } from '../../services/vendorCompliance.service';
 import { vendorRfqScope, vendorRfqViews } from '../../services/vendorRfq.service';
 import { AuthUser } from '../../types/auth';
@@ -247,6 +247,8 @@ export const awardRfq = asyncHandler(async (req, res) => {
   }
   await assertVendorCanBeAwarded(bid.vendor, rfq);
   const prepared = await preparePoFromBid(bid, rfq, { taxRate: req.body.taxRate });
+  // Checked before anything is saved: a wrong pick refuses the award instead of stranding it
+  const approverId = await pickPoApprover(prepared, user, rfq.department, req.body.approverId);
 
   const budget = await budgetCheck(rfq, bid);
   if (budget.shortfall > 0) {
@@ -289,12 +291,25 @@ export const awardRfq = asyncHandler(async (req, res) => {
   await Bid.updateMany({ rfq: rfq._id, _id: { $ne: bid._id }, status: BID_STATUS.SUBMITTED }, { status: BID_STATUS.REJECTED });
 
   try {
-    const po = await createPoFromBid(bid, awarded, user, prepared);
+    const po = await createPoFromBid(bid, awarded, user, prepared, approverId);
     res.json({ rfq: awarded, bid, po });
   } catch (err) {
     console.error(`[sourcing] ${awarded.rfqNumber} awarded but PO creation failed:`, err);
     res.json({ rfq: awarded, bid, poError: 'The award is saved but the PO could not be created. Use Create PO to retry.' });
   }
+});
+
+/** Before an award: whether the PO will need someone else's approval, and who can give it (for "Send PO for approval to"). */
+export const awardApprovers = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const rfq = await RFQ.findById(req.params.id);
+  if (!rfq) throw ApiError.notFound('RFQ');
+  const bid = await Bid.findOne({ _id: String(req.query.bidId ?? ''), rfq: rfq._id, status: BID_STATUS.SUBMITTED });
+  if (!bid) throw ApiError.notFound('Bid on this RFQ');
+  const taxRate = req.query.taxRate === undefined || req.query.taxRate === '' ? undefined : Number(req.query.taxRate);
+  const prepared = await preparePoFromBid(bid, rfq, { taxRate: Number.isFinite(taxRate) ? taxRate : undefined });
+  const { level, role, approvers } = await eligiblePoApprovers(prepared, user, rfq.department);
+  res.json({ needsApproval: level !== null, level, role, approvers: approvers.map((a) => ({ id: a._id.toString(), name: a.name })) });
 });
 
 // ---- Budget escalation --------------------------------------------------------------

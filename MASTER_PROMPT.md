@@ -981,3 +981,16 @@ Add one shared Precision OCR auto-fill service using the existing Gemini setup, 
 - **Safety:** never overwrite a field the user has edited, fail gracefully on errors or timeouts, and validate Gemini's JSON so malformed numbers or types never break the UI.
 
 Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 89: Email confirmation, documents recheck, Admin override, compact Journey card, PO approver choice
+
+Proceed with the four recommendations in this order: 1, 2, 4, 3. Add the PO approval improvements and the OCR auto-set check, and keep the changes minimal:
+- **#1 Email confirmation:** show sending, sent or failed on the Journey card, fix the vendor's step name, name the vendor, and show the toast when email is switched on.
+- **#2 Documents 0/3:** keep the "sent to the vendor" rule. Do a read-only check on `PR-2026-00003` in the live database to see why `pulse PO.png` stayed "Not set", and refresh the counter at once when someone sets a Document by hand.
+- **#3 Admin scope:** "Open task" on every pending step. "Do it myself" only on approval and sign-off steps, with a required reason, recorded as an Admin override. No override on vendor steps, the GRN count or payment release.
+- **#4 Compact Journey card:** keep the approver's name in the pill, put timestamps and email lines behind a "Show details" toggle on each card, and keep the active and blocked lines visible.
+- **OCR auto-set check:** confirm that CC'd attachments and uploads go through OCR and auto-detection to set the Document (PO, GRN or invoice) and Category when confidence is clear, without weakening the PO "sent to vendor" rule. Fix anything missing.
+- **PO approver choice:** when a PO needs approval above its creator's limit and several people can approve it, show a "Send PO for approval to" dropdown. When only one person can, select them automatically.
+- **`po.approval` email:** send it to exactly the approver chosen, in the "Why you're getting this" and "What you need to do" format, and confirm it with a toast and a Journey line ("PO approval email sent to <Name>").
+
+Then typecheck, build and e2e, and commit and push to `main`.

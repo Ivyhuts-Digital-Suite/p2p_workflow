@@ -34,6 +34,8 @@ export const awardSchema = z.object({
   taxRate: gstRate.optional(),
   /** Written reason for accepting a quote above the requisition estimate */
   overrunReason: z.string().trim().min(10, 'The reason must be at least 10 characters').optional(),
+  /** Who the PO goes to for approval, when it needs approval and more than one person can give it */
+  approverId: objectId.optional(),
 });
 export const budgetEscalationSchema = z.object({ bidId: objectId, reason: z.string().trim().min(10, 'The reason must be at least 10 characters') });
 

@@ -31,6 +31,8 @@ export interface IPoApproval {
   actedBy?: Types.ObjectId;
   actedAt?: Date;
   remarks?: string;
+  /** The one person the PO creator sent this level to; only they (or Admin) may take it */
+  assignedTo?: Types.ObjectId | null;
 }
 
 export interface IPurchaseOrder {
@@ -93,6 +95,7 @@ const approvalSchema = new Schema<IPoApproval>(
     actedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     actedAt: Date,
     remarks: String,
+    assignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null },
   },
   { _id: false },
 );

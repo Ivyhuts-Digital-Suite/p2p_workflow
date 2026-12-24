@@ -4,6 +4,7 @@ import { errorDetails, errorMessage } from '../../api/client';
 import { poApi, sourcingApi } from '../../api/services';
 import { FileLinks, RecordFiles } from '../../components/Files';
 import { Modal, toast } from '../../components/overlays';
+import { reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
@@ -26,6 +27,26 @@ function AwardDialog({ rfq, bid, onClose, onDone }: { rfq: Rfq; bid: Bid; onClos
   const [budget, setBudget] = useState<BudgetCheck | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const { user } = useAuth();
+  const email = useOutboundEmail();
+  // Who the PO goes to for approval when it is above this user's authority: picked when several can, else the only one
+  const [approval, setApproval] = useState<{ needsApproval: boolean; role: string | null; approvers: { id: string; name: string }[] } | null>(null);
+  const [approverId, setApproverId] = useState('');
+  useEffect(() => {
+    let live = true;
+    sourcingApi
+      .awardApprovers(rfq._id, bid._id, rate === 'quoted' ? undefined : rate)
+      .then((a) => {
+        if (!live) return;
+        setApproval(a);
+        setApproverId((current) => (a.approvers.some((p) => p.id === current) ? current : a.approvers.length === 1 ? a.approvers[0].id : ''));
+      })
+      .catch(() => live && setApproval(null));
+    return () => {
+      live = false;
+    };
+  }, [rfq._id, bid._id, rate]);
+  const mustPick = !!approval?.needsApproval && approval.approvers.length > 1 && !approverId;
 
   const isL1 = bid.rank === 1;
   const biddingOpen = rfq.status === 'PUBLISHED' && new Date(rfq.closeAt) > new Date();
@@ -44,6 +65,7 @@ function AwardDialog({ rfq, bid, onClose, onDone }: { rfq: Rfq; bid: Bid; onClos
         taxRate: rate === 'quoted' ? undefined : rate,
         justification: isL1 ? undefined : justification,
         overrunReason: overrunReason || undefined,
+        approverId: approverId || undefined,
       });
       if (result.poError) setError(result.poError);
       else if (result.po?.status === 'PENDING_APPROVAL') {
@@ -51,6 +73,8 @@ function AwardDialog({ rfq, bid, onClose, onDone }: { rfq: Rfq; bid: Bid; onClos
         toast(`${bid.vendor.companyName} selected. ${result.po.poNumber} generated; it is above your authority, so it is waiting for ${next?.role ?? 'approval'}.`);
       } else toast(`${bid.vendor.companyName} selected. ${result.po?.poNumber} generated, approved and issued to the vendor.`);
       await onDone();
+      // What the award emailed, and to whom, once it has gone (the award and PO emails to the vendor, an approver's)
+      if (result.po && user) void reportSentEmails('purchaseOrder', result.po._id, user, email);
       if (!result.poError) onClose();
     } catch (err) {
       const details = errorDetails<BudgetCheck>(err);
@@ -136,6 +160,23 @@ function AwardDialog({ rfq, bid, onClose, onDone }: { rfq: Rfq; bid: Bid; onClos
             <span>Bidding is open until {formatDateTime(rfq.closeAt)}. Confirming closes bidding for all vendors and awards {bid.vendor.companyName} immediately.</span>
           </div>
         )}
+        {approval?.needsApproval && (approval.approvers.length > 1 ? (
+          <label>
+            Send PO for approval to *
+            <select value={approverId} onChange={(e) => setApproverId(e.target.value)} required>
+              <option value="">Choose the approver…</option>
+              {approval.approvers.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : approval.approvers.length === 1 ? (
+          <p className="small">The PO will go to <strong>{approval.approvers[0].name}</strong> for approval.</p>
+        ) : (
+          <p className="small">The PO will go to {approval.role ?? 'the next approver'} for approval.</p>
+        ))}
         <p className="muted small">Selecting this vendor generates the purchase order. Within your DoA authority it is approved and issued at once; above it, it goes to the HOD or Finance.</p>
         <div className="form-footer">
           <div className="spacer" />
@@ -147,7 +188,7 @@ function AwardDialog({ rfq, bid, onClose, onDone }: { rfq: Rfq; bid: Bid; onClos
               Escalate to Finance
             </button>
           ) : (
-            <button className="btn btn-primary" disabled={busy}>
+            <button className="btn btn-primary" disabled={busy || mustPick}>
               {budget ? 'Accept the overrun and select' : biddingOpen ? 'Close Bid & Select Vendor' : 'Select vendor'}
             </button>
           )}

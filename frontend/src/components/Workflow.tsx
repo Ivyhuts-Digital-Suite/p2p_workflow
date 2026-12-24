@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, isTransientError } from '../api/client';
-import { chatApi, journeyApi, requisitionApi } from '../api/services';
+import { chatApi, journeyApi, poApi, requisitionApi, serviceEntryApi } from '../api/services';
 import { navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import { useMailCounts } from '../context/MailCountsContext';
@@ -12,6 +12,9 @@ import { DocumentsPanel, RecordEmails } from './MailViews';
 import { Modal, toast } from './overlays';
 import { CHAT_READ_EVENT, PrChat, VendorChat } from './PrChat';
 import { Card, Empty, ErrorBanner, Stat } from './ui';
+
+/** Cards whose details are open, kept while the page lives so a refresh does not fold them again */
+const openDetails = new Set<string>();
 
 /** Actual Amount + Tax Amount = Total Amount */
 export function PriceBreakdown({ actual, tax, total, compact }: { actual?: number; tax?: number; total?: number; compact?: boolean }) {
@@ -128,7 +131,7 @@ function ApprovalSource({ step, prId }: { step: JourneyStep; prId?: string }) {
     );
   return (
     <span className="step-detail">
-      {a.decision === 'rejected' ? 'Rejected' : 'Approved'} {how} by {a.by} · {formatDateTime(a.at)}
+      {a.decision === 'rejected' ? 'Rejected' : 'Approved'} {how} by {a.by}{a.override ? ' (by Admin override)' : ''} · {formatDateTime(a.at)}
       {a.reason && a.decision === 'rejected' && <> · Reason: {a.reason}</>}
       {open && (
         <Modal title={a.decision === 'rejected' ? 'Rejection email' : 'Approval email'} onClose={() => setOpen(false)} wide>
@@ -172,7 +175,96 @@ function FollowUp({ step, prId }: { step: JourneyStep; prId?: string }) {
   );
 }
 
-function Step({ step, prId }: { step: JourneyStep; prId?: string }) {
+/** "✉ Award email sent to TechNova · 25 Dec", or still on its way, or failed */
+function emailLine(e: NonNullable<JourneyStep['emails']>[number]) {
+  const what = e.what ?? 'Email';
+  if (e.state === 'sending') return `✉ ${what} to ${emailRecipients(e)} · sending…`;
+  if (e.state === 'failed') return `✉ ${what} to ${emailRecipients(e)} · not sent yet, it will be retried`;
+  return `✉ ${what} sent to ${emailRecipients(e)} · ${formatDate(e.at)}`;
+}
+
+/** Admin on the current approval or sign-off: do it with a reason, recorded as an Admin override */
+function AdminOverride({ step, onDone }: { step: JourneyStep; onDone?: () => void }) {
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const task = step.adminTask;
+  if (!task) return null;
+  const signOff = task.kind === 'signoff';
+  const decide = async (approve: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const remarks = reason.trim();
+      if (task.kind === 'pr') await (approve ? requisitionApi.approve(task.id, remarks) : requisitionApi.reject(task.id, remarks));
+      else if (task.kind === 'po') await (approve ? poApi.approve(task.id, remarks) : poApi.reject(task.id, remarks));
+      else await (approve ? serviceEntryApi.accept(task.id, remarks) : serviceEntryApi.reject(task.id, remarks));
+      toast(`${step.label}: ${approve ? (signOff ? 'accepted' : 'approved') : 'rejected'} by Admin override`);
+      setOpen(false);
+      onDone?.();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <>
+      <button type="button" className="btn btn-sm" onClick={() => setOpen(true)} title="Take this step yourself, with a reason, recorded as an Admin override">
+        Do it myself
+      </button>
+      {open && (
+        <Modal title={`Do it myself: ${step.label}`} onClose={() => setOpen(false)}>
+          <ErrorBanner message={error} onClose={() => setError(null)} />
+          <p className="small">This step is waiting on someone else. Doing it yourself is recorded as <strong>(by Admin override)</strong> in its history, with your reason.</p>
+          <label>
+            Reason *
+            <textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} minLength={3} required />
+          </label>
+          <div className="form-footer">
+            <div className="spacer" />
+            <button type="button" className="btn btn-ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn-danger" disabled={busy || reason.trim().length < 3} onClick={() => void decide(false)}>
+              Reject
+            </button>
+            <button type="button" className="btn btn-primary" disabled={busy || reason.trim().length < 3} onClick={() => void decide(true)}>
+              {signOff ? 'Accept' : 'Approve'}
+            </button>
+          </div>
+        </Modal>
+      )}
+    </>
+  );
+}
+
+/** A finished step on a compact card: one line, with how and by whom it was approved when it was */
+function stepPill(step: JourneyStep) {
+  const a = step.approval;
+  if (!a) return step.status;
+  const how = a.source === 'email' ? 'via email' : 'in portal';
+  return `${step.label} · ${a.decision === 'rejected' ? 'rejected ' : ''}${how} · ${a.by}${a.override ? ' (Admin override)' : ''}`;
+}
+
+function Step({ step, prId, details = true, onChanged }: { step: JourneyStep; prId?: string; details?: boolean; onChanged?: () => void }) {
+  const { user } = useAuth();
+  const isAdmin = user?.role === 'ADMIN';
+  // Finished steps fold to one line unless the card's details are open; the active and blocked steps always show everything
+  if (step.state === 'done' && !details) {
+    return (
+      <li className="journey-step step-done step-compact" title={`${step.label}: ${step.status}`}>
+        <span className="step-dot" aria-hidden="true">
+          ✓
+        </span>
+        <span className="step-label">
+          {stepPill(step)}
+          <span className="sr-only"> ({STATE_LABEL.done})</span>
+        </span>
+      </li>
+    );
+  }
   return (
     <li className={`journey-step step-${step.state}`} title={`${step.label}: ${step.status}`}>
       <span className="step-dot" aria-hidden="true">
@@ -188,9 +280,15 @@ function Step({ step, prId }: { step: JourneyStep; prId?: string }) {
         <ApprovalSource step={step} prId={prId} />
         {step.replyNotice && <span className="step-detail step-warning">{step.replyNotice}</span>}
         {step.state === 'current' && <FollowUp step={step} prId={prId} />}
+        {step.state === 'current' && isAdmin && (
+          <span className="step-detail step-admin">
+            <GoToTask step={step.label} label="Open task" />
+            <AdminOverride step={step} onDone={onChanged} />
+          </span>
+        )}
         {step.emails?.map((e) => (
-          <span key={e.to} className="step-email" title={`Workflow email, last sent ${formatDateTime(e.at)}`}>
-            ✉ Email sent to {emailRecipients(e)} · {formatDate(e.at)}
+          <span key={`${e.what ?? ''}|${e.to}`} className={`step-email${e.state === 'failed' ? ' step-warning' : ''}`} title={`Workflow email, ${e.state === 'sent' ? 'last sent' : 'queued'} ${formatDateTime(e.at)}`}>
+            {emailLine(e)}
           </span>
         ))}
       </span>
@@ -226,7 +324,7 @@ function taskPage(step: string, isVendor: boolean): string | null {
   return null;
 }
 
-function GoToTask({ step }: { step?: string }) {
+function GoToTask({ step, label = 'Go to task' }: { step?: string; label?: string }) {
   const { user } = useAuth();
   const page = step ? taskPage(step, user?.role === 'VENDOR') : null;
   // Only ever link to a page the user's role can open.
@@ -234,13 +332,13 @@ function GoToTask({ step }: { step?: string }) {
   if (page.startsWith('#')) {
     return (
       <button type="button" className="btn btn-sm btn-primary" onClick={() => document.getElementById(page.slice(1))?.scrollIntoView({ behavior: 'smooth' })}>
-        Go to task
+        {label}
       </button>
     );
   }
   return (
     <Link className="btn btn-sm btn-primary" to={page}>
-      Go to task
+      {label}
     </Link>
   );
 }
@@ -360,7 +458,14 @@ function CardChat({ track }: { track: JourneyTrack }) {
 }
 
 /** One track: every step from start to finish, the current one highlighted, and who it waits on. */
-export function TrackView({ track, withChat = false, unread = 0, onChatClosed }: { track: JourneyTrack; withChat?: boolean; unread?: number; onChatClosed?: () => void }) {
+export function TrackView({ track, withChat = false, unread = 0, onChatClosed, onChanged }: { track: JourneyTrack; withChat?: boolean; unread?: number; onChatClosed?: () => void; onChanged?: () => void }) {
+  const [details, setDetails] = useState(() => openDetails.has(track.id));
+  const toggleDetails = () => {
+    if (details) openDetails.delete(track.id);
+    else openDetails.add(track.id);
+    setDetails(!details);
+  };
+  const hasDetails = track.steps.some((s) => s.state === 'done');
   const { user } = useAuth();
   const [chatting, setChatting] = useState(false);
   const threads = cardThreads(track, user?.role);
@@ -382,6 +487,11 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
           </span>
           <span className="journey-actions">
             {track.yourAction && <GoToTask step={track.steps.find((s) => s.state === 'current')?.label} />}
+            {hasDetails && (
+              <button type="button" className="btn btn-sm btn-ghost" onClick={toggleDetails} aria-expanded={details}>
+                {details ? 'Hide details' : 'Show details'}
+              </button>
+            )}
             <EmailThreadButton track={track} />
             <DocumentsButton track={track} />
             {canChat && <ChatButton count={unread} subject={track.reference} onClick={() => setChatting(true)} />}
@@ -407,12 +517,12 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
               <span className="journey-stage-label">{stage.group}</span>
               <ol className="journey-stage-steps">
                 {stage.steps.map((step) => (
-                  <Step key={step.label} step={step} prId={track.prId} />
+                  <Step key={step.label} step={step} prId={track.prId} details={details} onChanged={onChanged} />
                 ))}
               </ol>
             </li>
           ) : (
-            <Step key={index} step={stage.steps[0]} prId={track.prId} />
+            <Step key={index} step={stage.steps[0]} prId={track.prId} details={details} onChanged={onChanged} />
           ),
         )}
       </ol>
@@ -435,6 +545,12 @@ export function JourneyPath() {
   // Mailbox page, or new mail found by the 60-second check), the cards are read again.
   const { counts: mailCounts } = useMailCounts();
   const mailTotal = mailCounts?.total;
+  // A document set by hand in the Mailbox recounts the cards' "Documents n/3" at once
+  useEffect(() => {
+    const onChange = () => void reload();
+    window.addEventListener('pulse:documents-changed', onChange);
+    return () => window.removeEventListener('pulse:documents-changed', onChange);
+  }, [reload]);
   const seenMailTotal = useRef<number | undefined>(undefined);
   useEffect(() => {
     if (mailTotal === undefined) return;
@@ -503,7 +619,7 @@ export function JourneyPath() {
       {data && data.tracks.length > 0 && !shown.length && <Empty>{filter === 'mine' ? 'No actions pending for you.' : 'Nothing completed yet.'}</Empty>}
       <div className="journeys">
         {shown.map((track) => (
-          <TrackView key={track.id} track={track} withChat unread={cardUnread(track, unread.data, user?.role)} onChatClosed={refreshUnread} />
+          <TrackView key={track.id} track={track} withChat unread={cardUnread(track, unread.data, user?.role)} onChatClosed={refreshUnread} onChanged={() => void reload()} />
         ))}
       </div>
     </Card>

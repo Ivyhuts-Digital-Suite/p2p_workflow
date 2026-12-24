@@ -191,7 +191,9 @@ export const sourcingApi = {
   publish: (id: string, emailAttachments?: string[]) => data<Rfq>(api.post(`/sourcing/rfqs/${id}/publish`, undefined, emailOpts(emailAttachments))),
   close: (id: string) => data<Rfq>(api.post(`/sourcing/rfqs/${id}/close`)),
   cancel: (id: string) => data<Rfq>(api.post(`/sourcing/rfqs/${id}/cancel`)),
-  award: (id: string, body: { bidId: string; taxRate?: number; justification?: string; overrunReason?: string }) =>
+  awardApprovers: (id: string, bidId: string, taxRate?: number) =>
+    data<{ needsApproval: boolean; role: string | null; approvers: { id: string; name: string }[] }>(api.get(`/sourcing/rfqs/${id}/award-approvers`, { params: { bidId, taxRate } })),
+  award: (id: string, body: { bidId: string; taxRate?: number; justification?: string; overrunReason?: string; approverId?: string }) =>
     data<{ po?: PurchaseOrder; poError?: string }>(api.post(`/sourcing/rfqs/${id}/award`, body)),
   escalateBudget: (id: string, bidId: string, reason: string) => data<Rfq>(api.post(`/sourcing/rfqs/${id}/budget-escalation`, { bidId, reason })),
   decideEscalation: (id: string, decision: 'APPROVE' | 'REJECT', remarks?: string) =>
@@ -251,7 +253,7 @@ export const serviceEntryApi = {
   list: () => data<ServiceEntry[]>(api.get('/service-entries')),
   create: (body: { purchaseOrderId: string; poItemId: string; quantity: number; completedOn: string; remarks?: string }) =>
     data<ServiceEntry>(api.post('/service-entries', body)),
-  accept: (id: string) => data<ServiceEntry>(api.post(`/service-entries/${id}/accept`, {})),
+  accept: (id: string, remarks?: string) => data<ServiceEntry>(api.post(`/service-entries/${id}/accept`, { remarks })),
   reject: (id: string, remarks: string) => data<ServiceEntry>(api.post(`/service-entries/${id}/reject`, { remarks })),
 };
 

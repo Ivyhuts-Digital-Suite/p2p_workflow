@@ -29,6 +29,7 @@ router.get('/rfqs/:id', authorize(ROLES.PROCUREMENT, ROLES.VENDOR), ctrl.getRfq)
 router.post('/rfqs/:id/publish', procurement, notifyAfter('rfq'), ctrl.publishRfq);
 router.post('/rfqs/:id/close', procurement, ctrl.closeRfq);
 router.post('/rfqs/:id/cancel', procurement, ctrl.cancelRfq);
+router.get('/rfqs/:id/award-approvers', procurement, ctrl.awardApprovers);
 router.post('/rfqs/:id/award', procurement, validate(awardSchema), notifyAfter('purchaseOrder', bodyField('po')), ctrl.awardRfq);
 router.post('/rfqs/:id/budget-escalation', procurement, validate(budgetEscalationSchema), ctrl.requestBudgetEscalation);
 router.post('/rfqs/:id/budget-escalation/decision', authorize(ROLES.FINANCE), validate(escalationDecisionSchema), ctrl.decideBudgetEscalation);

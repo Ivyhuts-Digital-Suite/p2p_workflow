@@ -22,10 +22,11 @@ import { RFQ } from '../../models/RFQ';
 import { adjustCommitment } from '../../services/budget.service';
 import { assertCanApprove } from '../../services/doa.service';
 import { clearedQuantities } from '../../services/matching.service';
-import { createPoFromBid, issueIfFullyApproved, preparePoFromBid, vendorPoScope } from '../../services/purchaseOrder.service';
+import { createPoFromBid, issueIfFullyApproved, pickPoApprover, preparePoFromBid, vendorPoScope } from '../../services/purchaseOrder.service';
 import { loadDirectory, poPendingAt } from '../../services/workflow.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
+import { overrideRemarks } from '../../utils/adminOverride';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { round2 } from '../../utils/money';
 import { oid } from '../../utils/objectId';
@@ -169,8 +170,10 @@ export const createFromBid = asyncHandler(async (req, res) => {
   const rfq = await RFQ.findById(bid.rfq);
   if (!rfq) throw ApiError.notFound('RFQ');
 
-  const prepared = await preparePoFromBid(bid, rfq, req.body);
-  res.status(201).json(await createPoFromBid(bid, rfq, user, prepared));
+  const { approverId: chosen, ...terms } = req.body;
+  const prepared = await preparePoFromBid(bid, rfq, terms);
+  const approverId = await pickPoApprover(prepared, user, rfq.department, chosen);
+  res.status(201).json(await createPoFromBid(bid, rfq, user, prepared, approverId));
 });
 
 /** True when the PO's next approval step is the caller's. Later steps wait for earlier ones. */
@@ -300,7 +303,7 @@ export const approvePurchaseOrder = asyncHandler(async (req, res) => {
   step.status = APPROVAL_STATUS.APPROVED;
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
-  step.remarks = req.body.remarks;
+  step.remarks = overrideRemarks(user, req.body.remarks);
 
   // The final approval issues the PO to the vendor: there is no separate issue step.
   issueIfFullyApproved(po);
@@ -317,7 +320,7 @@ export const rejectPurchaseOrder = asyncHandler(async (req, res) => {
   step.status = APPROVAL_STATUS.REJECTED;
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
-  step.remarks = req.body.remarks;
+  step.remarks = overrideRemarks(user, req.body.remarks);
   po.status = PO_STATUS.REJECTED;
   await po.save();
   res.json(po);

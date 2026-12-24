@@ -130,10 +130,12 @@ export interface JourneyStep {
   detail?: string;
   /** When bidding ends, or when it closed */
   deadline?: { label: 'Ends' | 'Closed'; at: string };
-  /** Workflow emails sent at this step */
-  emails?: { to: string; count: number; at: string }[];
+  /** Workflow emails at this step: sent, still on their way, or failed */
+  emails?: { to: string; count: number; at: string; what?: string; state?: 'sent' | 'sending' | 'failed' }[];
   /** How, by whom and when a requisition approval was given; `emailId` (the reply) only for Auditors */
-  approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string };
+  approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
+  /** Admin only, on the current approval or sign-off: what "Do it myself" acts on */
+  adminTask?: { kind: 'pr' | 'po' | 'signoff'; id: string };
   /** An emailed "Approved" reply that could not be applied, and why */
   replyNotice?: string;
   /** On a waiting approval: the last follow-up, and whether this person may send one (and from when) */

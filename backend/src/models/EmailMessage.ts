@@ -142,6 +142,8 @@ export interface IEmailMessage {
   /** Incoming only: what OCR read from its first document, once (ocrAt stops it being read again) */
   ocr?: IOcrSummary;
   ocrAt?: Date;
+  /** When its document was looked for again because a PO for its PR or RFQ appeared after it arrived */
+  documentRecheckedAt?: Date;
   /** Incoming only: a reply that approved a requisition (or was refused) */
   workflowAction?: IWorkflowAction;
 
@@ -273,6 +275,7 @@ const emailMessageSchema = new Schema<IEmailMessage>(
       default: undefined,
     },
     ocrAt: Date,
+    documentRecheckedAt: Date,
     workflowAction: {
       type: new Schema<IWorkflowAction>(
         {

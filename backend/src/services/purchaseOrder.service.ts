@@ -1,10 +1,12 @@
-import mongoose, { FilterQuery } from 'mongoose';
+import { afterResponse } from './notify.service';
+import mongoose, { FilterQuery, Types } from 'mongoose';
 import { ROLES } from '../constants/roles';
 import { APPROVAL_STATUS, PO_STATUS, PR_STATUS } from '../constants/status';
 import { BidDocument } from '../models/Bid';
 import { IPoApproval, IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
 import { PurchaseRequisition } from '../models/PurchaseRequisition';
 import { RFQ, RfqDocument } from '../models/RFQ';
+import { User } from '../models/User';
 import { AuthUser } from '../types/auth';
 import { ApiError } from '../utils/ApiError';
 import { calcOrderTotals } from '../utils/money';
@@ -104,7 +106,7 @@ export const AUTO_APPROVAL_REMARK = 'Auto-approved at vendor selection, within P
  * Procurement level comes first and, if it is also the last level, the user's own DoA limit covers the PO.
  * Any HOD or Finance level stays pending for that authority.
  */
-function autoApproveProcurementLevel(approvals: IPoApproval[], user: AuthUser, grandTotal: number): IPoApproval[] {
+export function autoApproveProcurementLevel(approvals: IPoApproval[], user: AuthUser, grandTotal: number): IPoApproval[] {
   const [first] = approvals;
   if (!first || first.status !== APPROVAL_STATUS.PENDING || activeRole(first.role) !== ROLES.PROCUREMENT) return approvals;
   if (user.role !== ROLES.PROCUREMENT && user.role !== ROLES.ADMIN) return approvals;
@@ -113,6 +115,35 @@ function autoApproveProcurementLevel(approvals: IPoApproval[], user: AuthUser, g
     { ...first, status: APPROVAL_STATUS.APPROVED, actedBy: oid(user.id), actedAt: new Date(), remarks: AUTO_APPROVAL_REMARK },
     ...approvals.slice(1),
   ];
+}
+
+/**
+ * Who may take the first level a new PO will wait on: active people in that level's role, not its creator, the
+ * ordering department's HOD for an HOD level, and on the last level only someone whose DoA limit covers the PO.
+ * Empty when the PO needs no approval beyond its creator.
+ */
+export async function eligiblePoApprovers(prepared: Awaited<ReturnType<typeof preparePoFromBid>>, user: AuthUser, department?: Types.ObjectId | null) {
+  const grandTotal = calcOrderTotals(prepared.items).grandTotal;
+  const approvals = autoApproveProcurementLevel(prepared.approvals, user, grandTotal);
+  const index = approvals.findIndex((a) => a.status === APPROVAL_STATUS.PENDING);
+  if (index < 0) return { level: null, role: null, approvers: [] as { _id: Types.ObjectId; name: string }[] };
+  const step = approvals[index];
+  const filter: Record<string, unknown> = { role: { $in: [step.role, activeRole(step.role)] }, isActive: true, _id: { $ne: oid(user.id) } };
+  if (activeRole(step.role) === ROLES.HOD) filter.department = department;
+  if (index === approvals.length - 1) filter.doaLimit = { $gte: grandTotal };
+  const approvers = await User.find(filter).select('name').sort({ name: 1 }).limit(50);
+  return { level: step.level, role: activeRole(step.role), approvers: approvers.map((u) => ({ _id: u._id, name: u.name })) };
+}
+
+/** The approver a new PO's first waiting level goes to: the one chosen (who must be eligible), or the only one there is. */
+export async function pickPoApprover(prepared: Awaited<ReturnType<typeof preparePoFromBid>>, user: AuthUser, department: Types.ObjectId | null | undefined, chosen?: string) {
+  const { approvers } = await eligiblePoApprovers(prepared, user, department);
+  if (chosen) {
+    const found = approvers.find((a) => a._id.toString() === chosen);
+    if (!found) throw ApiError.unprocessable('The approver chosen cannot approve this PO. Pick one from the list.');
+    return found._id;
+  }
+  return approvers.length === 1 ? approvers[0]._id : undefined;
 }
 
 /** A PO with every approval level taken goes to the vendor straight away: there is no separate issue step. */
@@ -132,10 +163,14 @@ export async function createPoFromBid(
   rfq: RfqDocument,
   user: AuthUser,
   prepared: Awaited<ReturnType<typeof preparePoFromBid>>,
+  approverId?: Types.ObjectId,
 ): Promise<PurchaseOrderDocument> {
   const userId = user.id;
   const grandTotal = calcOrderTotals(prepared.items).grandTotal;
   const approvals = autoApproveProcurementLevel(prepared.approvals, user, grandTotal);
+  // The first level still waiting goes to the one approver picked for it
+  const waiting = approvals.find((a) => a.status === APPROVAL_STATUS.PENDING);
+  if (waiting && approverId) waiting.assignedTo = approverId;
   const fullyApproved = approvals.every((a) => a.status === APPROVAL_STATUS.APPROVED);
   const po = await PurchaseOrder.create({
     ...prepared.rest,
@@ -165,5 +200,7 @@ export async function createPoFromBid(
       },
     ),
   ]);
+  // An email that carried this PO's documents before the PO existed is placed now (after the response)
+  afterResponse(import('./mailWorkflow.service').then((m) => m.recheckWaitingDocuments({ poId: po._id })).catch(() => 0));
   return po;
 }
