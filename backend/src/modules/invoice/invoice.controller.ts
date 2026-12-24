@@ -1,4 +1,6 @@
 import { FilterQuery } from 'mongoose';
+import { storedFileView } from '../../models/storedFile';
+import { DRIVE_SUBFOLDERS, sendStoredFile, storeUpload } from '../../services/fileUpload.service';
 import { ROLES } from '../../constants/roles';
 import { INVOICE_STATUS, OVERRIDABLE_EXCEPTIONS, PO_INVOICEABLE_STATUSES, PO_STATUS } from '../../constants/status';
 import { currentUser } from '../../middleware/auth';
@@ -208,3 +210,19 @@ const addNote = (type: 'DEBIT' | 'CREDIT') =>
 
 export const addDebitNote = addNote('DEBIT');
 export const addCreditNote = addNote('CREDIT');
+
+// ---- The invoice copy (Google Drive) ------------------------------------------------------
+
+/** The vendor attaches the copy of their own invoice, or Finance the copy of one it keyed in. */
+export const uploadInvoiceFile = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const invoice = await loadInvoice(req.params.id, user);
+  const file = await storeUpload(req, DRIVE_SUBFOLDERS.poGrnInvoices, user.id, invoice.internalRef);
+  await Invoice.updateOne({ _id: invoice._id }, { $push: { files: file } });
+  res.status(201).json({ files: [...invoice.files, file].map(storedFileView) });
+});
+
+export const downloadInvoiceFile = asyncHandler(async (req, res) => {
+  const invoice = await loadInvoice(req.params.id, currentUser(req));
+  await sendStoredFile(res, invoice.files, req.params.fileId);
+});

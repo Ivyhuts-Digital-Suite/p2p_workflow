@@ -1,4 +1,5 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
+import { IStoredFile, storedFileSchema } from './storedFile';
 import { Role } from '../constants/roles';
 import {
   APPROVAL_STATUS,
@@ -68,6 +69,8 @@ export interface IPurchaseRequisition {
   isEmergency: boolean;
   emergencyReason?: string;
   ratification?: { status: RatificationStatus; by?: Types.ObjectId; at?: Date; remarks?: string };
+  /** Documents uploaded to Google Drive for this record (see models/storedFile.ts) */
+  files: IStoredFile[];
 }
 
 export type PurchaseRequisitionDocument = HydratedDocument<IPurchaseRequisition>;
@@ -136,6 +139,7 @@ const prSchema = new Schema<IPurchaseRequisition>(
     rfq: { type: Schema.Types.ObjectId, ref: 'RFQ' },
     purchaseOrder: { type: Schema.Types.ObjectId, ref: 'PurchaseOrder' },
     history: [auditEntrySchema],
+    files: { type: [storedFileSchema], default: [] },
   },
   // Optimistic concurrency stops two simultaneous approvals from committing the budget twice.
   { timestamps: true, optimisticConcurrency: true },

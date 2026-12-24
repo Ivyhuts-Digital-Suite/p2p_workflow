@@ -1,4 +1,5 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
+import { IStoredFile, storedFileSchema } from './storedFile';
 import { DOCUMENT_STATUS, DocumentStatus, LICENCE_TYPES, LicenceType, VENDOR_STATUS, VendorStatus, enumValues } from '../constants/status';
 
 export interface IBankDetails {
@@ -14,8 +15,10 @@ export interface IVendorDocument {
   number: string;
   issuedBy?: string;
   expiryDate: Date;
-  /** Link to the vendor's copy. Files are not stored here. */
+  /** Link to the vendor's copy, if they shared one */
   referenceUrl?: string;
+  /** Or a copy uploaded to the app's Google Drive folder */
+  file?: IStoredFile;
   status: DocumentStatus;
   remarks?: string;
   verifiedBy?: Types.ObjectId;
@@ -75,6 +78,7 @@ const vendorSchema = new Schema<IVendor>(
         issuedBy: String,
         expiryDate: { type: Date, required: true },
         referenceUrl: String,
+        file: { type: storedFileSchema, default: undefined },
         status: { type: String, enum: enumValues(DOCUMENT_STATUS), default: DOCUMENT_STATUS.PENDING },
         remarks: String,
         verifiedBy: { type: Schema.Types.ObjectId, ref: 'User' },

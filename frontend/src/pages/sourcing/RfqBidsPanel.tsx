@@ -2,6 +2,7 @@ import { FormEvent, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { errorDetails, errorMessage } from '../../api/client';
 import { poApi, sourcingApi } from '../../api/services';
+import { FileLinks, RecordFiles } from '../../components/Files';
 import { Modal, toast } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, StatusBadge } from '../../components/ui';
@@ -195,6 +196,10 @@ export function RfqBidsPanel({ rfq, onChange }: { rfq: Rfq; onChange: () => unkn
       )}
       {rfq.budgetEscalation?.status === 'PENDING' && <LockBanner message="Action locked: a budget escalation is pending at Finance. Please wait until completion." />}
       {rfq.budgetEscalation?.status === 'REJECTED' && <div className="alert alert-error">Finance refused the budget escalation: {rfq.budgetEscalation.remarks}</div>}
+      <div className="small">
+        <strong>RFQ documents</strong> <span className="muted">(the invited vendors can open these)</span>
+        <RecordFiles key={rfq._id} files={rfq.files} basePath={`/sourcing/rfqs/${rfq._id}/files`} canUpload={canManage && rfq.status !== 'CANCELLED'} />
+      </div>
       <p className="muted small">
         Bids are ranked by lowest pre-tax price{biddingLive ? ' and refresh while bidding is open' : ''}. Choosing a vendor other than L1 needs a written justification, kept in the audit trail.
       </p>
@@ -241,7 +246,10 @@ export function RfqBidsPanel({ rfq, onChange }: { rfq: Rfq; onChange: () => unkn
                 <td className="num">
                   <PriceBreakdown compact actual={bid.totalAmount} tax={bid.taxAmount} total={bid.grandTotal} />
                 </td>
-                <td>{bid.deliveryDays} days</td>
+                <td>
+                  {bid.deliveryDays} days
+                  <FileLinks files={bid.files} basePath={`/sourcing/bids/${bid._id}/files`} />
+                </td>
                 <td className="num">{bid.priceScore ?? '-'}</td>
                 <td>
                   {formatDateTime(bid.submittedAt)}

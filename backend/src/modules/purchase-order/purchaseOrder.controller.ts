@@ -1,4 +1,6 @@
 import { FilterQuery, Types } from 'mongoose';
+import { storedFileView } from '../../models/storedFile';
+import { DRIVE_SUBFOLDERS, sendStoredFile, storeUpload } from '../../services/fileUpload.service';
 import { ROLES } from '../../constants/roles';
 import {
   APPROVAL_STATUS,
@@ -353,4 +355,19 @@ export const cancelPurchaseOrder = asyncHandler(async (req, res) => {
     },
   );
   res.json(po);
+});
+
+// ---- Documents (Google Drive): the signed or external PO copy ---------------------------
+
+export const uploadPoFile = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const po = await loadPo(req.params.id, user);
+  const file = await storeUpload(req, DRIVE_SUBFOLDERS.poGrnInvoices, user.id, po.poNumber);
+  await PurchaseOrder.updateOne({ _id: po._id }, { $push: { files: file } });
+  res.status(201).json({ files: [...po.files, file].map(storedFileView) });
+});
+
+export const downloadPoFile = asyncHandler(async (req, res) => {
+  const po = await loadPo(req.params.id, currentUser(req));
+  await sendStoredFile(res, po.files, req.params.fileId);
 });

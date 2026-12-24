@@ -1,4 +1,5 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
+import { IStoredFile, storedFileSchema } from './storedFile';
 import { INVOICE_STATUS, InvoiceStatus, MATCH_STATUS, MatchStatus, enumValues } from '../constants/status';
 import { calcOrderTotals, round2 } from '../utils/money';
 
@@ -100,6 +101,8 @@ export interface IInvoice {
   submittedBy: Types.ObjectId;
   adjustments: IAdjustmentNote[];
   exceptionDecision?: IExceptionDecision;
+  /** Documents uploaded to Google Drive for this record (see models/storedFile.ts) */
+  files: IStoredFile[];
 }
 
 export type InvoiceDocument = HydratedDocument<IInvoice>;
@@ -188,6 +191,7 @@ const invoiceSchema = new Schema<IInvoice>(
       decidedBy: { type: Schema.Types.ObjectId, ref: 'User' },
       decidedAt: Date,
     },
+    files: { type: [storedFileSchema], default: [] },
   },
   { timestamps: true },
 );

@@ -1,4 +1,5 @@
 import { FilterQuery } from 'mongoose';
+import { storedFileView } from '../models/storedFile';
 import { BID_STATUS, RFQ_STATUS } from '../constants/status';
 import { Bid } from '../models/Bid';
 import { PurchaseOrder } from '../models/PurchaseOrder';
@@ -54,6 +55,8 @@ export async function vendorRfqViews(rfqs: RfqDocument[], user: AuthUser) {
     closeAt: rfq.closeAt,
     status: vendorRfqStatus(rfq, isWon(rfq)),
     requiredLicences: rfq.requiredLicences,
+    // The RFQ's documents (specifications, drawings), opened through the RFQ's own access check
+    files: (rfq.files ?? []).map(storedFileView),
     ...(isWon(rfq) && { awardedAt: rfq.awardedAt, purchaseOrder: poById.get(rfq.purchaseOrder?.toString() ?? '') }),
   }));
 }

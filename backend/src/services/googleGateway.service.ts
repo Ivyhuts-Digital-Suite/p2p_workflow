@@ -69,8 +69,8 @@ export interface GoogleGateway {
   /** Sends a complete MIME message, in the given thread when there is one */
   sendMessage(accessToken: string, mime: string, threadId?: string): Promise<{ id: string; threadId: string }>;
   driveAccountEmail(accessToken: string, timeoutMs: number): Promise<string | null>;
-  /** The app's folder: the saved one if it still exists, else one found by name, else a new one. */
-  ensureFolder(accessToken: string, name: string, savedId?: string): Promise<{ id: string; name: string }>;
+  /** The app's folder: the saved one if it still exists, else one found by name, else a new one. With `parentId`, a folder inside it. */
+  ensureFolder(accessToken: string, name: string, savedId?: string, parentId?: string): Promise<{ id: string; name: string }>;
   uploadFile(accessToken: string, folderId: string, file: { name: string; mimeType: string; data: Buffer }): Promise<{ id: string }>;
   downloadFile(accessToken: string, fileId: string): Promise<{ data: Buffer; mimeType: string }>;
   revoke(refreshToken: string): Promise<void>;
@@ -266,7 +266,7 @@ const googleGateway: GoogleGateway = {
     }
   },
 
-  async ensureFolder(accessToken, name, savedId) {
+  async ensureFolder(accessToken, name, savedId, parentId) {
     const headers = authHeader(accessToken);
     try {
       if (savedId) {
@@ -278,12 +278,17 @@ const googleGateway: GoogleGateway = {
       }
       const escaped = name.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
       const found = await axios.get<{ files?: { id: string; name: string }[] }>(`${DRIVE}/files`, {
-        params: { q: `name = '${escaped}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`, fields: 'files(id,name)', spaces: 'drive', pageSize: 1 },
+        params: {
+          q: `name = '${escaped}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false${parentId ? ` and '${parentId.replace(/[^A-Za-z0-9_-]/g, '')}' in parents` : ''}`,
+          fields: 'files(id,name)',
+          spaces: 'drive',
+          pageSize: 1,
+        },
         headers,
         timeout: 10_000,
       });
       if (found.data.files?.[0]) return found.data.files[0];
-      const created = await axios.post<{ id: string; name: string }>(`${DRIVE}/files`, { name, mimeType: 'application/vnd.google-apps.folder' }, { params: { fields: 'id,name' }, headers, timeout: 10_000 });
+      const created = await axios.post<{ id: string; name: string }>(`${DRIVE}/files`, { name, mimeType: 'application/vnd.google-apps.folder', ...(parentId && { parents: [parentId] }) }, { params: { fields: 'id,name' }, headers, timeout: 10_000 });
       return created.data;
     } catch (err) {
       throw safeError(err);

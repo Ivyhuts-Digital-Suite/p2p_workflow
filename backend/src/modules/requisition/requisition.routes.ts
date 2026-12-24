@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { ROLES } from '../../constants/roles';
 import { authenticate, authorize } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
+import { rawUpload } from '../../services/fileUpload.service';
 import { bodyId, notifyAfter } from '../../services/notify.service';
 import * as ctrl from './requisition.controller';
 import { createPrSchema, messageSchema, ratifySchema, reasonSchema, remarksSchema, requiredRemarksSchema, updatePrSchema } from './requisition.validation';
@@ -21,6 +22,9 @@ router.get('/:id', viewers, ctrl.getRequisition);
 router.post('/', requester, validate(createPrSchema), notifyAfter('requisition', bodyId), ctrl.createRequisition);
 router.patch('/:id', requester, validate(updatePrSchema), notifyAfter('requisition'), ctrl.updateRequisition);
 router.get('/:id/journey', viewers, ctrl.requisitionJourney);
+// Files on the PR, kept in Google Drive: added by the requester, the HOD or Procurement, opened by anyone who sees the PR
+router.post('/:id/files', authorize(ROLES.REQUESTER, ROLES.HOD, ROLES.PROCUREMENT), rawUpload, ctrl.uploadPrFile);
+router.get('/:id/files/:fileId', viewers, ctrl.downloadPrFile);
 router.get('/:id/messages', chatters, ctrl.listMessages);
 router.post('/:id/messages', chatters, validate(messageSchema), ctrl.postMessage);
 router.post('/:id/submit', requester, notifyAfter('requisition'), ctrl.submitRequisition);

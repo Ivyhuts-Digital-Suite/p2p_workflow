@@ -1,4 +1,5 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
+import { IStoredFile, storedFileSchema } from './storedFile';
 import { Role } from '../constants/roles';
 import { APPROVAL_STATUS, ApprovalStatus, ITEM_TYPE, ItemType, PO_STATUS, PoStatus, enumValues } from '../constants/status';
 import { calcOrderTotals, round2 } from '../utils/money';
@@ -62,6 +63,8 @@ export interface IPurchaseOrder {
    * attached, which flags the PO for Finance to verify; cleared again if one is taken off before Finance verifies.
    */
   documentReview?: { readyAt?: Date; verifiedAt?: Date; verifiedBy?: Types.ObjectId; remarks?: string };
+  /** Documents uploaded to Google Drive for this record (see models/storedFile.ts) */
+  files: IStoredFile[];
 }
 
 export type PurchaseOrderDocument = HydratedDocument<IPurchaseOrder>;
@@ -129,6 +132,7 @@ const poSchema = new Schema<IPurchaseOrder>(
       type: new Schema({ readyAt: Date, verifiedAt: Date, verifiedBy: { type: Schema.Types.ObjectId, ref: 'User' }, remarks: String }, { _id: false }),
       default: undefined,
     },
+    files: { type: [storedFileSchema], default: [] },
   },
   { timestamps: true, optimisticConcurrency: true },
 );

@@ -1,6 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { sourcingApi, vendorApi } from '../../api/services';
+import { FileLinks, RecordFiles } from '../../components/Files';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Card, Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAction, useApi } from '../../hooks/useApi';
@@ -58,6 +59,17 @@ function BidForm({ rfq, vendor }: { rfq: Rfq; vendor: Vendor | null }) {
     <form onSubmit={onSubmit} className="form">
       <ErrorBanner message={mine.error ?? action.error} onClose={action.clearError} />
       {block && <LockBanner message={block} />}
+      {!!rfq.files?.length && (
+        <p className="small">
+          RFQ documents: <FileLinks files={rfq.files} basePath={`/sourcing/rfqs/${rfq._id}/files`} />
+        </p>
+      )}
+      {existing && (
+        <div className="small">
+          Your quotation document{existing.status === 'SUBMITTED' && isOpen ? ' (attach it to your bid)' : ''}:
+          <RecordFiles key={existing._id} files={existing.files} basePath={`/sourcing/bids/${existing._id}/files`} canUpload={existing.status === 'SUBMITTED' && isOpen} emptyText="None attached." />
+        </div>
+      )}
       {existing && (
         <p>
           Your bid: <StatusBadge status={existing.status} /> <PriceBreakdown compact actual={existing.totalAmount} tax={existing.taxAmount} total={existing.grandTotal} /> · revision {existing.revision}

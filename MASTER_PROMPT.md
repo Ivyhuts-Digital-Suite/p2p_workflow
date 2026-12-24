@@ -925,3 +925,10 @@ Without touching existing workflows:
 1. Login, Signup and Administration → Create user: `autoComplete="off"` on the form and the email input, and `autoComplete="new-password"` on the Signup and temporary passwords, so the browser does not pre-fill a previous user's details. The fields start empty unless a demo button fills them.
 2. Login: remember recently signed-in emails in `localStorage` (emails only, never passwords) and offer them as suggestions in a `<datalist>` on the email field, without filling it.
 Start straight away if it makes sense, otherwise give feedback first. Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 84: Direct Google Drive upload wherever a document link or file applies
+
+Audit the app for every place users share a document link or could upload a file (vendor licences and renewals, PR attachments, RFQ and quote files, PO, GRN and invoice documents, and so on) and add direct Google Drive upload there, without breaking existing features or the URL link options:
+1. A reusable backend upload helper using the connected Drive (the same one as GRN photos and email attachments), filing under "Pulse Save Documents" in subfolders such as `Vendor Documents`, `PR Attachments` and `PO-GRN-Invoices`. Allow pdf, png, jpg, jpeg and webp up to about 5 MB, store the Drive file id or view link on the record, and give a clear error if Drive is not connected.
+2. A reusable Choose File control (`.pdf,.png,.jpg,.jpeg,.webp`) wherever there is a document or copy URL field or a "files can't be uploaded here yet" note. Keep the URL input as an alternative (either a file or a link), update the outdated text, show the chosen filename and an uploading state, and let the authorised roles (Requester, HOD, Procurement, Store, Finance, Admin, Vendor) open the files from the lists and detail views.
+3. Don't change existing workflows or break URL-based records. Then typecheck, build and e2e, and commit and push to `main`.

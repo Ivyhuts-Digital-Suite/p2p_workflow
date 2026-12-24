@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { sourcingApi, vendorApi } from '../../api/services';
+import { FilePicker, uploadFiles } from '../../components/Files';
 import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { toast } from '../../components/overlays';
 import { ErrorBanner } from '../../components/ui';
@@ -23,6 +24,8 @@ export function CreateRfqForm({ onCreated, onCancel, fromPr }: { onCreated: () =
   const [title, setTitle] = useState(fromPr.title);
   const [vendorIds, setVendorIds] = useState<string[]>([]);
   const [closeAt, setCloseAt] = useState(defaultClose);
+  // Specifications or drawings for the vendors, uploaded to Google Drive before the RFQ is published
+  const [rfqFiles, setRfqFiles] = useState<File[]>([]);
   const { run, error, busy } = useAction(onCreated);
   const { user } = useAuth();
   const email = useOutboundEmail();
@@ -45,6 +48,8 @@ export function CreateRfqForm({ onCreated, onCancel, fromPr }: { onCreated: () =
       });
       rfqId = rfq._id;
       draftNumber = rfq.rfqNumber;
+      const failed = await uploadFiles(`/sourcing/rfqs/${rfq._id}/files`, rfqFiles);
+      if (failed.length) toast(`Not every file was uploaded: ${failed.join('; ')}. Attach it again from Sourcing.`, 'info');
       // With email on, show who is emailed (and the RFQ PDF) before it goes live. Cancelling keeps it as a draft.
       const files = user ? await confirmVendorEmail({ kind: 'rfq', id: rfq._id, title: `Publish ${rfq.rfqNumber} and email the vendors`, confirmLabel: 'Publish & Email Vendors', user, status: email }) : [];
       if (files === null) return;
@@ -115,6 +120,10 @@ export function CreateRfqForm({ onCreated, onCancel, fromPr }: { onCreated: () =
           </label>
         ))}
       </fieldset>
+      <label className="small">
+        Documents for the vendors (specification, drawing)
+        <FilePicker files={rfqFiles} onChange={setRfqFiles} multiple disabled={busy} label="Choose files" />
+      </label>
       <div className="form-footer">
         <div className="spacer" />
         <button type="button" className="btn btn-ghost" onClick={onCancel}>

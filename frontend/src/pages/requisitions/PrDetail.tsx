@@ -1,5 +1,7 @@
 import { requisitionApi } from '../../api/services';
+import { RecordFiles } from '../../components/Files';
 import { PrChat } from '../../components/PrChat';
+import { useAuth } from '../../context/AuthContext';
 import { TrackView } from '../../components/Workflow';
 import { ErrorBanner, StatusBadge } from '../../components/ui';
 import { useApi } from '../../hooks/useApi';
@@ -10,6 +12,7 @@ import { formatMoney, productName } from '../../utils/format';
 /** One PR: its whole journey from the start, its lines, and its conversation. */
 export function PrDetail({ pr }: { pr: Requisition }) {
   const journey = useApi(() => requisitionApi.journey(pr._id), [pr._id]);
+  const { hasRole } = useAuth();
 
   return (
     <div className="pr-detail">
@@ -45,6 +48,10 @@ export function PrDetail({ pr }: { pr: Requisition }) {
           ))}
         </tbody>
       </table>
+      <div className="pr-files">
+        <strong className="small">Attachments</strong>
+        <RecordFiles key={pr._id} files={pr.files} basePath={`/requisitions/${pr._id}/files`} canUpload={hasRole('REQUESTER', 'HOD', 'PROCUREMENT')} />
+      </div>
       <PrChat prId={pr._id} prNumber={pr.prNumber} vendorCanRead={!!journey.data?.steps.some((s) => s.label === 'Vendor selected' && s.state === 'done')} />
     </div>
   );

@@ -241,6 +241,8 @@ export interface PrItem {
 }
 
 export interface Requisition {
+  /** Documents uploaded to Google Drive */
+  files?: StoredFile[];
   _id: string;
   prNumber: string;
   title: string;
@@ -281,6 +283,8 @@ export interface Vendor {
 }
 
 export interface VendorDocument {
+  /** A copy uploaded to Google Drive (or the vendor shared referenceUrl instead) */
+  file?: StoredFile;
   _id: string;
   type: string;
   number: string;
@@ -302,6 +306,8 @@ export interface RfqItem {
 }
 
 export interface Rfq {
+  /** Documents uploaded to Google Drive */
+  files?: StoredFile[];
   _id: string;
   rfqNumber: string;
   title: string;
@@ -323,6 +329,8 @@ export interface Rfq {
 }
 
 export interface Bid {
+  /** Documents uploaded to Google Drive */
+  files?: StoredFile[];
   _id: string;
   rfq: string;
   vendor: Ref & { rating?: number };
@@ -406,6 +414,8 @@ export interface PoInvoice {
 }
 
 export interface PurchaseOrder {
+  /** Documents uploaded to Google Drive */
+  files?: StoredFile[];
   _id: string;
   poNumber: string;
   vendor: Ref;
@@ -442,6 +452,8 @@ export interface PoSummary {
 }
 
 export interface GoodsReceipt {
+  /** Documents uploaded to Google Drive */
+  files?: StoredFile[];
   _id: string;
   grnNumber: string;
   purchaseOrder: { _id: string; poNumber: string };
@@ -535,6 +547,8 @@ export interface MatchException {
 }
 
 export interface Invoice {
+  /** Documents uploaded to Google Drive */
+  files?: StoredFile[];
   _id: string;
   invoiceNumber: string;
   internalRef: string;
@@ -758,4 +772,13 @@ export interface MailList {
   /** company: the shared mailbox, tabs by Gmail's direction. personal: "My mail", tabs from the person's own view. */
   view: 'company' | 'personal';
   mailbox: { connected: boolean; needsReconnect: boolean; email: string | null; lastSyncAt: string | null; more: boolean };
+}
+
+/** A file uploaded to the app's Google Drive folder, opened through the API */
+export interface StoredFile {
+  _id: string;
+  name: string;
+  mimeType: string;
+  size: number;
+  uploadedAt: string;
 }

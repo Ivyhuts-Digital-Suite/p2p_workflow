@@ -1,4 +1,5 @@
 import { Fragment, useState } from 'react';
+import { RecordFiles } from '../../components/Files';
 import { poApi } from '../../api/services';
 import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
@@ -264,6 +265,10 @@ export function PurchaseOrdersPage() {
                   <tr>
                     <td colSpan={11}>
                       {po.rfq && <p className="small">From RFQ <span className="mono">{po.rfq.rfqNumber}</span> · last updated {formatDate(po.updatedAt)}</p>}
+                      <div className="small">
+                        <strong>PO documents</strong> <span className="muted">(a signed or external PO copy)</span>
+                        <RecordFiles key={po._id} files={po.files} basePath={`/purchase-orders/${po._id}/files`} canUpload={hasRole('PROCUREMENT') && po.status !== 'CANCELLED'} />
+                      </div>
                       <table className="table inner">
                         <thead>
                           <tr>

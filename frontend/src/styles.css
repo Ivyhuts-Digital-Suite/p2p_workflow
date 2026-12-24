@@ -488,3 +488,10 @@ legend { font-weight: 600; padding: 0 6px; }
 .send-email-over { color: var(--danger); }
 .email-dialog-layer .modal-backdrop { z-index: 55; }
 .email-thread-unread { margin-left: 6px; }
+
+/* File upload (Google Drive) */
+.file-picker, .file-links, .record-files-add { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.record-files { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0; }
+.file-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--border); border-radius: 999px; font-size: 0.85rem; max-width: 100%; overflow-wrap: anywhere; }
+.file-chip-x { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; font-size: 1rem; line-height: 1; }
+.file-chip-x:hover { color: var(--text); }

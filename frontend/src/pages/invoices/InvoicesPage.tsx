@@ -1,4 +1,5 @@
 import { Fragment, useState } from 'react';
+import { RecordFiles } from '../../components/Files';
 import { invoiceApi, mailApi } from '../../api/services';
 import { DocumentsPanel } from '../../components/MailViews';
 import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
@@ -147,9 +148,13 @@ export function InvoicesPage() {
                     {inv.pendingAt && !isMine(inv) && user?.role !== 'ADMIN' && <LockBanner pendingAt={inv.pendingAt} />}
                   </td>
                 </tr>
-                {expanded === inv._id && (inv.match.exceptions.length > 0 || !!inv.adjustments?.length || inv.exceptionDecision?.reason) && (
+                {expanded === inv._id && (
                   <tr>
                     <td colSpan={10}>
+                      <div className="small">
+                        <strong>Invoice copy</strong>
+                        <RecordFiles key={inv._id} files={inv.files} basePath={`/invoices/${inv._id}/files`} canUpload={isFinance || user?.role === 'VENDOR'} />
+                      </div>
                       {inv.match.exceptions.length > 0 && (
                         <ul className="exceptions">
                           {inv.match.exceptions.map((ex, i) => (

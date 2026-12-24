@@ -1,4 +1,6 @@
 import { FilterQuery, Types } from 'mongoose';
+import { storedFileView } from '../../models/storedFile';
+import { DRIVE_SUBFOLDERS, sendStoredFile, storeUpload } from '../../services/fileUpload.service';
 import { ROLES } from '../../constants/roles';
 import { BID_STATUS, ESCALATION_STATUS, PR_STATUS, RATIFICATION_STATUS, RFQ_STATUS, VENDOR_STATUS } from '../../constants/status';
 import { env } from '../../config/env';
@@ -23,7 +25,7 @@ import { nextDocNumber } from '../../utils/sequence';
 const isVendor = (user: AuthUser) => user.role === ROLES.VENDOR;
 
 /** priceScore is left out because it reveals the lowest rival quote. */
-const VENDOR_BID_FIELDS = 'rfq vendor items totalAmount taxAmount grandTotal deliveryDays validityDays notes rank revision status submittedAt';
+const VENDOR_BID_FIELDS = 'rfq vendor items totalAmount taxAmount grandTotal deliveryDays validityDays notes rank revision status submittedAt files';
 
 /** A closed bid shows no rank, and a losing bid stays as it was submitted rather than turning REJECTED at the award. */
 function closedBidView(bid: BidDocument) {
@@ -645,4 +647,43 @@ export const biddingDashboard = asyncHandler(async (_req, res) => {
     },
     rfqs: rows,
   });
+});
+
+// ---- Files (Google Drive): RFQ documents and vendor quotes ------------------------------
+
+/** Procurement attaches a document to an RFQ (a specification, a drawing); its vendors can open it. */
+export const uploadRfqFile = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const rfq = await loadRfq(req.params.id, user);
+  const file = await storeUpload(req, DRIVE_SUBFOLDERS.rfqDocuments, user.id, rfq.rfqNumber);
+  await RFQ.updateOne({ _id: rfq._id }, { $push: { files: file } });
+  res.status(201).json({ files: [...rfq.files, file].map(storedFileView) });
+});
+
+export const downloadRfqFile = asyncHandler(async (req, res) => {
+  const rfq = await loadRfq(req.params.id, currentUser(req));
+  await sendStoredFile(res, rfq.files, req.params.fileId);
+});
+
+/** The bid itself for its own vendor, any bid for Procurement */
+async function loadBidForFiles(id: string, user: AuthUser): Promise<BidDocument> {
+  const bid = await Bid.findOne(isVendor(user) ? { _id: id, vendor: user.vendor } : { _id: id });
+  if (!bid) throw ApiError.notFound('Bid');
+  return bid;
+}
+
+/** A vendor attaches their quotation document to their own bid while it is still open. */
+export const uploadBidFile = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const bid = await loadBidForFiles(req.params.bidId, user);
+  if (bid.status !== BID_STATUS.SUBMITTED) throw ApiError.unprocessable(`Bid is ${bid.status}`);
+  const rfq = await RFQ.findById(bid.rfq).select('rfqNumber');
+  const file = await storeUpload(req, DRIVE_SUBFOLDERS.quotes, user.id, rfq?.rfqNumber);
+  await Bid.updateOne({ _id: bid._id }, { $push: { files: file } });
+  res.status(201).json({ files: [...bid.files, file].map(storedFileView) });
+});
+
+export const downloadBidFile = asyncHandler(async (req, res) => {
+  const bid = await loadBidForFiles(req.params.bidId, currentUser(req));
+  await sendStoredFile(res, bid.files, req.params.fileId);
 });

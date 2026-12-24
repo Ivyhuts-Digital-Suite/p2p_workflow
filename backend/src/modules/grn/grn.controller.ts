@@ -1,9 +1,12 @@
 import { FilterQuery } from 'mongoose';
+import { AuthUser } from '../../types/auth';
+import { storedFileView } from '../../models/storedFile';
+import { DRIVE_SUBFOLDERS, sendStoredFile, storeUpload } from '../../services/fileUpload.service';
 import { env } from '../../config/env';
 import { ROLES } from '../../constants/roles';
 import { BATCH_TRACKED, GRN_STATUS, GrnQualityStatus, ITEM_TYPE, PO_STATUS, RETURN_STATUS, SERIAL_TRACKED } from '../../constants/status';
 import { currentUser } from '../../middleware/auth';
-import { GoodsReceipt, IGoodsReceipt } from '../../models/GoodsReceipt';
+import { GoodsReceipt, IGoodsReceipt, GoodsReceiptDocument } from '../../models/GoodsReceipt';
 import { InventoryItem } from '../../models/InventoryItem';
 import { PurchaseOrder } from '../../models/PurchaseOrder';
 import { IReturnNote, ReturnNote } from '../../models/ReturnNote';
@@ -314,4 +317,28 @@ export const dispatchReturn = asyncHandler(async (req, res) => {
   );
   if (!note) throw ApiError.unprocessable('This return is not waiting to be dispatched');
   res.json(note);
+});
+
+// ---- Documents (Google Drive): the delivery challan, the signed GRN ---------------------
+
+/** The GRN, for a vendor only their own */
+async function loadGrnForFiles(id: string, user: AuthUser): Promise<GoodsReceiptDocument> {
+  const filter: FilterQuery<IGoodsReceipt> = { _id: id };
+  if (user.role === ROLES.VENDOR) filter.vendor = user.vendor;
+  const grn = await GoodsReceipt.findOne(filter);
+  if (!grn) throw ApiError.notFound('Goods receipt');
+  return grn;
+}
+
+export const uploadGrnFile = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const grn = await loadGrnForFiles(req.params.id, user);
+  const file = await storeUpload(req, DRIVE_SUBFOLDERS.poGrnInvoices, user.id, grn.grnNumber);
+  await GoodsReceipt.updateOne({ _id: grn._id }, { $push: { files: file } });
+  res.status(201).json({ files: [...grn.files, file].map(storedFileView) });
+});
+
+export const downloadGrnFile = asyncHandler(async (req, res) => {
+  const grn = await loadGrnForFiles(req.params.id, currentUser(req));
+  await sendStoredFile(res, grn.files, req.params.fileId);
 });

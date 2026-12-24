@@ -1,4 +1,6 @@
 import { FormEvent, useState } from 'react';
+import { FilePicker, uploadFiles } from '../../components/Files';
+import { toast } from '../../components/overlays';
 import { Link } from 'react-router-dom';
 import { invoiceApi, poApi } from '../../api/services';
 import { PriceBreakdown } from '../../components/Workflow';
@@ -30,6 +32,8 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
   const [lines, setLines] = useState<Record<string, Line>>({});
   const [claimedTotal, setClaimedTotal] = useState<number | ''>('');
   const action = useAction(onSubmitted);
+  // The invoice copy, uploaded to Google Drive once the invoice is saved
+  const [copy, setCopy] = useState<File[]>([]);
 
   const po = pos.data?.find((p) => p._id === poId);
   const lineFor = (id: string): Line => {
@@ -47,18 +51,18 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
     e.preventDefault();
     if (!po) return;
     const items = po.items.map((i) => ({ poItemId: i._id, ...lineFor(i._id) })).filter((l) => l.quantity > 0);
-    void action.run(
-      () =>
-        invoiceApi.submit({
-          purchaseOrderId: po._id,
-          invoiceNumber,
-          invoiceDate,
-          claimedTotal: claimedTotal === '' ? Math.round(computed * 100) / 100 : claimedTotal,
-          boxesOnPaperwork,
-          items,
-        }),
-      'Invoice submitted',
-    );
+    void action.run(async () => {
+      const saved = await invoiceApi.submit({
+        purchaseOrderId: po._id,
+        invoiceNumber,
+        invoiceDate,
+        claimedTotal: claimedTotal === '' ? Math.round(computed * 100) / 100 : claimedTotal,
+        boxesOnPaperwork,
+        items,
+      });
+      const failed = await uploadFiles(`/invoices/${saved._id}/files`, copy);
+      if (failed.length) toast(`The invoice was submitted, but its copy was not uploaded: ${failed.join('; ')}. Attach it from the invoice list.`, 'info');
+    }, 'Invoice submitted');
   };
 
   return (
@@ -164,12 +168,16 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
               Invoice total as printed
               <input type="number" step="any" value={claimedTotal} placeholder={computed.toFixed(2)} onChange={(e) => setClaimedTotal(e.target.value === '' ? '' : Number(e.target.value))} />
             </label>
+            <label className="inline">
+              Invoice copy
+              <FilePicker files={copy} onChange={setCopy} disabled={action.busy} />
+            </label>
             <div className="spacer" />
             <button type="button" className="btn btn-ghost" onClick={onCancel}>
               Cancel
             </button>
             <button className="btn btn-primary" disabled={action.busy}>
-              Submit invoice
+              {action.busy && copy.length ? 'Uploading…' : 'Submit invoice'}
             </button>
           </div>
         </>

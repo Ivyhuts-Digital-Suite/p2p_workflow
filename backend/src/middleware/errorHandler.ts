@@ -69,6 +69,10 @@ export const errorHandler: ErrorRequestHandler = (err, _req, res, _next) => {
       details: (err as { keyValue?: unknown }).keyValue,
     });
   }
+  // A request body over the limit: a file upload (4 MB) or a JSON body (6 MB)
+  if ((err as { type?: string }).type === 'entity.too.large') {
+    return res.status(413).json({ message: 'The file or request is too large. Files can be up to 4 MB; upload a smaller copy or share a link instead.' });
+  }
   if (err instanceof jwt.JsonWebTokenError) {
     return res.status(401).json({ message: err instanceof jwt.TokenExpiredError ? 'Token expired' : 'Invalid token' });
   }

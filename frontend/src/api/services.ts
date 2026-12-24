@@ -1,4 +1,5 @@
 import type {
+  StoredFile,
   DocumentReviewRow,
   MailDocumentType,
   RecordDocuments,
@@ -49,6 +50,16 @@ import type {
 import { api } from './client';
 
 const data = <T>(p: Promise<{ data: T }>) => p.then((r) => r.data);
+
+/**
+ * Files in Google Drive, on any record that takes them. A file goes as the raw request body (its type and name in
+ * headers) to `<record path>/files`, and is opened from `<record path>/files/<id>` with the sign-in token.
+ */
+export const filesApi = {
+  upload: <T = { files: StoredFile[] }>(path: string, file: File) =>
+    data<T>(api.post(path, file, { headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }, timeout: 60_000 })),
+  fetch: (path: string) => api.get<Blob>(path, { responseType: 'blob' }).then((r) => r.data),
+};
 
 /** Files chosen in the send dialog, for a vendor-facing action's email. The server checks each belongs to the record. */
 const emailOpts = (keys?: string[]) => (keys?.length ? { headers: { 'X-Email-Attachments': keys.join(',') } } : undefined);

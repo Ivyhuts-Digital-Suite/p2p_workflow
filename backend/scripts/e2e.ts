@@ -2134,6 +2134,7 @@ async function main() {
         const none = await call('POST', `/mail/${vague._id}/document`, t.procurement, { type: 'NONE' });
         check('documents: and can say it is not a document', none.status === 200 && none.body.document?.type === 'NONE' && (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.finance)).body.INVOICE.length === 1);
       }
+
       check('mail: the Store does not see an approval request it had no part in', !(await outIds('store')).includes(String(prApproval._id)) && !(await inIds('store')).includes(String(prApproval._id)));
       check('company mailbox: Procurement still sees the approval request under Sent (Gmail\u2019s direction)', (await outIds('procurement')).includes(String(prApproval._id)) && !(await inIds('procurement')).includes(String(prApproval._id)));
       check('mail: the list says which view it is', (await list('', 'procurement')).body.view === 'company' && (await list('', 'auditor')).body.view === 'company' && (await list('', 'requester')).body.view === 'personal' && (await list('', 'finance')).body.view === 'personal');
@@ -2383,6 +2384,77 @@ async function main() {
       check('settings: status shows the sync and the providers', !!finalStatus.gmail.lastSyncAt && finalStatus.emailProvider === 'gmail' && typeof finalStatus.geminiConfigured === 'boolean', finalStatus.gmail);
       check('mail: no token, key or raw Drive id field is ever in an API answer', !/fake-access|fake-refresh|driveFileId/.test(JSON.stringify([finalStatus, (await list()).body, (await call('GET', `/mail/${q!._id}`, t.procurement)).body])));
       env.emailProvider = 'off';
+      // ---- Direct file uploads to Google Drive, on every record that takes a document ---------------------
+      {
+        const pdfBytes = Buffer.from('%PDF-1.4\n1 0 obj << >> endobj\ntrailer << >>\n%%EOF');
+        const pngBytes = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from('rest of png')]);
+        const send = async (path: string, token: string, data: Buffer, type: string, name: string) => {
+          const res = await fetch(base + path, { method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': type, 'X-File-Name': encodeURIComponent(name) }, body: data });
+          return { status: res.status, body: await res.json().catch(() => ({})) };
+        };
+        const filesBefore = fake.files.size;
+        const prUp = await raisePr('Upload test PR', 'GOODS', 1, 10);
+        const prFile = await send(`/requisitions/${prUp._id}/files`, t.requester, pdfBytes, 'application/pdf', 'Quotation (final).pdf');
+        check('upload: the requester attaches a PDF to their PR, saved in Drive', prFile.status === 201 && prFile.body.files?.length === 1 && prFile.body.files[0].name === 'Quotation (final).pdf' && fake.files.size === filesBefore + 1, prFile.body);
+        check('upload: the file goes in a subfolder of the app folder', fake.calls.savedFolderIds.length > 0);
+        const prView = (await call('GET', `/requisitions/${prUp._id}`, t['hod.it'])).body;
+        check('upload: the PR lists the file, without its Drive id', prView.files?.length === 1 && !('driveFileId' in prView.files[0]), prView.files);
+        const fileId = prFile.body.files[0]._id;
+        const got = await raw(`/requisitions/${prUp._id}/files/${fileId}`, t['hod.it']);
+        check('upload: the HOD opens it, the same bytes, as a download', got.status === 200 && got.bytes.equals(pdfBytes) && got.type.startsWith('application/pdf') && /attachment/.test(got.disposition));
+        check('upload: a vendor cannot open a PR file', (await raw(`/requisitions/${prUp._id}/files/${fileId}`, t.vendor1)).status === 403);
+        check('upload: another requester\u2019s PR is not found', (await raw(`/requisitions/${prUp._id}/files/${fileId}`, t['hod.ops'])).status === 404);
+        check('upload: a text file is refused', (await send(`/requisitions/${prUp._id}/files`, t.requester, Buffer.from('hello'), 'text/plain', 'notes.txt')).status === 422);
+        check('upload: a file that is not what its name says is refused', (await send(`/requisitions/${prUp._id}/files`, t.requester, Buffer.from('MZ not a pdf'), 'application/pdf', 'invoice.pdf')).status === 422);
+        const big = await send(`/requisitions/${prUp._id}/files`, t.requester, Buffer.concat([pdfBytes, Buffer.alloc(4 * 1024 * 1024 + 2048)]), 'application/pdf', 'huge.pdf');
+        check('upload: a file over 4 MB is refused with a clear message', (big.status === 413 || big.status === 422) && /4 MB/.test(big.body.message ?? ''), big);
+        check('upload: an empty upload is refused', (await send(`/requisitions/${prUp._id}/files`, t.requester, Buffer.alloc(0), 'application/pdf', 'empty.pdf')).status === 400);
+        await IntegrationSettings.updateOne({ key: 'default' }, { $set: { driveNeedsReconnect: true } });
+        const offline = await send(`/requisitions/${prUp._id}/files`, t.requester, pdfBytes, 'application/pdf', 'a.pdf');
+        check('upload: without Drive connected it says so and suggests a link', offline.status === 422 && /Google Drive is not connected/.test(offline.body.message) && /link/.test(offline.body.message), offline.body);
+        await IntegrationSettings.updateOne({ key: 'default' }, { $set: { driveNeedsReconnect: false } });
+
+        // Vendor licences: a file or a link
+        const vendorDoc = await call('POST', '/vendors/me/documents', t.vendor1, { type: 'OTHER', number: 'GST-UPLOAD-1', expiryDate: new Date(Date.now() + 400 * 86_400_000).toISOString() });
+        const docId = vendorDoc.body.documents.at(-1)._id;
+        const docFile = await send(`/vendors/me/documents/${docId}/file`, t.vendor1, pngBytes, 'image/png', 'gst.png');
+        check('upload: a vendor uploads a licence copy instead of a link', docFile.status === 201 && docFile.body.documents.at(-1).file?.name === 'gst.png' && !docFile.body.documents.at(-1).referenceUrl, docFile.body);
+        check('upload: Procurement opens the vendor\u2019s copy', (await raw(`/vendors/${vendor1}/documents/${docId}/file`, t.procurement)).status === 200);
+        check('upload: another vendor cannot', (await raw(`/vendors/${vendor1}/documents/${docId}/file`, t.vendor2)).status === 404);
+        const linkDoc = await call('POST', '/vendors/me/documents', t.vendor1, { type: 'OTHER', number: 'GST-LINK-1', expiryDate: new Date(Date.now() + 400 * 86_400_000).toISOString(), referenceUrl: 'https://example.com/gst.pdf' });
+        check('upload: a link still works as before', linkDoc.status === 201 && linkDoc.body.documents.at(-1).referenceUrl === 'https://example.com/gst.pdf');
+        await call('POST', `/vendors/${vendor1}/documents/${docId}/verify`, t.procurement, { decision: 'VERIFIED' });
+        check('upload: a verified document\u2019s copy cannot be swapped', (await send(`/vendors/me/documents/${docId}/file`, t.vendor1, pdfBytes, 'application/pdf', 'other.pdf')).status === 422);
+
+        // RFQ documents and quotes
+        const upPr = await approvedPr('Upload RFQ PR', 'GOODS', 1, 10);
+        const upRfq = await publishedRfq('Upload RFQ', upPr._id);
+        const rfqFile = await send(`/sourcing/rfqs/${upRfq._id}/files`, t.procurement, pdfBytes, 'application/pdf', 'spec.pdf');
+        check('upload: Procurement attaches a specification to the RFQ', rfqFile.status === 201);
+        const vendorRfq = ((await call('GET', '/sourcing/rfqs', t.vendor1)).body as { _id: string; files?: { _id: string }[] }[]).find((r) => r._id === upRfq._id);
+        check('upload: an invited vendor sees and opens the RFQ document', vendorRfq?.files?.length === 1 && (await raw(`/sourcing/rfqs/${upRfq._id}/files/${vendorRfq.files[0]._id}`, t.vendor1)).status === 200, vendorRfq);
+        check('upload: a vendor cannot add RFQ documents', (await send(`/sourcing/rfqs/${upRfq._id}/files`, t.vendor1, pdfBytes, 'application/pdf', 'x.pdf')).status === 403);
+        const upBid = (await placeBid(upRfq, 'vendor1', 9)).body;
+        const quote = await send(`/sourcing/bids/${upBid._id}/files`, t.vendor1, pdfBytes, 'application/pdf', 'our-quote.pdf');
+        check('upload: a vendor attaches their quotation to their bid', quote.status === 201 && quote.body.files.length === 1);
+        const quoteId = quote.body.files[0]._id;
+        check('upload: Procurement opens the quote; another vendor cannot', (await raw(`/sourcing/bids/${upBid._id}/files/${quoteId}`, t.procurement)).status === 200 && (await raw(`/sourcing/bids/${upBid._id}/files/${quoteId}`, t.vendor2)).status === 404);
+        check('upload: another vendor cannot attach to that bid', (await send(`/sourcing/bids/${upBid._id}/files`, t.vendor2, pdfBytes, 'application/pdf', 'x.pdf')).status === 404);
+        const myBid = (await call('GET', `/sourcing/rfqs/${upRfq._id}/bids`, t.vendor1)).body;
+        check('upload: the vendor sees the quote on their own bid', JSON.stringify(myBid).includes('our-quote.pdf'));
+
+        // PO, GRN and invoice documents
+        const upFlow = await acceptedPo('Upload flow masks', 'GOODS', 1, 40);
+        check('upload: Procurement attaches a PO copy; its vendor opens it', (await send(`/purchase-orders/${upFlow.po._id}/files`, t.procurement, pdfBytes, 'application/pdf', 'signed-po.pdf')).status === 201 && (await raw(`/purchase-orders/${upFlow.po._id}/files/${(await call('GET', `/purchase-orders/${upFlow.po._id}`, t.vendor1)).body.files[0]._id}`, t.vendor1)).status === 200);
+        const upGrn = await call('POST', '/grn', t.store, grnFor(upFlow.po, { receivedQty: 1, acceptedQty: 1 }, 'CH-UPLOAD'));
+        const grnFile = await send(`/grn/${upGrn.body._id}/files`, t.store, pngBytes, 'image/png', 'challan.png');
+        check('upload: the Store attaches the delivery challan to the GRN; Finance opens it', grnFile.status === 201 && (await raw(`/grn/${upGrn.body._id}/files/${grnFile.body.files[0]._id}`, t.finance)).status === 200);
+        check('upload: only the Store adds GRN documents', (await send(`/grn/${upGrn.body._id}/files`, t.procurement, pdfBytes, 'application/pdf', 'x.pdf')).status === 403);
+        const upInvoice = await call('POST', '/invoices', t.vendor1, billOf(upFlow.po, 'UP-INV-1', 1));
+        const invFile = await send(`/invoices/${upInvoice.body._id}/files`, t.vendor1, pdfBytes, 'application/pdf', 'invoice.pdf');
+        check('upload: the vendor attaches their invoice copy; Finance opens it', invFile.status === 201 && (await raw(`/invoices/${upInvoice.body._id}/files/${invFile.body.files[0]._id}`, t.finance)).status === 200);
+        check('upload: another vendor cannot open it', (await raw(`/invoices/${upInvoice.body._id}/files/${invFile.body.files[0]._id}`, t.vendor2)).status === 404);
+      }
       setGeminiClient();
     }
 

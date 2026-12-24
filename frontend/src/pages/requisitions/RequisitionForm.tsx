@@ -1,6 +1,8 @@
 import { FormEvent, useState } from 'react';
 import { adminApi, requisitionApi } from '../../api/services';
+import { FilePicker, uploadFiles } from '../../components/Files';
 import { ItemSearch } from '../../components/ItemSearch';
+import { toast } from '../../components/overlays';
 import { emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
@@ -39,6 +41,8 @@ export function RequisitionForm({ onCreated, onCancel, pr }: { onCreated: () => 
   const [items, setItems] = useState<PrItem[]>(pr ? pr.items.map(toLine) : [blankItem()]);
   const [isEmergency, setIsEmergency] = useState(pr?.isEmergency ?? false);
   const [emergencyReason, setEmergencyReason] = useState(pr?.emergencyReason ?? '');
+  // Quotations or specifications to attach, uploaded to Google Drive once the PR is saved
+  const [files, setFiles] = useState<File[]>([]);
   const { run, error, busy } = useAction(onCreated);
   const email = useOutboundEmail();
 
@@ -64,6 +68,8 @@ export function RequisitionForm({ onCreated, onCancel, pr }: { onCreated: () => 
       async () => {
         const saved = pr ? await requisitionApi.update(pr._id, body) : await requisitionApi.create(body);
         savedId = saved._id;
+        const failed = await uploadFiles(`/requisitions/${saved._id}/files`, files);
+        if (failed.length) toast(`Saved, but not every file was uploaded: ${failed.join('; ')}. Attach it again from the PR.`, 'info');
       },
       pr ? `${pr.prNumber} updated and sent for approval again` : 'PR submitted for approval',
     ).then((ok) => {
@@ -186,6 +192,10 @@ export function RequisitionForm({ onCreated, onCancel, pr }: { onCreated: () => 
           ))}
         </tbody>
       </table>
+      <label className="small">
+        Attachments (quotation, specification){pr?.files?.length ? ` · ${pr.files.length} already attached` : ''}
+        <FilePicker files={files} onChange={setFiles} multiple disabled={busy} label="Choose files" />
+      </label>
       <div className="form-footer">
         <button type="button" className="btn" onClick={() => setItems((prev) => [...prev, blankItem()])}>
           + Add line
@@ -196,7 +206,7 @@ export function RequisitionForm({ onCreated, onCancel, pr }: { onCreated: () => 
           Cancel
         </button>
         <button className="btn btn-primary" disabled={busy}>
-          {pr ? emailLabel(email, 'Save and resubmit', 'Resubmit & Notify HOD') : emailLabel(email, 'Submit for approval', 'Submit & Notify HOD')}
+          {busy && files.length ? 'Uploading…' : pr ? emailLabel(email, 'Save and resubmit', 'Resubmit & Notify HOD') : emailLabel(email, 'Submit for approval', 'Submit & Notify HOD')}
         </button>
       </div>
     </form>

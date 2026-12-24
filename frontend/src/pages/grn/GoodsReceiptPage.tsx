@@ -1,4 +1,5 @@
 import { AuthImage } from '../../components/AuthImage';
+import { RecordFiles } from '../../components/Files';
 import { Fragment, FormEvent, useState } from 'react';
 import { grnApi } from '../../api/services';
 import { askReason, Modal } from '../../components/overlays';
@@ -228,6 +229,10 @@ export function GoodsReceiptPage() {
                       <tr>
                         <td colSpan={9}>
                           {g.qcRemarks && <p className="small">Remarks: {g.qcRemarks}</p>}
+                          <div className="small">
+                            <strong>Documents</strong> <span className="muted">(delivery challan, signed GRN)</span>
+                            <RecordFiles key={g._id} files={g.files} basePath={`/grn/${g._id}/files`} canUpload={canReceive} />
+                          </div>
                           {!!g.photos?.length && (
                             <div className="photo-thumbs photo-thumbs-large">
                               {g.photos.map((src, index) => (

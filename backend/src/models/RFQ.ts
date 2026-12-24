@@ -1,4 +1,5 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
+import { IStoredFile, storedFileSchema } from './storedFile';
 import { ESCALATION_STATUS, EscalationStatus, ITEM_TYPE, ItemType, LICENCE_TYPES, LicenceType, RFQ_STATUS, RfqStatus, enumValues } from '../constants/status';
 
 export interface IRfqItem {
@@ -56,6 +57,8 @@ export interface IRfq {
   budgetVariance?: number;
   overrunReason?: string;
   budgetEscalation?: IBudgetEscalation;
+  /** Documents uploaded to Google Drive for this record (see models/storedFile.ts) */
+  files: IStoredFile[];
 }
 
 export type RfqDocument = HydratedDocument<IRfq>;
@@ -110,6 +113,7 @@ const rfqSchema = new Schema<IRfq>(
         { _id: false },
       ),
     },
+    files: { type: [storedFileSchema], default: [] },
   },
   { timestamps: true },
 );

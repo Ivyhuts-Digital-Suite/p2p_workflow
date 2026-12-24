@@ -1,8 +1,11 @@
 import { FormEvent, useEffect, useState } from 'react';
-import { vendorApi } from '../../api/services';
+import { errorMessage } from '../../api/client';
+import { filesApi, vendorApi } from '../../api/services';
+import { FileLinks, FilePicker } from '../../components/Files';
+import { toast } from '../../components/overlays';
 import { Card, Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAction, useApi } from '../../hooks/useApi';
-import type { BankDetails, VendorDocument } from '../../types';
+import type { BankDetails, Vendor, VendorDocument } from '../../types';
 import { LICENCE_LABELS } from '../../types';
 import { formatDate } from '../../utils/format';
 
@@ -25,9 +28,12 @@ export function VendorProfilePage() {
   const [tab, setTab] = useState<'company' | 'documents'>('company');
   const [bank, setBank] = useState<BankDetails>(EMPTY_BANK);
   const [documentForm, setDocumentForm] = useState(EMPTY_DOCUMENT);
+  // The copy: an uploaded file, or the link above (either will do)
+  const [documentFile, setDocumentFile] = useState<File[]>([]);
   const action = useAction(reload);
   const documentAction = useAction(async () => {
     setDocumentForm(EMPTY_DOCUMENT);
+    setDocumentFile([]);
     await reload();
   });
 
@@ -45,17 +51,25 @@ export function VendorProfilePage() {
 
   const addDocument = (e: FormEvent) => {
     e.preventDefault();
-    void documentAction.run(
-      () =>
-        vendorApi.addDocument({
-          type: documentForm.type,
-          number: documentForm.number,
-          issuedBy: documentForm.issuedBy || undefined,
-          expiryDate: documentForm.expiryDate,
-          referenceUrl: documentForm.referenceUrl || undefined,
-        }),
-      'Document added. Procurement will verify it.',
-    );
+    void documentAction.run(async () => {
+      const saved = await vendorApi.addDocument({
+        type: documentForm.type,
+        number: documentForm.number,
+        issuedBy: documentForm.issuedBy || undefined,
+        expiryDate: documentForm.expiryDate,
+        referenceUrl: documentForm.referenceUrl || undefined,
+      });
+      // The new document is the last one; its copy is uploaded to Google Drive once it exists
+      const added = saved.documents?.[saved.documents.length - 1];
+      if (documentFile[0] && added) {
+        try {
+          return await filesApi.upload<Vendor>(`/vendors/me/documents/${added._id}/file`, documentFile[0]);
+        } catch (err) {
+          toast(`The document was added, but the file was not uploaded: ${errorMessage(err)}. Attach it again from the list.`, 'info');
+        }
+      }
+      return saved;
+    }, 'Document added. Procurement will verify it.');
   };
 
   const documents = vendor?.documents ?? [];
@@ -145,6 +159,7 @@ export function VendorProfilePage() {
                     <th>Expiry</th>
                     <th>Status</th>
                     <th>Remarks</th>
+                    <th>Copy</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -158,6 +173,10 @@ export function VendorProfilePage() {
                         <StatusBadge status={d.status} />
                       </td>
                       <td>{d.remarks ?? '-'}</td>
+                      <td>
+                        {d.file && vendor ? <FileLinks files={[d.file]} basePath={`/vendors/${vendor._id}/documents/${d._id}/file`} /> : d.referenceUrl ? <a href={d.referenceUrl} target="_blank" rel="noreferrer">Link</a> : null}
+                        {!d.file && d.status === 'PENDING' && <AttachCopy docId={d._id} onDone={reload} />}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -190,17 +209,52 @@ export function VendorProfilePage() {
                 <input type="date" value={documentForm.expiryDate} onChange={setDocument('expiryDate')} required />
               </label>
             </div>
-            <label>
-              Link to your copy
-              <input type="url" value={documentForm.referenceUrl} onChange={setDocument('referenceUrl')} placeholder="https://" />
-            </label>
-            <p className="muted small">Files can't be uploaded here yet, so share a link Procurement can open to check the document.</p>
+            <div className="grid-2">
+              <label>
+                Upload your copy
+                <FilePicker files={documentFile} onChange={setDocumentFile} disabled={documentAction.busy} />
+              </label>
+              <label>
+                Or a link to your copy
+                <input type="url" value={documentForm.referenceUrl} onChange={setDocument('referenceUrl')} placeholder="https://" />
+              </label>
+            </div>
+            <p className="muted small">Upload the file (kept in the hospital's Google Drive) or share a link Procurement can open to check it.</p>
             <button className="btn btn-primary" disabled={documentAction.busy}>
-              Add document
+              {documentAction.busy ? (documentFile.length ? 'Uploading…' : 'Saving…') : 'Add document'}
             </button>
           </form>
         </>
       )}
     </Page>
+  );
+}
+
+/** Uploads the copy of a document still waiting for verification */
+function AttachCopy({ docId, onDone }: { docId: string; onDone: () => Promise<void> | void }) {
+  const [file, setFile] = useState<File[]>([]);
+  const [busy, setBusy] = useState(false);
+  const upload = async () => {
+    setBusy(true);
+    try {
+      await filesApi.upload<Vendor>(`/vendors/me/documents/${docId}/file`, file[0]);
+      toast(`${file[0].name} uploaded`);
+      setFile([]);
+      await onDone();
+    } catch (err) {
+      toast(errorMessage(err), 'info');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="record-files-add">
+      <FilePicker files={file} onChange={setFile} disabled={busy} label="Attach" />
+      {file.length > 0 && (
+        <button type="button" className="btn btn-sm btn-primary" disabled={busy} onClick={() => void upload()}>
+          {busy ? 'Uploading…' : 'Upload'}
+        </button>
+      )}
+    </span>
   );
 }

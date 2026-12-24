@@ -1,4 +1,5 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
+import { IStoredFile, storedFileSchema } from './storedFile';
 import { GRN_QUALITY_STATUS, GRN_STATUS, GrnQualityStatus, GrnStatus, enumValues } from '../constants/status';
 
 export interface IGrnItem {
@@ -46,6 +47,8 @@ export interface IGoodsReceipt {
   photoFiles: IGrnPhotoFile[];
   receivedBy: Types.ObjectId;
   receivedAt: Date;
+  /** Documents uploaded to Google Drive for this record (see models/storedFile.ts) */
+  files: IStoredFile[];
 }
 
 export interface IGrnPhotoFile {
@@ -96,6 +99,7 @@ const grnSchema = new Schema<IGoodsReceipt>(
     },
     receivedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     receivedAt: { type: Date, default: Date.now },
+    files: { type: [storedFileSchema], default: [] },
   },
   {
     timestamps: true,

@@ -1,4 +1,6 @@
 import { ChangeEvent, FormEvent, useState } from 'react';
+import { toast } from '../../components/overlays';
+import { FilePicker, uploadFiles } from '../../components/Files';
 import { grnApi } from '../../api/services';
 import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
@@ -66,6 +68,8 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
     Object.fromEntries(goodsLines.map((i) => [i._id, { ...EMPTY_LINE, receivedQty: invoicedQty(i._id), acceptedQty: invoicedQty(i._id) }])),
   );
   const [photos, setPhotos] = useState<string[]>([]);
+  // The delivery challan or signed GRN as a document (PDF or image), uploaded to Google Drive once the GRN is posted
+  const [grnDocs, setGrnDocs] = useState<File[]>([]);
   const [photoError, setPhotoError] = useState<string | null>(null);
   const action = useAction(onDone);
   const { user } = useAuth();
@@ -118,9 +122,8 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
         expiryDate: l.expiryDate || undefined,
         serialNumbers: serials.split(/[\s,]+/).filter(Boolean),
       }));
-    const ok = await action.run(
-      () =>
-        grnApi.create(
+    const ok = await action.run(async () => {
+      const saved = await grnApi.create(
           {
             purchaseOrderId: po._id,
             warehouse,
@@ -131,9 +134,10 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
             items,
           },
           files,
-        ),
-      `GRN posted for ${po.poNumber}. Accepted goods are now in stock.`,
-    );
+        );
+      const failed = await uploadFiles(`/grn/${saved._id}/files`, grnDocs);
+      if (failed.length) toast(`The GRN was posted, but not every document was uploaded: ${failed.join('; ')}. Attach it from Goods Receipt.`, 'info');
+    }, `GRN posted for ${po.poNumber}. Accepted goods are now in stock.`);
     if (ok && user) void reportSentEmails('goodsReceipt', po._id, user, email);
   };
 
@@ -283,6 +287,10 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
         <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(e) => void addPhotos(e)} />
       </label>
       {photoError && <div className="alert alert-error">{photoError}</div>}
+      <label>
+        Delivery challan or signed GRN (document)
+        <FilePicker files={grnDocs} onChange={setGrnDocs} multiple disabled={action.busy} label="Choose files" />
+      </label>
       {photos.length > 0 && (
         <div className="photo-thumbs">
           {photos.map((src, index) => (

@@ -1,4 +1,5 @@
 import { Fragment, useState } from 'react';
+import { FileLinks } from '../../components/Files';
 import { vendorApi } from '../../api/services';
 import { askReason, confirmAction } from '../../components/overlays';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
@@ -118,6 +119,7 @@ export function VendorsPage() {
                                   <td>
                                     <StatusBadge status={d.status} />
                                     {d.remarks && <div className="muted small">{d.remarks}</div>}
+                                    {d.file && <FileLinks files={[d.file]} basePath={`/vendors/${v._id}/documents/${d._id}/file`} />}
                                   </td>
                                   <td className="row-actions">
                                     {canManage && d.status === 'PENDING' && (

@@ -1,4 +1,6 @@
 import { FilterQuery, Types } from 'mongoose';
+import { storedFileView } from '../../models/storedFile';
+import { DRIVE_SUBFOLDERS, sendStoredFile, storeUpload } from '../../services/fileUpload.service';
 import { ROLES } from '../../constants/roles';
 import { APPROVAL_STATUS, BID_STATUS, PO_STATUS, PR_STATUS, RATIFICATION_STATUS, RFQ_STATUS } from '../../constants/status';
 import { currentUser } from '../../middleware/auth';
@@ -378,4 +380,20 @@ export const postMessage = asyncHandler(async (req, res) => {
 export const requisitionJourney = asyncHandler(async (req, res) => {
   const user = currentUser(req);
   res.json(await trackForRequisition(await loadPr(req.params.id, user), user));
+});
+
+// ---- Attachments (Google Drive) --------------------------------------------------------
+
+/** Attaches a file to a PR (a quotation, a specification) for anyone who can see the PR and work on it. */
+export const uploadPrFile = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const pr = await loadPr(req.params.id, user);
+  const file = await storeUpload(req, DRIVE_SUBFOLDERS.prAttachments, user.id, pr.prNumber);
+  await PurchaseRequisition.updateOne({ _id: pr._id }, { $push: { files: file } });
+  res.status(201).json({ files: [...pr.files, file].map(storedFileView) });
+});
+
+export const downloadPrFile = asyncHandler(async (req, res) => {
+  const pr = await loadPr(req.params.id, currentUser(req));
+  await sendStoredFile(res, pr.files, req.params.fileId);
 });

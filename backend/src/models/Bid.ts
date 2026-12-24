@@ -1,4 +1,5 @@
 import { HydratedDocument, Schema, Types, model } from 'mongoose';
+import { IStoredFile, storedFileSchema } from './storedFile';
 import { BID_STATUS, BidStatus, enumValues } from '../constants/status';
 import { calcOrderTotals, round2 } from '../utils/money';
 
@@ -34,6 +35,8 @@ export interface IBid {
   status: BidStatus;
   submittedBy: Types.ObjectId;
   submittedAt: Date;
+  /** Documents uploaded to Google Drive for this record (see models/storedFile.ts) */
+  files: IStoredFile[];
 }
 
 export type BidDocument = HydratedDocument<IBid>;
@@ -64,6 +67,7 @@ const bidSchema = new Schema<IBid>(
     status: { type: String, enum: enumValues(BID_STATUS), default: BID_STATUS.SUBMITTED, index: true },
     submittedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     submittedAt: { type: Date, default: Date.now },
+    files: { type: [storedFileSchema], default: [] },
   },
   { timestamps: true },
 );

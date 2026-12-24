@@ -317,6 +317,12 @@ Gmail allows about 500 sent messages a day on a personal account, and 2,000 on W
 - Drive files made by the app are private, so photos are streamed through `GET /api/grn/:id/photos/:n` with the usual GRN access rules.
 - If Drive fails, the GRN is still recorded and its photos stay in the database. Without Drive connected, photos are stored as before.
 - **Settings > Move them to Drive** moves the photos of older GRNs in batches, and is safe to run again. The daily cron also moves a few.
+- **Direct uploads** (`backend/src/services/fileUpload.service.ts`). A **Choose file** control sits next to the existing link field, so a file or a link both work:
+  - **Where:** vendor licences and renewals, PR attachments, RFQ documents, the vendor's quote on their bid, PO copies, GRN documents (challan, signed GRN) and invoice copies.
+  - **Folders:** files are saved under the Drive folder in `Vendor Documents`, `PR Attachments`, `RFQ Documents`, `Vendor Quotes` and `PO-GRN-Invoices`.
+  - **What is accepted:** PDF, PNG, JPG and WEBP up to **4 MB**, below Vercel's 4.5 MB request limit. Each file's first bytes are checked against its type.
+  - **Opening files:** the record keeps the Drive file id and details, and files open through `<record>/files/<id>` with that record's own access rules. The Drive files themselves stay private.
+  - **Without Drive connected,** an upload says so and suggests sharing a link instead.
 
 **The email-driven workflow** (`backend/src/services/mailWorkflow.service.ts`) runs on each email the sync saves, never on Spam:
 - **Approval by reply.** The HOD's approval email says they can reply "Approved". That reply approves the PR as the HOD, with the same checks as the Approve button (their step, their department, segregation of duties, budget). Every one of these must hold:
