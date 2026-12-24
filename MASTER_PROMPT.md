@@ -1017,3 +1017,12 @@ After `pulse invoice.png` was uploaded to Submit Invoice, OCR worked ("Auto-fill
 ## Phase 92: "Invoice received via email" badge
 
 When a vendor emails an invoice with the Pulse Save mailbox in CC, and the mailbox sync links it to a PO with Document = Invoice, show a small "Invoice received via email" badge on the vendor's PO row and on the Journey card. Keep the Submit Invoice button available for when Finance still needs the structured form. Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 93: Emailed invoice completes the Invoice step, role wording, readable caption
+
+Three fixes for the Journey card when an invoice was emailed in:
+1. **Wording by role:** the vendor sees "Invoice sent via email" on the PO row and the card's Invoice step. Everyone else sees "Invoice received via email".
+2. **Readable caption:** the badge sat inside the yellow active pill with white text on amber, and could not be read. Show it as a plain caption in the card's own palette instead: dark text on the active pill, and muted text on a finished, folded step.
+3. **Advance the step:** once an emailed invoice is linked to a PO (Document = Invoice), mark "Waiting for the vendor invoice" as done for every role, with the date and the role's wording. Move the active step on to Goods receipt & inspection (the Store), and keep Submit Invoice on the PO row in case Finance still needs the structured form.
+
+Update the e2e checks for the wording, the caption styling and the step progression. Then typecheck, build and e2e, and commit and push to `main`.

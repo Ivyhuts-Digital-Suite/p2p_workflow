@@ -198,6 +198,7 @@ function AdminOverride({ step }: { step: JourneyStep }) {
 /** A finished step on a compact card: one line, with how and by whom it was approved when it was */
 function stepPill(step: JourneyStep) {
   const a = step.approval;
+  if (step.invoiceEmailAt) return `${step.status} · ${formatDate(step.invoiceEmailAt)}`;
   if (!a) return step.status;
   const how = a.source === 'email' ? 'via email' : 'in portal';
   return `${step.label} · ${a.decision === 'rejected' ? 'rejected ' : ''}${how} · ${a.by}${a.override ? ' (Admin override)' : ''}`;
@@ -234,11 +235,7 @@ function Step({ step, prId, details = true }: { step: JourneyStep; prId?: string
         )}
         <ApprovalSource step={step} prId={prId} />
         {step.replyNotice && <span className="step-detail step-warning">{step.replyNotice}</span>}
-        {step.invoiceEmailAt && (
-          <span className="step-detail">
-            <span className="email-badge">✉ Invoice received via email</span> {formatDate(step.invoiceEmailAt)}
-          </span>
-        )}
+        {step.invoiceEmailAt && <span className="step-detail step-invoice-email">✉ {formatDate(step.invoiceEmailAt)}</span>}
         {step.state === 'current' && <FollowUp step={step} prId={prId} />}
         {step.state === 'current' && isAdmin && (
           <span className="step-detail step-admin">

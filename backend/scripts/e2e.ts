@@ -2254,8 +2254,17 @@ async function main() {
         // Phase 92: the vendor sees "Invoice received via email" on the PO row and the card; Submit Invoice stays
         const vendorRow = ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(docFlow.po._id));
         check('invoice by email: the vendor’s PO row says it was received', !!vendorRow?.invoiceEmailAt && vendorRow.canInvoice === true, { at: vendorRow?.invoiceEmailAt, canInvoice: vendorRow?.canInvoice });
-        const invoiceStep = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body.steps.find((st: any) => st.label === 'Invoice');
-        check('invoice by email: the journey card’s Invoice step says so', !!invoiceStep?.invoiceEmailAt, invoiceStep);
+        const staffCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body;
+        const invoiceStep = staffCard.steps.find((st: any) => st.label === 'Invoice');
+        check('invoice by email: staff see the Invoice step done, "Invoice received via email", with its date', invoiceStep?.state === 'done' && invoiceStep.status === 'Invoice received via email' && !!invoiceStep.invoiceEmailAt, invoiceStep);
+        const nowStep = staffCard.steps.find((st: any) => st.state === 'current');
+        check('invoice by email: the card moves on to Goods receipt at the Store', nowStep?.label === 'Goods receipt & inspection' && /Store/i.test(nowStep?.status ?? ''), staffCard.steps.map((st: any) => [st.label, st.state, st.status]));
+        const { trackForRequisition } = await import('../src/services/journey.service');
+        const vendorCardNow = await trackForRequisition((await PurchaseRequisition.findById(docFlow.pr._id))!, { ...v1Me, id: v1Me._id, vendor: vendor1 });
+        const vendorInvoiceStep = vendorCardNow.steps.find((st) => st.label === 'Invoice');
+        check('invoice by email: the vendor sees "Invoice sent via email", done', vendorInvoiceStep?.state === 'done' && vendorInvoiceStep.status === 'Invoice sent via email' && !!vendorInvoiceStep.invoiceEmailAt, vendorInvoiceStep);
+        const css = (await import('fs')).readFileSync((await import('path')).join(process.cwd(), '../frontend/src/styles.css'), 'utf8');
+        check('invoice by email: the caption uses the card palette (dark on the active pill, muted when done)', /\.step-current \.step-invoice-email \{ color: var\(--on-primary\); \}/.test(css) && /\.step-invoice-email \{ color: var\(--muted\);/.test(css));
         const otherRow = ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(flow.po._id));
         check('invoice by email: a PO with no emailed invoice shows nothing', !!otherRow && !otherRow.invoiceEmailAt, otherRow?.invoiceEmailAt);
 

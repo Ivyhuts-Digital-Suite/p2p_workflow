@@ -54,6 +54,8 @@ interface RawStep {
   deadline?: StepDeadline;
   /** An approval or sign-off Admin may take over ("Do it myself"): what it is and its record */
   override?: AdminTask;
+  /** The Invoice step, done because the vendor's invoice came in by email: when it was filed */
+  invoiceEmailAt?: Date;
 }
 
 /** An approval or sign-off Admin can take over, with a reason, from the journey card */
@@ -203,6 +205,7 @@ function toTrack(id: string, reference: string, title: string, raw: RawStep[], u
   const steps = raw.map((s, index): JourneyStep => {
     const [doneText, pendingText] = stepWords(s);
     const shown = { label: s.label, detail: s.detail, group: s.group, deadline: s.deadline };
+    if (s.done && s.invoiceEmailAt) return { ...shown, state: 'done', status: user.role === ROLES.VENDOR ? 'Invoice sent via email' : 'Invoice received via email', invoiceEmailAt: s.invoiceEmailAt };
     if (s.done) return { ...shown, state: 'done', status: doneText };
     if (index === currentIndex) {
       const adminTask = user.role === ROLES.ADMIN && !s.blocked && s.override ? s.override : undefined;
@@ -237,6 +240,8 @@ interface PoRecords {
   pendingSignOff: boolean;
   /** The oldest sign-off waiting for the HOD, for Admin's "Do it myself" */
   signOffEntry?: string;
+  /** When the vendor's final invoice came in by email (an incoming email filed as Document = Invoice) */
+  invoiceEmailAt?: Date;
 }
 
 const PAST_BOOKING: string[] = [INVOICE_STATUS.BOOKED, INVOICE_STATUS.TAX_VERIFIED, INVOICE_STATUS.PAID];
@@ -255,7 +260,9 @@ function deliveryAndPaymentSteps(po: IPurchaseOrder, records: PoRecords, at: Dir
   const billedInFull = po.items.every((i) => i.invoicedQty >= i.quantity);
 
   // The vendor invoices on dispatch, before the goods are received and inspected.
-  const steps: RawStep[] = [{ label: 'Invoice', kind: 'Task', done: billedInFull || invoices.length > 0, owner: at(ROLES.VENDOR) }];
+  // An invoice emailed in (filed as Document = Invoice) completes it too; the portal form stays available.
+  const emailed = !billedInFull && !invoices.length ? records.invoiceEmailAt : undefined;
+  const steps: RawStep[] = [{ label: 'Invoice', kind: 'Task', done: billedInFull || invoices.length > 0 || !!emailed, owner: at(ROLES.VENDOR), invoiceEmailAt: emailed }];
   if (goods.length) {
     const received = goods.reduce((s, i) => s + i.receivedQty, 0);
     const ordered = goods.reduce((s, i) => s + i.quantity, 0);
@@ -432,6 +439,7 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
     ServiceEntry.find({ purchaseOrder: { $in: ids }, status: SERVICE_ENTRY_STATUS.PENDING }).select('purchaseOrder').sort({ createdAt: 1 }),
   ]);
   const payments = await Payment.find({ invoice: { $in: invoices.map((i) => i._id) } });
+  const invoiceEmails = await invoiceEmailsByPo(ids).catch(() => new Map<string, Date>());
   const signOff = new Map<string, string>();
   for (const e of pendingSignOff) if (!signOff.has(e.purchaseOrder.toString())) signOff.set(e.purchaseOrder.toString(), e._id.toString());
   return (po: PurchaseOrderDocument): PoRecords => {
@@ -442,6 +450,7 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
       payments: payments.filter((p) => invoiceIds.has(p.invoice.toString())),
       pendingSignOff: signOff.has(po._id.toString()),
       signOffEntry: signOff.get(po._id.toString()),
+      invoiceEmailAt: invoiceEmails.get(po._id.toString()),
     };
   };
 }
@@ -512,8 +521,7 @@ export async function trackForRequisition(pr: PurchaseRequisitionDocument, user:
   const bids = !po && rfq ? (await liveBidCounts([rfq._id])).get(rfq._id.toString()) ?? 0 : 0;
   const track = po ? poTrack(po, pr, rfq ?? undefined, (await loadPoRecords([po]))(po), at, user) : prTrack(pr, rfq ?? undefined, at, user, bids);
   const [shown] = await attachApprovals([track], user).catch(() => [track]);
-  const [withInvoice] = await attachInvoiceEmails([shown]).catch(() => [shown]);
-  return (await attachEmailCounts([withInvoice], user).catch(() => [withInvoice]))[0];
+  return (await attachEmailCounts([shown], user).catch(() => [shown]))[0];
 }
 
 async function internalTracks(user: AuthUser): Promise<JourneyTrack[]> {
@@ -784,19 +792,8 @@ export async function buildJourney(user: AuthUser) {
   // Breadcrumbs and counts are a nicety: a failure to load them never breaks the journey.
   const withApprovals = await attachApprovals(built, user).catch(() => built);
   const withEmails = await attachEmails(withApprovals, user).catch(() => withApprovals);
-  const withInvoices = await attachInvoiceEmails(withEmails).catch(() => withEmails);
-  const tracks = await attachEmailCounts(withInvoices, user).catch(() => withInvoices);
+  const tracks = await attachEmailCounts(withEmails, user).catch(() => withEmails);
   return { tracks, yourActions: tracks.filter((t) => t.yourAction).length };
 }
 
 
-/** "Invoice received via email" on a card's Invoice step, once an incoming email is filed as its PO's invoice */
-async function attachInvoiceEmails(tracks: JourneyTrack[]): Promise<JourneyTrack[]> {
-  const ids = tracks.flatMap((t) => (t.poId && Types.ObjectId.isValid(t.poId) ? [new Types.ObjectId(t.poId)] : []));
-  const byPo = await invoiceEmailsByPo(ids);
-  if (!byPo.size) return tracks;
-  return tracks.map((t) => {
-    const at = t.poId ? byPo.get(t.poId) : undefined;
-    return at ? { ...t, steps: t.steps.map((s) => (s.label === 'Invoice' ? { ...s, invoiceEmailAt: at } : s)) } : t;
-  });
-}
