@@ -6,6 +6,7 @@ import { ErrorBanner, PasswordInput } from '../components/ui';
 import { DEMO_PASSWORD, ROLE_CARDS, RoleCardConfig, cardForDemoAccount } from '../config/roles';
 import { useAuth } from '../context/AuthContext';
 import type { Role } from '../types';
+import { recentEmails, rememberEmail } from '../utils/recentEmails';
 
 const DEMO_ACCOUNTS = ROLE_CARDS.flatMap((c) => c.demoAccounts);
 
@@ -18,6 +19,8 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Suggestions only: the field itself always starts empty
+  const [recent] = useState(recentEmails);
 
   if (user) return <Navigate to="/" replace />;
 
@@ -26,6 +29,8 @@ export function LoginPage() {
     setError(null);
     try {
       await login(signInEmail, signInPassword, roles);
+      // The one-click demo accounts are not remembered
+      if (!signInEmail.toLowerCase().endsWith('@p2p.local')) rememberEmail(signInEmail);
       navigate((location.state as { from?: string } | null)?.from ?? '/', { replace: true });
     } catch (err) {
       setError(errorMessage(err));
@@ -53,12 +58,19 @@ export function LoginPage() {
       <h1>Pulse Save</h1>
       <p className="muted">Select your role and sign in</p>
       <RoleCards selected={card?.key ?? null} onSelect={setCard} />
-      <form className="portal-form" onSubmit={onSubmit}>
+      <form className="portal-form" onSubmit={onSubmit} autoComplete="off">
         <ErrorBanner message={error} onClose={() => setError(null)} />
         <div className="grid-2">
           <label>
             Email
-            <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+            <input type="email" name="login-email" value={email} onChange={(e) => setEmail(e.target.value)} required autoComplete="off" list={recent.length ? 'recent-emails' : undefined} />
+            {recent.length > 0 && (
+              <datalist id="recent-emails">
+                {recent.map((e) => (
+                  <option key={e} value={e} />
+                ))}
+              </datalist>
+            )}
           </label>
           <label>
             Password

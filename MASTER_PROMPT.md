@@ -918,3 +918,10 @@ Without touching existing workflows or unrelated code:
 3. Every password field (login, signup, Admin's temporary password, reset or change password) gets a show/hide (eye) toggle.
 4. The journey card's View Email Thread button shows one unread badge, not two. It clears as soon as the emails are read (in the drawer or the Mailbox) and comes back from 1 when a new unseen email arrives.
 Then typecheck, build and e2e, and commit and push to `main` once they pass.
+
+## Phase 83: Stop browser autofill on the auth and user-creation forms, with recent-email suggestions on Login
+
+Without touching existing workflows:
+1. Login, Signup and Administration → Create user: `autoComplete="off"` on the form and the email input, and `autoComplete="new-password"` on the Signup and temporary passwords, so the browser does not pre-fill a previous user's details. The fields start empty unless a demo button fills them.
+2. Login: remember recently signed-in emails in `localStorage` (emails only, never passwords) and offer them as suggestions in a `<datalist>` on the email field, without filling it.
+Start straight away if it makes sense, otherwise give feedback first. Then typecheck, build and e2e, and commit and push to `main`.

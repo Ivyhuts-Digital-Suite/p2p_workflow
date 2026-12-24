@@ -51,7 +51,7 @@ function UsersSection({ canEdit, departments }: { canEdit: boolean; departments:
         </button>
       )}
       {showForm && (
-        <form className="form admin-form" onSubmit={createUser}>
+        <form className="form admin-form" onSubmit={createUser} autoComplete="off">
           <div className="grid-3">
             <label>
               Name
@@ -59,7 +59,7 @@ function UsersSection({ canEdit, departments }: { canEdit: boolean; departments:
             </label>
             <label>
               Email
-              <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
+              <input type="email" name="new-user-email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required autoComplete="off" />
             </label>
             <label>
               Temporary password

@@ -147,7 +147,7 @@ export function SignupPage() {
         note={(c) => (masterTaken(c) ? 'Master account already exists' : needsMissingDepartment(c) ? 'Waiting for a department to be added' : undefined)}
       />
       {card && role && (
-        <form className="portal-form" onSubmit={onSubmit}>
+        <form className="portal-form" onSubmit={onSubmit} autoComplete="off">
           <h2>{card.fullName}</h2>
           <ErrorBanner message={error} onClose={() => setError(null)} />
           {internalClosed ? (
@@ -174,7 +174,7 @@ export function SignupPage() {
                 )}
                 <label>
                   Email *
-                  <input type="email" value={form.email} onChange={set('email')} required />
+                  <input type="email" name="signup-email" value={form.email} onChange={set('email')} required autoComplete="off" />
                 </label>
                 {isVendor && (
                   <>
