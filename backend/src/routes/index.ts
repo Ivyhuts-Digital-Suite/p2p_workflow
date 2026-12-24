@@ -11,6 +11,7 @@ import grnRoutes from '../modules/grn/grn.routes';
 import integrationsRoutes from '../modules/integrations/integrations.routes';
 import invoiceRoutes from '../modules/invoice/invoice.routes';
 import journeyRoutes from '../modules/journey/journey.routes';
+import ocrRoutes from '../modules/ocr/ocr.routes';
 import mailRoutes from '../modules/mail/mail.routes';
 import purchaseOrderRoutes from '../modules/purchase-order/purchaseOrder.routes';
 import requisitionRoutes from '../modules/requisition/requisition.routes';
@@ -50,6 +51,7 @@ router.use('/journey', journeyRoutes);
 router.use('/catalog', catalogRoutes);
 router.use('/chat', chatRoutes);
 router.use('/mail', mailRoutes);
+router.use('/ocr', ocrRoutes);
 router.use('/cron', cronRoutes);
 
 export default router;

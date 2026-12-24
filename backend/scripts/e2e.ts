@@ -43,6 +43,9 @@ async function main() {
   const { env } = await import('../src/config/env');
 
   await connectDatabase();
+  // OCR never reaches Gemini from the tests: off unless a test swaps in its own fake
+  const { setOcrClient } = await import('../src/services/ocr.service');
+  setOcrClient({ isConfigured: () => false, read: async () => ({}) });
   const app = createApp();
   const server = app.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
@@ -2529,6 +2532,78 @@ async function main() {
         const invFile = await send(`/invoices/${upInvoice.body._id}/files`, t.vendor1, pdfBytes, 'application/pdf', 'invoice.pdf');
         check('upload: the vendor attaches their invoice copy; Finance opens it', invFile.status === 201 && (await raw(`/invoices/${upInvoice.body._id}/files/${invFile.body.files[0]._id}`, t.finance)).status === 200);
         check('upload: another vendor cannot open it', (await raw(`/invoices/${upInvoice.body._id}/files/${invFile.body.files[0]._id}`, t.vendor2)).status === 404);
+
+        // ---- Precision OCR auto-fill -------------------------------------------------------------------
+        const { sanitiseOcr, parseAmount, normaliseReference } = await import('../src/services/ocr.service');
+        check('ocr: amounts lose currency and lakh separators, and a misread letter becomes its digit', parseAmount('₹1,23,456.50') === 123456.5 && parseAmount('Rs. 12,500/-') === 12500 && parseAmount('1O.5') === 10.5 && parseAmount('18%') === 18 && parseAmount('twelve') === null && parseAmount('1.2.3') === null && parseAmount({}) === null);
+        check('ocr: our reference numbers are put right, anything else is dropped', normaliseReference('po-2026-0OO12') === 'PO-2026-00012' && normaliseReference('MW-GRN-2O26-00I23') === 'MW-GRN-2026-00123' && normaliseReference('PO 2026 12') === null && normaliseReference('INVOICE-1') === null);
+        const messy = sanitiseOcr({
+          documentType: { value: 'INVOICE', confidence: 'high' },
+          documentNumber: { value: '  TN/2026/0417 ', confidence: 'high' },
+          referenceIds: [{ value: 'po-2026-0OO12', confidence: 'high' }, { value: 'not a ref', confidence: 'high' }, { value: 'PO-2026-00012', confidence: 'medium' }],
+          vendorName: { value: 'श्री गणेश मेडिकल्स', confidence: 'high' },
+          gstin: { value: '27aapfu0939f1zv', confidence: 'high' },
+          documentDate: { value: '2026-02-30', confidence: 'high' },
+          currency: { value: '₹', confidence: 'high' },
+          lineItems: [
+            { name: { value: 'Surgical gloves (हातमोजे)', confidence: 'high' }, hsn: { value: '4O15', confidence: 'high' }, quantity: { value: '10', confidence: 'high' }, rate: { value: '50.00', confidence: 'high' }, taxPercent: { value: '12', confidence: 'high' }, amount: { value: '560', confidence: 'high' } },
+            { name: { value: 'Masks', confidence: 'high' }, quantity: { value: '5', confidence: 'high' }, rate: { value: '20', confidence: 'high' }, taxPercent: { value: '250', confidence: 'high' }, amount: { value: '999', confidence: 'high' } },
+            { name: { value: '', confidence: 'high' } },
+            'garbage',
+          ],
+          subtotal: { value: '600', confidence: 'high' },
+          tax: { value: '72', confidence: 'high' },
+          grandTotal: { value: '1,000', confidence: 'high' },
+        });
+        check('ocr: the answer is checked field by field', messy.documentType.value === 'INVOICE' && messy.documentNumber.value === 'TN/2026/0417' && messy.referenceIds.length === 1 && messy.referenceIds[0].value === 'PO-2026-00012' && messy.gstin.value === '27AAPFU0939F1ZV' && messy.documentDate.value === null && messy.documentDate.confidence === 'low' && messy.currency.value === null, messy);
+        check('ocr: Hindi and Marathi text is kept exactly', messy.vendorName.value === 'श्री गणेश मेडिकल्स' && messy.lineItems[0].name.value === 'Surgical gloves (हातमोजे)');
+        check('ocr: a line that adds up keeps its confidence; one that does not is marked to check', messy.lineItems.length === 2 && messy.lineItems[0].amount.confidence === 'high' && messy.lineItems[0].hsn.value === '4015' && messy.lineItems[1].amount.confidence === 'low' && messy.lineItems[1].taxPercent.value === null);
+        check('ocr: totals that do not add up are marked to check', messy.grandTotal.value === 1000 && messy.grandTotal.confidence === 'low' && messy.subtotal.confidence === 'low');
+        const junk = sanitiseOcr('not json at all');
+        check('ocr: a malformed answer still gives a well-formed, empty result', junk.documentType.value === 'OTHER' && junk.documentType.confidence === 'low' && junk.lineItems.length === 0 && junk.grandTotal.value === null && Array.isArray(junk.referenceIds));
+
+        let ocrAnswer: unknown = {};
+        let ocrCalls = 0;
+        let ocrFails = false;
+        let ocrOn = true;
+        setOcrClient({ isConfigured: () => ocrOn, read: async () => { ocrCalls += 1; if (ocrFails) throw new Error('ocr_500'); return ocrAnswer; } });
+        ocrAnswer = { documentType: { value: 'INVOICE', confidence: 'high' }, documentNumber: { value: 'TN-77', confidence: 'high' }, referenceIds: [], lineItems: [{ name: { value: 'Gloves', confidence: 'high' }, quantity: { value: '2', confidence: 'high' }, rate: { value: '100', confidence: 'medium' }, taxPercent: { value: '18', confidence: 'high' }, amount: { value: '236', confidence: 'high' } }], subtotal: { value: '200', confidence: 'high' }, tax: { value: '36', confidence: 'high' }, grandTotal: { value: '236', confidence: 'high' } };
+        const filesBeforeScan = fake.files.size;
+        const scanned = await send('/ocr/scan', t.vendor1, pdfBytes, 'application/pdf', 'invoice.pdf');
+        check('ocr: a scanned upload returns its fields with a confidence each, and nothing is stored', scanned.status === 200 && scanned.body.documentNumber?.value === 'TN-77' && scanned.body.lineItems?.[0]?.rate?.value === 100 && scanned.body.lineItems[0].rate.confidence === 'medium' && scanned.body.grandTotal?.value === 236 && fake.files.size === filesBeforeScan, scanned.body);
+        check('ocr: only PDFs and images are read, and only by signed-in people', (await send('/ocr/scan', t.vendor1, Buffer.from('hello'), 'text/plain', 'a.txt')).status === 422 && (await fetch(`${base}/ocr/scan`, { method: 'POST', body: pdfBytes })).status === 401);
+        ocrFails = true;
+        const failedScan = await send('/ocr/scan', t.finance, pdfBytes, 'application/pdf', 'invoice.pdf');
+        check('ocr: a failed read says to fill the form by hand', failedScan.status === 502 && /by hand/.test(failedScan.body.message ?? ''), failedScan.body);
+        ocrFails = false;
+        ocrOn = false;
+        check('ocr: without Gemini set up, the scan says so', (await send('/ocr/scan', t.finance, pdfBytes, 'application/pdf', 'invoice.pdf')).status === 503);
+        ocrOn = true;
+
+        // An emailed document whose subject and file name say nothing: OCR reads it, and sets it only when sure
+        const ocrFlow = await acceptedPo('OCR capture gauze', 'GOODS', 1, 40);
+        const ocrVendorEmail = (await Vendor.findById(ocrFlow.po.vendor))!.email;
+        ocrAnswer = { documentType: { value: 'INVOICE', confidence: 'high' }, referenceIds: [{ value: ocrFlow.po.poNumber.replace(/0/g, 'O'), confidence: 'high' }], grandTotal: { value: '40', confidence: 'high' } };
+        const calls0 = ocrCalls;
+        const scanMail = deliver({ from: `Vendor <${ocrVendorEmail}>`, subject: 'Documents', body: 'Please see attached.', verified: true, attachments: [{ filename: 'scan0001.pdf', mimeType: 'application/pdf', size: 4096 }] });
+        await sync();
+        const scanSaved = await saved(scanMail);
+        check('ocr mail: the attachment is read and the invoice is attached to the PO it quotes', scanSaved?.document?.type === 'INVOICE' && scanSaved.document.via === 'ocr' && String(scanSaved.document.purchaseOrder) === String(ocrFlow.po._id) && scanSaved.category === 'INVOICE' && ocrCalls === calls0 + 1, { document: scanSaved?.document, category: scanSaved?.category, ocr: scanSaved?.ocr });
+        check('ocr mail: the Mailbox shows it was set via OCR', (await call('GET', `/mail/${scanSaved!._id}`, t.procurement)).body.document?.via === 'ocr');
+        ocrAnswer = { documentType: { value: 'INVOICE', confidence: 'medium' }, referenceIds: [{ value: ocrFlow.po.poNumber, confidence: 'medium' }] };
+        const unsure = deliver({ from: `Vendor <${ocrVendorEmail}>`, subject: 'Scan', body: 'Attached.', verified: true, attachments: [{ filename: 'scan0002.pdf', mimeType: 'application/pdf', size: 4096 }] });
+        await sync();
+        const unsureSaved = await saved(unsure);
+        const unsureView = (await call('GET', `/mail/${unsureSaved!._id}`, t.procurement)).body;
+        check('ocr mail: when OCR is not sure, nothing is set and what it read is shown for review', !unsureSaved?.document && unsureSaved?.ocr?.confidence === 'medium' && unsureView.ocr?.referenceIds?.[0] === ocrFlow.po.poNumber && unsureView.document === null, unsureView.ocr);
+        const before = ocrCalls;
+        await sync();
+        check('ocr mail: an email is read once only', ocrCalls === before);
+        const words = deliver({ from: `Vendor <${ocrVendorEmail}>`, subject: `Invoice for ${ocrFlow.po.poNumber}`, body: 'Attached.', verified: true, attachments: [{ filename: 'inv.pdf', mimeType: 'application/pdf', size: 4096 }] });
+        const callsBeforeWords = ocrCalls;
+        await sync();
+        check('ocr mail: when the subject already says it, no OCR is needed', (await saved(words))?.document?.type === 'INVOICE' && !(await saved(words))?.document?.via && ocrCalls === callsBeforeWords);
+        setOcrClient({ isConfigured: () => false, read: async () => ({}) });
       }
       setGeminiClient();
     }

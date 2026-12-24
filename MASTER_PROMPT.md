@@ -969,3 +969,15 @@ Add a **Send follow-up** button on the Journey card's current pending approval s
 3. Test sending one, the cooldown, and that it is gone after approval or rejection.
 
 Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 88: Precision OCR auto-fill (Gemini Vision)
+
+Add one shared Precision OCR auto-fill service using the existing Gemini setup, keeping changes minimal:
+- **What it reads:** documents (PDF, PNG, JPG) that are uploaded or arrive as a CC'd email attachment, so their fields are pre-filled and people only review them.
+- **Precision:** tell apart 0/O, 1/l/I, 5/S and 8/B. Keep decimals, quantities, rates, tax % and totals exact, along with ₹/INR/$, %, /, -, GSTIN, HSN/SAC codes and PR/PO/RFQ/GRN/invoice numbers. Handle English, Hindi, Marathi and mixed text without garbling names.
+- **Fields returned:** document type (PO, GRN, invoice, quote or other), category, reference IDs, vendor, date, line items (name, qty, rate, tax, amount), subtotal, tax and grand total, each with a confidence (high, medium or low).
+- **Mailbox and CC'd emails:** zero-cost subject and file-name rules first, then OCR on the attachment to set the document, the category and the matching PR/PO/RFQ. Save automatically only when confidence is high; otherwise leave it "Not set" for review.
+- **Manual upload forms (PO, GRN, invoice, RFQ files and quotes):** scan on upload and pre-fill the matching fields, all fully editable. Show an "Auto-filled via OCR" badge and highlight low-confidence fields.
+- **Safety:** never overwrite a field the user has edited, fail gracefully on errors or timeouts, and validate Gemini's JSON so malformed numbers or types never break the UI.
+
+Then typecheck, build and e2e, and commit and push to `main`.

@@ -189,10 +189,18 @@ function DocumentControl({ message, busy, run }: { message: MailMessage; busy: b
           <option value="NONE">Not a document</option>
         </select>
       </label>
-      {needsNumber && <input className="input input-sm" placeholder="For PO-…, PR-… or RFQ-…" value={number} onChange={(e) => setNumber(e.target.value)} aria-label="The order it belongs to" />}
+      {needsNumber && <input className="input input-sm" placeholder={message.ocr?.referenceIds[0] ?? 'For PO-…, PR-… or RFQ-…'} value={number} onChange={(e) => setNumber(e.target.value)} aria-label="The order it belongs to" />}
       <button className="btn btn-sm" disabled={busy || (needsNumber && !number.trim()) || (type === current && !needsNumber)}>
         Save document
       </button>
+      {message.document?.via === 'ocr' && <span className="ocr-badge">Auto-set via OCR</span>}
+      {message.ocr && !message.document?.via && (
+        <span className="muted small" title={message.ocr.filename}>
+          OCR read: {message.ocr.documentType} ({message.ocr.confidence}){message.ocr.documentNumber ? ` · No. ${message.ocr.documentNumber}` : ''}
+          {message.ocr.referenceIds.length ? ` · ${message.ocr.referenceIds.join(', ')}` : ''}
+          {message.ocr.confidence !== 'high' ? ' · not sure enough to set it: please check' : ''}
+        </span>
+      )}
     </form>
   );
 }

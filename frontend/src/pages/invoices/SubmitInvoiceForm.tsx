@@ -1,5 +1,6 @@
 import { FormEvent, useState } from 'react';
 import { FilePicker, uploadFiles } from '../../components/Files';
+import { OcrStatus, matchLines, useOcrAutofill } from '../../components/Ocr';
 import { toast } from '../../components/overlays';
 import { Link } from 'react-router-dom';
 import { invoiceApi, poApi } from '../../api/services';
@@ -36,11 +37,42 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
   const [copy, setCopy] = useState<File[]>([]);
 
   const po = pos.data?.find((p) => p._id === poId);
-  const lineFor = (id: string): Line => {
-    const poItem = po?.items.find((i) => i._id === id);
-    return lines[id] ?? { quantity: locked ? poItem?.openToInvoiceQty ?? 0 : 0, unitPrice: poItem?.unitPrice ?? 0, taxRate: poItem?.taxRate ?? 18 };
+  type Po = NonNullable<typeof po>;
+  const defaultsFor = (order: Po | undefined, id: string): Line => {
+    const poItem = order?.items.find((i) => i._id === id);
+    return { quantity: locked ? poItem?.openToInvoiceQty ?? 0 : 0, unitPrice: poItem?.unitPrice ?? 0, taxRate: poItem?.taxRate ?? 18 };
   };
-  const setLine = (id: string, patch: Partial<Line>) => setLines((l) => ({ ...l, [id]: { ...lineFor(id), ...patch } }));
+  const lineFor = (id: string): Line => lines[id] ?? defaultsFor(po, id);
+  const patchLine = (order: Po | undefined, id: string, patch: Partial<Line>) => setLines((l) => ({ ...l, [id]: { ...(l[id] ?? defaultsFor(order, id)), ...patch } }));
+  const ocr = useOcrAutofill();
+  /** A person's edit: OCR never changes that field afterwards */
+  const editLine = (id: string, patch: Partial<Line>) => {
+    for (const key of Object.keys(patch)) ocr.touch(`line:${id}:${key}`);
+    patchLine(po, id, patch);
+  };
+
+  /** The invoice copy is read on choosing it, and fills what the person has not typed */
+  const chooseCopy = async (files: File[]) => {
+    setCopy(files);
+    const r = await ocr.scan(files[0]);
+    if (!r) return;
+    let target = po;
+    const quoted = !locked ? pos.data?.find((p) => r.referenceIds.some((ref) => ref.value === p.poNumber)) : undefined;
+    const ref = quoted && r.referenceIds.find((x) => x.value === quoted.poNumber);
+    if (quoted && ref && quoted._id !== poId && ocr.fill('po', { value: quoted._id, confidence: ref.confidence }, (id) => { setPoId(id); setLines({}); })) target = quoted;
+    ocr.fill('invoiceNumber', r.documentNumber, setInvoiceNumber);
+    ocr.fill('invoiceDate', r.documentDate, setInvoiceDate);
+    ocr.fill('claimedTotal', r.grandTotal, (v) => setClaimedTotal(v));
+    if (!target) return;
+    const order = target;
+    matchLines(order.items, (i) => productName(i), r.lineItems).forEach((l, n) => {
+      if (!l) return;
+      const id = order.items[n]._id;
+      ocr.fill(`line:${id}:quantity`, l.quantity, (v) => patchLine(order, id, { quantity: v }));
+      ocr.fill(`line:${id}:unitPrice`, l.rate, (v) => patchLine(order, id, { unitPrice: v }));
+      ocr.fill(`line:${id}:taxRate`, l.taxPercent, (v) => patchLine(order, id, { taxRate: v }));
+    });
+  };
 
   const actual = po?.items.reduce((sum, i) => sum + lineFor(i._id).quantity * lineFor(i._id).unitPrice, 0) ?? 0;
   const tax = po?.items.reduce((sum, i) => sum + (lineFor(i._id).quantity * lineFor(i._id).unitPrice * lineFor(i._id).taxRate) / 100, 0) ?? 0;
@@ -82,7 +114,7 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
       ) : (
         <label>
           Purchase order
-          <select value={poId} onChange={(e) => { setPoId(e.target.value); setLines({}); }} required>
+          <select value={poId} className={ocr.mark('po')} title={ocr.title('po')} onChange={(e) => { ocr.touch('po'); setPoId(e.target.value); setLines({}); }} required>
             <option value="">{pos.loading ? 'Loading POs…' : 'Select PO…'}</option>
             {pos.data?.map((p) => (
               <option key={p._id} value={p._id}>
@@ -95,17 +127,22 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
       <div className="grid-2">
         <label>
           Invoice number
-          <input value={invoiceNumber} onChange={(e) => setInvoiceNumber(e.target.value)} required />
+          <input value={invoiceNumber} className={ocr.mark('invoiceNumber')} title={ocr.title('invoiceNumber')} onChange={(e) => { ocr.touch('invoiceNumber'); setInvoiceNumber(e.target.value); }} required />
         </label>
         <label>
           Invoice date
-          <input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)} required />
+          <input type="date" value={invoiceDate} className={ocr.mark('invoiceDate')} title={ocr.title('invoiceDate')} onChange={(e) => { ocr.touch('invoiceDate'); setInvoiceDate(e.target.value); }} required />
         </label>
         <label>
           Boxes / cartons on paperwork
           <input type="number" min={0} step={1} value={boxesOnPaperwork} onChange={(e) => setBoxesOnPaperwork(Number(e.target.value))} />
         </label>
       </div>
+      <label>
+        Invoice copy <span className="muted small">(choose it first: the form fills itself from it, and you can change anything)</span>
+        <FilePicker files={copy} onChange={(f) => void chooseCopy(f)} disabled={action.busy} />
+        <OcrStatus ocr={ocr} />
+      </label>
       {locked && pos.data && !po && <div className="alert alert-info">This purchase order has nothing left to invoice.</div>}
       {!locked && pos.data?.length === 0 && (
         <div className="alert alert-info">
@@ -146,13 +183,13 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
                     <td className="num">{i.quantity}</td>
                     <td className="num">{i.openToInvoiceQty ?? 0}</td>
                     <td>
-                      <input type="number" min={0} step="any" className="narrow" value={l.quantity} onChange={(e) => setLine(i._id, { quantity: Number(e.target.value) })} />
+                      <input type="number" min={0} step="any" className={`narrow ${ocr.mark(`line:${i._id}:quantity`) ?? ''}`} title={ocr.title(`line:${i._id}:quantity`)} value={l.quantity} onChange={(e) => editLine(i._id, { quantity: Number(e.target.value) })} />
                     </td>
                     <td>
-                      <input type="number" min={0} step="any" value={l.unitPrice} onChange={(e) => setLine(i._id, { unitPrice: Number(e.target.value) })} />
+                      <input type="number" min={0} step="any" className={ocr.mark(`line:${i._id}:unitPrice`)} title={ocr.title(`line:${i._id}:unitPrice`)} value={l.unitPrice} onChange={(e) => editLine(i._id, { unitPrice: Number(e.target.value) })} />
                     </td>
                     <td>
-                      <input type="number" min={0} className="narrow" value={l.taxRate} onChange={(e) => setLine(i._id, { taxRate: Number(e.target.value) })} />
+                      <input type="number" min={0} className={`narrow ${ocr.mark(`line:${i._id}:taxRate`) ?? ''}`} title={ocr.title(`line:${i._id}:taxRate`)} value={l.taxRate} onChange={(e) => editLine(i._id, { taxRate: Number(e.target.value) })} />
                     </td>
                     <td className="num">
                       <PriceBreakdown compact actual={lineActual} tax={lineTax} total={lineActual + lineTax} />
@@ -166,11 +203,7 @@ export function SubmitInvoiceForm({ onSubmitted, onCancel, purchaseOrderId }: { 
             <PriceBreakdown actual={actual} tax={tax} total={computed} />
             <label className="inline">
               Invoice total as printed
-              <input type="number" step="any" value={claimedTotal} placeholder={computed.toFixed(2)} onChange={(e) => setClaimedTotal(e.target.value === '' ? '' : Number(e.target.value))} />
-            </label>
-            <label className="inline">
-              Invoice copy
-              <FilePicker files={copy} onChange={setCopy} disabled={action.busy} />
+              <input type="number" step="any" value={claimedTotal} className={ocr.mark('claimedTotal')} title={ocr.title('claimedTotal')} placeholder={computed.toFixed(2)} onChange={(e) => { ocr.touch('claimedTotal'); setClaimedTotal(e.target.value === '' ? '' : Number(e.target.value)); }} />
             </label>
             <div className="spacer" />
             <button type="button" className="btn btn-ghost" onClick={onCancel}>

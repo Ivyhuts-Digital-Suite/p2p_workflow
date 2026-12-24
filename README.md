@@ -323,6 +323,10 @@ Gmail allows about 500 sent messages a day on a personal account, and 2,000 on W
   - **What is accepted:** PDF, PNG, JPG and WEBP up to **4 MB**, below Vercel's 4.5 MB request limit. Each file's first bytes are checked against its type.
   - **Opening files:** the record keeps the Drive file id and details, and files open through `<record>/files/<id>` with that record's own access rules. The Drive files themselves stay private.
   - **Without Drive connected,** an upload says so and suggests sharing a link instead.
+- **OCR auto-fill** (`backend/src/services/ocr.service.ts`, uses `GEMINI_API_KEY` / `GEMINI_MODEL`):
+  - **Forms:** choosing an invoice copy, a delivery challan or a vendor quotation reads it (`POST /api/ocr/scan`, nothing stored) and fills the fields nobody has typed in. Filled fields are marked, and low-confidence ones highlighted. Everything stays editable.
+  - **Mailbox:** a CC'd email whose subject and file names don't settle it gets its first PDF or image read once. Only a high-confidence type and reference number count, and the usual sender checks still apply. Otherwise the Mailbox shows what OCR found for review. At most 4 attachments are read a minute.
+  - **Checking:** Gemini's answer is checked before use (plain decimals, our reference formats, real dates, GSTIN, totals that add up), so a bad answer never reaches a form.
 
 **The email-driven workflow** (`backend/src/services/mailWorkflow.service.ts`) runs on each email the sync saves, never on Spam:
 - **Approval by reply.** The HOD's approval email says they can reply "Approved". That reply approves the PR as the HOD, with the same checks as the Approve button (their step, their department, segregation of duties, budget). Every one of these must hold:

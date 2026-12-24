@@ -12,6 +12,11 @@ import { loadSettings } from './integrations.service';
 import { resolveDocument } from './mailMatch.service';
 import { documentNumbers } from './mailParse';
 import { notifyRecord, notifyReplyRefused } from './notify.service';
+import { OCR_MIME_TYPES, OcrResult, ocrConfigured, readDocument } from './ocr.service';
+import { readDriveFile } from './driveStorage.service';
+import { accessTokenFor } from './integrations.service';
+import { gateway } from './googleGateway.service';
+import { MAX_UPLOAD_BYTES } from './fileUpload.service';
 
 /*
  * What incoming email does to the workflow, after it is saved and linked:
@@ -242,13 +247,15 @@ export interface DocumentDecision {
  *    reply's text) point to, or the link already made. Without a number, the only open PO of that vendor still waiting
  *    for this document. Two different POs, or none, and nothing is attached.
  */
-export async function decideDocument(message: EmailMessageDocument): Promise<DocumentDecision | null> {
+export async function decideDocument(message: EmailMessageDocument, hint?: OcrHint): Promise<DocumentDecision | null> {
   if (message.direction !== 'IN' || message.category === 'SPAM' || !message.senderVerified) return null;
   const files = message.attachments.filter(isDocumentFile);
   if (!files.length) return null;
   const sender = await senderOf(message.from.email);
   if (!sender.kind) return null;
-  const named = namedTypes(message.subject, files.map((f) => f.filename));
+  // What OCR read (when sure) stands in for words the subject and file names did not have
+  const fromWords = namedTypes(message.subject, files.map((f) => f.filename));
+  const named = fromWords.length || !hint?.type ? fromWords : [hint.type];
   // Each sender sends one kind: a vendor the invoice, the Store the GRN, other staff the PO
   const fits: Record<NonNullable<Sender['kind']>, DocumentType> = { VENDOR: 'INVOICE', STORE: 'GRN', INTERNAL: 'PO' };
   let type: DocumentType | undefined = named.length === 1 ? named[0] : named.find((t) => t === fits[sender.kind!]);
@@ -259,7 +266,7 @@ export async function decideDocument(message: EmailMessageDocument): Promise<Doc
   if (type === 'GRN' && sender.kind === 'VENDOR') return null;
   if (type === 'PO' && sender.kind !== 'INTERNAL') return null;
 
-  const texts = [message.subject, ...files.map((f) => f.filename), replyText(message.bodyText ?? '').slice(0, 5000)];
+  const texts = [message.subject, ...files.map((f) => f.filename), replyText(message.bodyText ?? '').slice(0, 5000), ...(hint?.texts ?? [])];
   const orders = await numberedOrders(texts);
   if (message.links?.purchaseOrder) orders.add(message.links.purchaseOrder.toString());
   let po: PurchaseOrderDocument | null = null;
@@ -309,11 +316,18 @@ export async function decideDocument(message: EmailMessageDocument): Promise<Doc
 export async function captureDocument(message: EmailMessageDocument): Promise<DocumentDecision | null> {
   if (message.document?.source === 'manual') return null;
   if (message.document?.purchaseOrder) return { type: message.document.type as DocumentType, purchaseOrder: message.document.purchaseOrder };
-  const decision = await decideDocument(message);
+  // Zero-cost first (subject, file names, numbers); only when that is not enough is the attachment read
+  let decision = await decideDocument(message);
+  let via: 'ocr' | undefined;
+  if (!decision) {
+    const hint = await ocrHint(message);
+    decision = hint ? await decideDocument(message, hint) : null;
+    if (decision) via = 'ocr';
+  }
   if (!decision) return null;
   const po = await PurchaseOrder.findById(decision.purchaseOrder).select('vendor rfq requisitions');
   if (!po) return null;
-  const set: Record<string, unknown> = { document: { type: decision.type, purchaseOrder: po._id, source: 'auto', at: new Date(), by: null } };
+  const set: Record<string, unknown> = { document: { type: decision.type, purchaseOrder: po._id, source: 'auto', at: new Date(), by: null, ...(via && { via }) } };
   // Only empty links are filled: anything already linked stays as it is
   const fill = { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null };
   for (const [field, value] of Object.entries(fill)) if (value && !message.links?.[field as keyof typeof fill]) set[`links.${field}`] = value;
@@ -322,6 +336,73 @@ export async function captureDocument(message: EmailMessageDocument): Promise<Do
   if (!done.modifiedCount) return null;
   await refreshDocumentSet(po._id);
   return decision;
+}
+
+// ---- OCR of an attachment, when the words were not enough ------------------------------------------------------
+
+export interface OcrHint {
+  type?: DocumentType;
+  texts: string[];
+}
+
+const OCR_TIMEOUT_MS = 12_000;
+/** At most this many attachments are read a minute, so a burst of mail cannot hold up the sync or run up costs */
+const OCR_PER_MINUTE = 4;
+let ocrWindow: number[] = [];
+const MIME_BY_EXT: Record<string, string> = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const OCR_CATEGORY: Partial<Record<string, IEmailMessage['category']>> = { INVOICE: 'INVOICE', GRN: 'DELIVERY', QUOTE: 'RFQ_QUOTE' };
+
+/**
+ * Reads an email's first PDF or image with OCR (once per email) and keeps what it found. Its type and our reference
+ * numbers count only when OCR is sure ("high"); the category is set too, unless a person set it by hand.
+ * Returns null on any failure: the email simply waits for a person, as before.
+ */
+export async function ocrHint(message: EmailMessageDocument): Promise<OcrHint | null> {
+  if (message.direction !== 'IN' || message.category === 'SPAM' || !message.senderVerified || message.ocrAt) return null;
+  if (message.senderType !== 'VENDOR' && message.senderType !== 'INTERNAL') return null;
+  if (!ocrConfigured()) return null;
+  const file = message.attachments.find((a) => {
+    const mime = OCR_MIME_TYPES.includes(a.mimeType) ? a.mimeType : MIME_BY_EXT[a.filename.split('.').pop()?.toLowerCase() ?? ''];
+    return !!mime && a.size <= MAX_UPLOAD_BYTES && (!!a.driveFileId || !!a.gmailAttachmentId);
+  });
+  if (!file) return null;
+  const now = Date.now();
+  ocrWindow = ocrWindow.filter((t) => now - t < 60_000);
+  if (ocrWindow.length >= OCR_PER_MINUTE) return null;
+  ocrWindow.push(now);
+  // Claimed first, so the same email is never read twice, even by two syncs at once
+  const claimed = await EmailMessage.updateOne({ _id: message._id, ocrAt: { $exists: false } }, { $set: { ocrAt: new Date() } });
+  if (!claimed.modifiedCount) return null;
+  let result: OcrResult;
+  try {
+    const data = file.driveFileId ? (await readDriveFile(file.driveFileId)).data : await gateway().getAttachment(await accessTokenFor('gmail'), message.gmailId!, file.gmailAttachmentId!);
+    const mime = OCR_MIME_TYPES.includes(file.mimeType) ? file.mimeType : MIME_BY_EXT[file.filename.split('.').pop()!.toLowerCase()];
+    result = await readDocument(data, mime, OCR_TIMEOUT_MS);
+  } catch (err) {
+    console.warn(`[mail] attachment not read (${(err as Error).message.startsWith('ocr_') ? (err as Error).message : (err as Error).name})`);
+    return null;
+  }
+  const sure = result.documentType.confidence === 'high';
+  const refs = result.referenceIds.filter((r) => r.confidence === 'high').map((r) => r.value);
+  const set: Record<string, unknown> = {
+    ocr: {
+      documentType: result.documentType.value,
+      confidence: result.documentType.confidence,
+      documentNumber: result.documentNumber.value,
+      referenceIds: result.referenceIds.map((r) => r.value),
+      vendorName: result.vendorName.value,
+      grandTotal: result.grandTotal.value,
+      filename: file.filename,
+      at: new Date(),
+    },
+  };
+  const category = sure ? OCR_CATEGORY[result.documentType.value] : undefined;
+  // The document itself is better evidence than the email's words, but a person's choice stands
+  if (category && message.category !== category && message.categorySource !== 'manual') Object.assign(set, { category, categorySource: 'gemini' });
+  await EmailMessage.updateOne({ _id: message._id }, { $set: set });
+  if (set.category) message.category = category!;
+  const type = sure && (DOCUMENT_TYPES as readonly string[]).includes(result.documentType.value) ? (result.documentType.value as DocumentType) : undefined;
+  return type || refs.length ? { type, texts: refs } : null;
 }
 
 /** Sets a document by hand (Procurement or Finance): a type and the PO, or NONE to say the email is not one. */

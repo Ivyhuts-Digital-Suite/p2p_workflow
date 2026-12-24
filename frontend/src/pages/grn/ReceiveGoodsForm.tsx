@@ -1,6 +1,7 @@
 import { ChangeEvent, FormEvent, useState } from 'react';
 import { toast } from '../../components/overlays';
 import { FilePicker, uploadFiles } from '../../components/Files';
+import { OcrStatus, matchLines, useOcrAutofill } from '../../components/Ocr';
 import { grnApi } from '../../api/services';
 import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
@@ -77,6 +78,21 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
 
   const lineFor = (id: string): LineInput => lines[id] ?? EMPTY_LINE;
   const setLine = (id: string, patch: Partial<LineInput>) => setLines((l) => ({ ...l, [id]: { ...lineFor(id), ...patch } }));
+  const ocr = useOcrAutofill();
+  /** The challan is read on choosing it: the quantities it shows fill the lines nobody has edited (all stay editable) */
+  const chooseDocs = async (files: File[]) => {
+    setGrnDocs(files);
+    const added = files.find((f) => !grnDocs.includes(f));
+    const r = await ocr.scan(added);
+    if (!r) return;
+    matchLines(goodsLines, (i) => productName(i), r.lineItems).forEach((l, n) => {
+      const id = goodsLines[n]._id;
+      if (l) ocr.fill(`line:${id}:receivedQty`, l.quantity, (qty) => setLines((all) => {
+        const cur = all[id] ?? EMPTY_LINE;
+        return { ...all, [id]: { ...cur, receivedQty: qty, acceptedQty: cur.qualityStatus === 'PASSED' ? qty : Math.min(cur.acceptedQty, qty) } };
+      }));
+    });
+  };
   const boxMismatch = boxesExpected !== boxesCounted;
 
   const addPhotos = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -210,9 +226,11 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
                     type="number"
                     min={0}
                     step="any"
-                    className="narrow"
+                    className={`narrow ${ocr.mark(`line:${i._id}:receivedQty`) ?? ''}`}
+                    title={ocr.title(`line:${i._id}:receivedQty`)}
                     value={l.receivedQty}
                     onChange={(e) => {
+                      ocr.touch(`line:${i._id}:receivedQty`);
                       const qty = Number(e.target.value);
                       setLine(i._id, { receivedQty: qty, acceptedQty: l.qualityStatus === 'PASSED' ? qty : Math.min(l.acceptedQty, qty) });
                     }}
@@ -289,7 +307,8 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
       {photoError && <div className="alert alert-error">{photoError}</div>}
       <label>
         Delivery challan or signed GRN (document)
-        <FilePicker files={grnDocs} onChange={setGrnDocs} multiple disabled={action.busy} label="Choose files" />
+        <FilePicker files={grnDocs} onChange={(f) => void chooseDocs(f)} multiple disabled={action.busy} label="Choose files" />
+        <OcrStatus ocr={ocr} />
       </label>
       {photos.length > 0 && (
         <div className="photo-thumbs">

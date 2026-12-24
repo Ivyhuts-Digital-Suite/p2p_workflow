@@ -93,6 +93,34 @@ export interface Approval {
   remarks?: string;
 }
 
+export type OcrConfidence = 'high' | 'medium' | 'low';
+export interface OcrField<T> {
+  value: T;
+  confidence: OcrConfidence;
+}
+export interface OcrLine {
+  name: OcrField<string>;
+  hsn: OcrField<string | null>;
+  quantity: OcrField<number | null>;
+  rate: OcrField<number | null>;
+  taxPercent: OcrField<number | null>;
+  amount: OcrField<number | null>;
+}
+/** What OCR read from a document, each field with a confidence */
+export interface OcrResult {
+  documentType: OcrField<'PO' | 'GRN' | 'INVOICE' | 'QUOTE' | 'OTHER'>;
+  documentNumber: OcrField<string | null>;
+  referenceIds: OcrField<string>[];
+  vendorName: OcrField<string | null>;
+  gstin: OcrField<string | null>;
+  documentDate: OcrField<string | null>;
+  currency: OcrField<string | null>;
+  lineItems: OcrLine[];
+  subtotal: OcrField<number | null>;
+  tax: OcrField<number | null>;
+  grandTotal: OcrField<number | null>;
+}
+
 export interface JourneyStep {
   group?: string;
   label: string;
@@ -679,7 +707,9 @@ export interface MailSummary {
   sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | 'SKIPPED' | null;
   audienceLabel: string | null;
   /** The PO, GRN or invoice document it carries (NONE: a person said it is not one) */
-  document: { type: MailDocumentType | 'NONE'; source: 'auto' | 'manual'; purchaseOrder: string | null } | null;
+  document: { type: MailDocumentType | 'NONE'; source: 'auto' | 'manual'; via?: 'ocr' | null; purchaseOrder: string | null } | null;
+  /** What OCR read from its first document, when the subject and file names were not enough */
+  ocr?: { documentType: string; confidence: 'high' | 'medium' | 'low'; documentNumber: string | null; referenceIds: string[]; vendorName: string | null; grandTotal: number | null; filename: string } | null;
   /** What a reply did: an emailed "Approved" applied to its requisition, or why not */
   workflowAction: { kind?: 'PR_APPROVAL' | 'PR_REJECTION'; result: 'APPLIED' | 'REFUSED'; detail: string } | null;
 }

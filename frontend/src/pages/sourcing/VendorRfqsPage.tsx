@@ -1,7 +1,9 @@
 import { FormEvent, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { sourcingApi, vendorApi } from '../../api/services';
-import { FileLinks, RecordFiles } from '../../components/Files';
+import { FileLinks, FilePicker, RecordFiles, uploadFiles } from '../../components/Files';
+import { OcrStatus, matchLines, useOcrAutofill } from '../../components/Ocr';
+import { toast } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Card, Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAction, useApi } from '../../hooks/useApi';
@@ -32,6 +34,21 @@ function BidForm({ rfq, vendor }: { rfq: Rfq; vendor: Vendor | null }) {
   const [taxRates, setTaxRates] = useState<Record<string, number>>({});
   const [deliveryDays, setDeliveryDays] = useState(14);
   const action = useAction(mine.reload);
+  // The quotation document: read on choosing it to fill the prices, and attached to the bid once it is saved
+  const [quote, setQuote] = useState<File[]>([]);
+  const ocr = useOcrAutofill();
+  const chooseQuote = async (files: File[]) => {
+    setQuote(files);
+    const r = await ocr.scan(files[0]);
+    if (!r) return;
+    matchLines(rfq.items, (i) => productName(i), r.lineItems).forEach((l, n) => {
+      const id = rfq.items[n]._id;
+      if (!l) return;
+      ocr.fill(`price:${id}`, l.rate, (v) => setPrices((p) => ({ ...p, [id]: v })));
+      // Only a GST rate the form offers
+      if (l.taxPercent.value !== null && GST_RATES.includes(l.taxPercent.value)) ocr.fill(`tax:${id}`, l.taxPercent, (v) => setTaxRates((t) => ({ ...t, [id]: v as number })));
+    });
+  };
 
   const isOpen = rfq.status === 'PUBLISHED' && new Date(rfq.closeAt) > new Date();
   const block = isOpen ? licenceBlock(rfq, vendor) : null;
@@ -45,14 +62,15 @@ function BidForm({ rfq, vendor }: { rfq: Rfq; vendor: Vendor | null }) {
 
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
-    void action.run(
-      () =>
-        sourcingApi.submitBid(rfq._id, {
-          items: rfq.items.map((i) => ({ rfqItemId: i._id, unitPrice: priceFor(i._id), taxRate: taxFor(i._id) })),
-          deliveryDays,
-        }),
-      existing ? 'Bid revised' : 'Bid submitted',
-    );
+    void action.run(async () => {
+      const bid = await sourcingApi.submitBid(rfq._id, {
+        items: rfq.items.map((i) => ({ rfqItemId: i._id, unitPrice: priceFor(i._id), taxRate: taxFor(i._id) })),
+        deliveryDays,
+      });
+      const failed = await uploadFiles(`/sourcing/bids/${bid._id}/files`, quote);
+      if (failed.length) toast(`The bid was saved, but the quotation was not attached: ${failed.join('; ')}. Attach it below.`, 'info');
+      setQuote([]);
+    }, existing ? 'Bid revised' : 'Bid submitted');
   };
 
   return (
@@ -111,11 +129,16 @@ function BidForm({ rfq, vendor }: { rfq: Rfq; vendor: Vendor | null }) {
                     step="any"
                     disabled={!isOpen || !!block}
                     value={priceFor(item._id)}
-                    onChange={(e) => setPrices((p) => ({ ...p, [item._id]: Number(e.target.value) }))}
+                    className={ocr.mark(`price:${item._id}`)}
+                    title={ocr.title(`price:${item._id}`)}
+                    onChange={(e) => {
+                      ocr.touch(`price:${item._id}`);
+                      setPrices((p) => ({ ...p, [item._id]: Number(e.target.value) }));
+                    }}
                   />
                 </td>
                 <td>
-                  <select disabled={!isOpen || !!block} value={taxFor(item._id)} onChange={(e) => setTaxRates((r) => ({ ...r, [item._id]: Number(e.target.value) }))}>
+                  <select disabled={!isOpen || !!block} value={taxFor(item._id)} className={ocr.mark(`tax:${item._id}`)} title={ocr.title(`tax:${item._id}`)} onChange={(e) => { ocr.touch(`tax:${item._id}`); setTaxRates((r) => ({ ...r, [item._id]: Number(e.target.value) })); }}>
                     {GST_RATES.map((r) => (
                       <option key={r} value={r}>
                         {r}%
@@ -133,6 +156,11 @@ function BidForm({ rfq, vendor }: { rfq: Rfq; vendor: Vendor | null }) {
       </table>
       {isOpen && (
         <div className="form-footer">
+          <label className="inline">
+            Your quotation (optional, fills the prices)
+            <FilePicker files={quote} onChange={(f) => void chooseQuote(f)} disabled={action.busy || !!block} />
+            <OcrStatus ocr={ocr} />
+          </label>
           <label className="inline">
             Delivery (days)
             <input type="number" min={0} className="narrow" value={deliveryDays} disabled={!!block} onChange={(e) => setDeliveryDays(Number(e.target.value))} />

@@ -1,4 +1,5 @@
 import type {
+  OcrResult,
   StoredFile,
   DocumentReviewRow,
   MailDocumentType,
@@ -59,6 +60,12 @@ export const filesApi = {
   upload: <T = { files: StoredFile[] }>(path: string, file: File) =>
     data<T>(api.post(path, file, { headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }, timeout: 60_000 })),
   fetch: (path: string) => api.get<Blob>(path, { responseType: 'blob' }).then((r) => r.data),
+};
+
+/** Reads a PDF or image (nothing is stored) to pre-fill a form */
+export const ocrApi = {
+  scan: (file: File) =>
+    data<OcrResult>(api.post('/ocr/scan', file, { headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }, timeout: 45_000 })),
 };
 
 /** Files chosen in the send dialog, for a vendor-facing action's email. The server checks each belongs to the record. */

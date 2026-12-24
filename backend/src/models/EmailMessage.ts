@@ -29,6 +29,20 @@ export interface ICapturedDocument {
   source: 'auto' | 'manual';
   at: Date;
   by?: Types.ObjectId | null;
+  /** Set when the type or the PO came from reading the attachment (OCR), not only the subject and file names */
+  via?: 'ocr';
+}
+
+/** What reading an attachment (OCR) found, kept for review. The full result is not stored. */
+export interface IOcrSummary {
+  documentType: string;
+  confidence: 'high' | 'medium' | 'low';
+  documentNumber?: string | null;
+  referenceIds: string[];
+  vendorName?: string | null;
+  grandTotal?: number | null;
+  filename: string;
+  at: Date;
 }
 
 /** What a reply did to the workflow: an approver's "Approved" applied, or why it was not. */
@@ -125,6 +139,9 @@ export interface IEmailMessage {
   readBy: Types.ObjectId[];
   /** Incoming only: the PO, GRN or invoice document this email carries */
   document?: ICapturedDocument;
+  /** Incoming only: what OCR read from its first document, once (ocrAt stops it being read again) */
+  ocr?: IOcrSummary;
+  ocrAt?: Date;
   /** Incoming only: a reply that approved a requisition (or was refused) */
   workflowAction?: IWorkflowAction;
 
@@ -233,11 +250,29 @@ const emailMessageSchema = new Schema<IEmailMessage>(
           source: { type: String, enum: ['auto', 'manual'], required: true },
           at: { type: Date, required: true },
           by: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+          via: { type: String, enum: ['ocr'] },
         },
         { _id: false },
       ),
       default: undefined,
     },
+    ocr: {
+      type: new Schema<IOcrSummary>(
+        {
+          documentType: String,
+          confidence: { type: String, enum: ['high', 'medium', 'low'] },
+          documentNumber: String,
+          referenceIds: { type: [String], default: [] },
+          vendorName: String,
+          grandTotal: Number,
+          filename: String,
+          at: Date,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    ocrAt: Date,
     workflowAction: {
       type: new Schema<IWorkflowAction>(
         {

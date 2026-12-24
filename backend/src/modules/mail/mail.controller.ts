@@ -79,8 +79,9 @@ function summaryView(message: EmailMessageDocument, user: AuthUser) {
     sendStatus: message.sendStatus ?? null,
     audienceLabel: message.audienceLabel ?? null,
     // The PO, GRN or invoice document it carries, and what a reply did (an emailed approval)
-    document: message.document ? { type: message.document.type, source: message.document.source, purchaseOrder: message.document.purchaseOrder?.toString() ?? null } : null,
-    workflowAction: message.workflowAction ? { result: message.workflowAction.result, detail: message.workflowAction.detail } : null,
+    document: message.document ? { type: message.document.type, source: message.document.source, via: message.document.via ?? null, purchaseOrder: message.document.purchaseOrder?.toString() ?? null } : null,
+    workflowAction: message.workflowAction ? { kind: message.workflowAction.kind, result: message.workflowAction.result, detail: message.workflowAction.detail } : null,
+    ocr: message.ocr ? { documentType: message.ocr.documentType, confidence: message.ocr.confidence, documentNumber: message.ocr.documentNumber ?? null, referenceIds: message.ocr.referenceIds, vendorName: message.ocr.vendorName ?? null, grandTotal: message.ocr.grandTotal ?? null, filename: message.ocr.filename } : null,
   };
 }
 
