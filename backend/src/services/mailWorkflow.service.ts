@@ -338,8 +338,6 @@ export async function captureDocument(message: EmailMessageDocument): Promise<Do
   const done = await EmailMessage.updateOne({ _id: message._id, $or: [{ document: { $exists: false } }, { document: null }] }, { $set: set, $pull: { suggestions: { id: po._id } } });
   if (!done.modifiedCount) return null;
   await refreshDocumentSet(po._id);
-  // An invoice is read once, so the card completes its Invoice step only when it matches the PO
-  if (decision.type === 'INVOICE' && !message.ocrAt) await ocrHint(message).catch(() => null);
   return decision;
 }
 
@@ -354,23 +352,36 @@ const OCR_TIMEOUT_MS = 12_000;
 /** At most this many attachments are read a minute, so a burst of mail cannot hold up the sync or run up costs */
 const OCR_PER_MINUTE = 4;
 let ocrWindow: number[] = [];
+/** Clears the per-minute count (tests read many attachments back to back) */
+export function resetOcrRateLimit() {
+  ocrWindow = [];
+}
+/** A failed read is tried at most this many times in all */
+export const OCR_MAX_ATTEMPTS = 3;
+/** A read is not started with less time than this left before a deadline */
+const OCR_MIN_READ_MS = 6_000;
 const MIME_BY_EXT: Record<string, string> = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
 const OCR_CATEGORY: Partial<Record<string, IEmailMessage['category']>> = { INVOICE: 'INVOICE', GRN: 'DELIVERY', QUOTE: 'RFQ_QUOTE' };
 
 /**
  * Reads an email's first PDF or image with OCR (once per email) and keeps what it found. Its type and our reference
  * numbers count only when OCR is sure ("high"); the category is set too, unless a person set it by hand.
- * Returns null on any failure: the email simply waits for a person, as before.
+ * Returns null on any failure: the email simply waits for a person, as before. A failed read is tried again later
+ * (at most OCR_MAX_ATTEMPTS in all) and its reason kept; a file over the size limit is not tried, only noted.
+ * With a deadline it starts only if a whole read fits, and never waits past it.
  */
-export async function ocrHint(message: EmailMessageDocument): Promise<OcrHint | null> {
+export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: number } = {}): Promise<OcrHint | null> {
   if (message.direction !== 'IN' || message.category === 'SPAM' || !message.senderVerified || message.ocrAt) return null;
   if (message.senderType !== 'VENDOR' && message.senderType !== 'INTERNAL') return null;
-  if (!ocrConfigured()) return null;
-  const file = message.attachments.find((a) => {
-    const mime = OCR_MIME_TYPES.includes(a.mimeType) ? a.mimeType : MIME_BY_EXT[a.filename.split('.').pop()?.toLowerCase() ?? ''];
-    return !!mime && a.size <= MAX_UPLOAD_BYTES && (!!a.driveFileId || !!a.gmailAttachmentId);
-  });
+  if ((message.ocrAttempts ?? 0) >= OCR_MAX_ATTEMPTS || !ocrConfigured()) return null;
+  const file = pickOcrAttachment(message);
   if (!file) return null;
+  if (file === 'too_large') {
+    await EmailMessage.updateOne({ _id: message._id, ocrAt: { $exists: false } }, { $set: { ocrAt: new Date(), ocrError: 'too_large' } });
+    return null;
+  }
+  const timeoutMs = opts.deadline === undefined ? OCR_TIMEOUT_MS : Math.min(OCR_TIMEOUT_MS, opts.deadline - Date.now() - 500);
+  if (timeoutMs < OCR_MIN_READ_MS) return null;
   const now = Date.now();
   ocrWindow = ocrWindow.filter((t) => now - t < 60_000);
   if (ocrWindow.length >= OCR_PER_MINUTE) return null;
@@ -379,12 +390,23 @@ export async function ocrHint(message: EmailMessageDocument): Promise<OcrHint | 
   const claimed = await EmailMessage.updateOne({ _id: message._id, ocrAt: { $exists: false } }, { $set: { ocrAt: new Date() } });
   if (!claimed.modifiedCount) return null;
   let result: OcrResult;
+  let stage: 'download_failed' | 'read' = 'download_failed';
   try {
     const data = file.driveFileId ? (await readDriveFile(file.driveFileId)).data : await gateway().getAttachment(await accessTokenFor('gmail'), message.gmailId!, file.gmailAttachmentId!);
+    stage = 'read';
     const mime = OCR_MIME_TYPES.includes(file.mimeType) ? file.mimeType : MIME_BY_EXT[file.filename.split('.').pop()!.toLowerCase()];
-    result = await readDocument(data, mime, OCR_TIMEOUT_MS);
+    result = await readDocument(data, mime, timeoutMs);
   } catch (err) {
-    console.warn(`[mail] attachment not read (${(err as Error).message.startsWith('ocr_') ? (err as Error).message : (err as Error).name})`);
+    const e = err as { message?: string; code?: string; name?: string };
+    const reason = stage === 'download_failed' ? 'download_failed' : e.code === 'ECONNABORTED' || /timeout/i.test(e.message ?? '') ? 'timeout' : 'ocr_failed';
+    console.warn(`[mail] attachment not read (${reason})`);
+    // Released for another try unless that was the last one; the reason is kept for the card either way
+    const attempts = (message.ocrAttempts ?? 0) + 1;
+    message.ocrAttempts = attempts;
+    await EmailMessage.updateOne(
+      { _id: message._id },
+      { $set: { ocrAttempts: attempts, ocrError: reason }, ...(attempts < OCR_MAX_ATTEMPTS && { $unset: { ocrAt: '' } }) },
+    );
     return null;
   }
   const sure = result.documentType.confidence === 'high';
@@ -404,13 +426,52 @@ export async function ocrHint(message: EmailMessageDocument): Promise<OcrHint | 
   const category = sure ? OCR_CATEGORY[result.documentType.value] : undefined;
   // The document itself is better evidence than the email's words, but a person's choice stands
   if (category && message.category !== category && message.categorySource !== 'manual') Object.assign(set, { category, categorySource: 'gemini' });
-  await EmailMessage.updateOne({ _id: message._id }, { $set: set });
+  await EmailMessage.updateOne({ _id: message._id }, { $set: set, $unset: { ocrError: '' } });
   if (set.category) message.category = category!;
   const type = sure && (DOCUMENT_TYPES as readonly string[]).includes(result.documentType.value) ? (result.documentType.value as DocumentType) : undefined;
   return type || refs.length ? { type, texts: refs } : null;
 }
 
 const RECHECK_DAYS = 30;
+
+/**
+ * The attachment to read: one named as an invoice ("invoice", "inv") first, else the largest readable PDF or image
+ * under the size limit. "too_large" when the only readable files are over it; null when there is none at all.
+ */
+function pickOcrAttachment(message: EmailMessageDocument) {
+  const readable = message.attachments.filter((a) => {
+    const mime = OCR_MIME_TYPES.includes(a.mimeType) ? a.mimeType : MIME_BY_EXT[a.filename.split('.').pop()?.toLowerCase() ?? ''];
+    return !!mime && (!!a.driveFileId || !!a.gmailAttachmentId);
+  });
+  const fits = readable.filter((a) => a.size <= MAX_UPLOAD_BYTES).sort((x, y) => y.size - x.size);
+  if (!fits.length) return readable.length ? ('too_large' as const) : null;
+  return fits.find((a) => /inv/i.test(a.filename)) ?? fits[0];
+}
+
+/**
+ * Invoices emailed in and linked to a PO, from the last 30 days, that OCR has not read yet (or failed fewer than
+ * three times): read newest first, a few per sync, only while a whole read still fits before the deadline.
+ */
+export async function backfillInvoiceOcr(opts: { limit: number; deadline: number }): Promise<number> {
+  if (!ocrConfigured()) return 0;
+  const waiting = await EmailMessage.find({
+    direction: 'IN',
+    'document.type': 'INVOICE',
+    'document.purchaseOrder': { $ne: null },
+    ocr: { $exists: false },
+    ocrAt: { $exists: false },
+    $or: [{ ocrAttempts: { $exists: false } }, { ocrAttempts: { $lt: OCR_MAX_ATTEMPTS } }],
+    receivedAt: { $gte: new Date(Date.now() - RECHECK_DAYS * 24 * 3600_000) },
+  })
+    .sort({ receivedAt: -1 })
+    .limit(opts.limit);
+  let read = 0;
+  for (const message of waiting) {
+    if (opts.deadline - Date.now() < OCR_MIN_READ_MS + 500) break;
+    if (await ocrHint(message, { deadline: opts.deadline }).catch(() => null)) read++;
+  }
+  return read;
+}
 
 /**
  * Emails whose document could not be placed because their PR or RFQ had no PO yet (a PO emailed before the award was

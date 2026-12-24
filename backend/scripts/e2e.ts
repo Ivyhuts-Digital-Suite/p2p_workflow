@@ -2708,7 +2708,7 @@ async function main() {
         const scanMail = deliver({ from: `Vendor <${ocrVendorEmail}>`, subject: 'Documents', body: 'Please see attached.', verified: true, attachments: [{ filename: 'scan0001.pdf', mimeType: 'application/pdf', size: 4096 }] });
         await sync();
         const scanSaved = await saved(scanMail);
-        check('ocr mail: the attachment is read and the invoice is attached to the PO it quotes', scanSaved?.document?.type === 'INVOICE' && scanSaved.document.via === 'ocr' && String(scanSaved.document.purchaseOrder) === String(ocrFlow.po._id) && scanSaved.category === 'INVOICE' && ocrCalls === calls0 + 1, { document: scanSaved?.document, category: scanSaved?.category, ocr: scanSaved?.ocr });
+        check('ocr mail: the attachment is read and the invoice is attached to the PO it quotes', scanSaved?.document?.type === 'INVOICE' && scanSaved.document.via === 'ocr' && String(scanSaved.document.purchaseOrder) === String(ocrFlow.po._id) && scanSaved.category === 'INVOICE' && ocrCalls > calls0 && scanSaved.ocr?.filename === 'scan0001.pdf', { document: scanSaved?.document, category: scanSaved?.category, ocr: scanSaved?.ocr });
         check('ocr mail: the Mailbox shows it was set via OCR', (await call('GET', `/mail/${scanSaved!._id}`, t.procurement)).body.document?.via === 'ocr');
         ocrAnswer = { documentType: { value: 'INVOICE', confidence: 'medium' }, referenceIds: [{ value: ocrFlow.po.poNumber, confidence: 'medium' }] };
         const unsure = deliver({ from: `Vendor <${ocrVendorEmail}>`, subject: 'Scan', body: 'Attached.', verified: true, attachments: [{ filename: 'scan0002.pdf', mimeType: 'application/pdf', size: 4096 }] });
@@ -2726,6 +2726,65 @@ async function main() {
         check('ocr mail: when the subject already says it, OCR is not needed to place it, only read once to check it', (await saved(words))?.document?.type === 'INVOICE' && !(await saved(words))?.document?.via && ocrCalls === callsBeforeWords + 1 && !!(await saved(words))?.ocr);
         const ocrCard = (await call('GET', `/requisitions/${ocrFlow.pr._id}/journey`, t.procurement)).body.steps.find((st: any) => st.label === 'Invoice');
         check('ocr mail: the invoice read and verified completes the card\u2019s Invoice step', ocrCard?.state === 'done' && ocrCard.status === 'Invoice received via email' && !!ocrCard.invoiceEmailAt, ocrCard);
+        // Phase 95: failed reads are retried (three in all), the right file is read, big files are noted, and the backfill keeps to time
+        const { backfillInvoiceOcr, resetOcrRateLimit } = await import('../src/services/mailWorkflow.service');
+        const backfill = (limit: number, ms: number) => {
+          resetOcrRateLimit();
+          return backfillInvoiceOcr({ limit, deadline: Date.now() + ms });
+        };
+        const invoiceMail = async (po: any, attachments: { filename: string; mimeType: string; size: number }[]) => {
+          ocrOn = false;
+          const id = deliver({ from: `Vendor <${ocrVendorEmail}>`, subject: `Invoice for ${po.poNumber}`, body: 'Attached.', verified: true, attachments });
+          await sync();
+          ocrOn = true;
+          await sleep(15);
+          return id;
+        };
+        const noteFor = async (prId: string) => (await call('GET', `/requisitions/${prId}/journey`, t.procurement)).body.steps.find((st: any) => st.label === 'Invoice')?.invoiceEmailNote ?? '';
+        const retryFlow = await acceptedPo('OCR retry swabs', 'GOODS', 1, 30);
+        const retryMail = await invoiceMail(retryFlow.po, [{ filename: 'inv-301.pdf', mimeType: 'application/pdf', size: 4096 }]);
+        check('ocr retry: an invoice filed while OCR is off waits, unread', (await saved(retryMail))?.document?.type === 'INVOICE' && !(await saved(retryMail))?.ocrAt);
+        ocrFails = true;
+        await backfill(5, 20_000);
+        const failedOnce = await saved(retryMail);
+        check('ocr retry: a failed read is released for another try, with its reason', failedOnce?.ocrAttempts === 1 && failedOnce.ocrError === 'ocr_failed' && !failedOnce.ocrAt, { attempts: failedOnce?.ocrAttempts, error: failedOnce?.ocrError, at: failedOnce?.ocrAt });
+        check('ocr retry: the card says why, and that it will try again', /^Needs review: the invoice could not be read, trying again$/.test(await noteFor(retryFlow.pr._id)), await noteFor(retryFlow.pr._id));
+        await backfill(5, 20_000);
+        await backfill(5, 20_000);
+        const callsAfterThree = ocrCalls;
+        await backfill(5, 20_000);
+        const failedThrice = await saved(retryMail);
+        check('ocr retry: after three failed reads it stops trying', failedThrice?.ocrAttempts === 3 && !!failedThrice.ocrAt && ocrCalls === callsAfterThree, { attempts: failedThrice?.ocrAttempts });
+        check('ocr retry: the card gives the reason, without "trying again"', (await noteFor(retryFlow.pr._id)) === 'Needs review: the invoice could not be read', await noteFor(retryFlow.pr._id));
+        ocrFails = false;
+
+        const bigFlow = await acceptedPo('OCR big scan', 'GOODS', 1, 30);
+        const bigMail = await invoiceMail(bigFlow.po, [{ filename: 'invoice-scan.pdf', mimeType: 'application/pdf', size: 5 * 1024 * 1024 }]);
+        const callsBeforeBig = ocrCalls;
+        await backfill(5, 20_000);
+        const bigSaved = await saved(bigMail);
+        check('ocr size: a file over 4 MB is not read, only noted', bigSaved?.ocrError === 'too_large' && !!bigSaved.ocrAt && !bigSaved.ocr && ocrCalls === callsBeforeBig, { error: bigSaved?.ocrError });
+        check('ocr size: the card says "Needs review: file too large"', (await noteFor(bigFlow.pr._id)) === 'Needs review: file too large to read (over 4 MB)', await noteFor(bigFlow.pr._id));
+
+        const named = await invoiceMail(ocrFlow.po, [{ filename: 'cover-letter.pdf', mimeType: 'application/pdf', size: 9000 }, { filename: 'Invoice_77.pdf', mimeType: 'application/pdf', size: 2000 }, { filename: 'huge.pdf', mimeType: 'application/pdf', size: 5 * 1024 * 1024 }]);
+        const unnamed = await invoiceMail(ocrFlow.po, [{ filename: 'a.pdf', mimeType: 'application/pdf', size: 1000 }, { filename: 'b.png', mimeType: 'image/png', size: 3000 }]);
+        await backfill(5, 20_000);
+        check('ocr choice: the file named as an invoice is read, not the cover letter', (await saved(named))?.ocr?.filename === 'Invoice_77.pdf', (await saved(named))?.ocr);
+        check('ocr choice: otherwise the largest readable file under 4 MB', (await saved(unnamed))?.ocr?.filename === 'b.png', (await saved(unnamed))?.ocr);
+
+        // Time-safe backfill: newest first, a few at a time, and never starting a read that would not fit
+        await EmailMessage.updateMany({ direction: 'IN', 'document.type': 'INVOICE', ocrAt: { $exists: false } }, { $set: { ocrAt: new Date() } });
+        const oldest = await invoiceMail(ocrFlow.po, [{ filename: 'inv-a.pdf', mimeType: 'application/pdf', size: 1000 }]);
+        const middle = await invoiceMail(ocrFlow.po, [{ filename: 'inv-b.pdf', mimeType: 'application/pdf', size: 1000 }]);
+        const newest = await invoiceMail(ocrFlow.po, [{ filename: 'inv-c.pdf', mimeType: 'application/pdf', size: 1000 }]);
+        const callsBeforeShort = ocrCalls;
+        check('ocr backfill: with too little time left no read is started', (await backfill(5, 3000)) === 0 && ocrCalls === callsBeforeShort);
+        await backfill(2, 20_000);
+        check('ocr backfill: at most the batch size, newest first', !!(await saved(newest))?.ocr && !!(await saved(middle))?.ocr && !(await saved(oldest))?.ocr && ocrCalls === callsBeforeShort + 2);
+        const syncCalls = ocrCalls;
+        resetOcrRateLimit();
+        await sync();
+        check('ocr backfill: the regular sync reads what is left', !!(await saved(oldest))?.ocr && ocrCalls === syncCalls + 1);
         setOcrClient({ isConfigured: () => false, read: async () => ({}) });
       }
       setGeminiClient();

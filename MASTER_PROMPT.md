@@ -1035,3 +1035,16 @@ Points 1 and 2 of Phase 93 are done. Mark "Waiting for the vendor invoice" as do
 3. the vendor and total match the PO, allowing minor rounding differences.
 
 If OCR cannot verify it (a wrong PO number, an unreadable scan, a document that is not an invoice, or a clear amount mismatch), keep the step pending and show a subtle "Needs review" or "Invoice mismatch" caption. Keep Submit Invoice on the PO row unchanged. Update the e2e checks, then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 95: Retryable OCR reads, smarter attachment choice, time-safe invoice backfill
+
+Implement the three recommended improvements, in order:
+1. **Retryable failed reads:** when the Drive or Gmail download, a timeout or Gemini fails, clear the "read" mark, count the attempt (at most 3) and keep the last error. Show the real reason in the Journey card and PO row caption (file over 4 MB, download failed, timeout).
+2. **Attachment choice:** prefer a file named "invoice" or "inv", otherwise the largest readable PDF or image under 4 MB. If the only file is over 4 MB, skip OCR and show "Needs review: file too large".
+3. **Time-safe backfill:** at the end of the regular sync, after the document recheck, read incoming emails that:
+   - are filed as Document = Invoice and linked to a PO;
+   - arrived in the last 30 days;
+   - have not been read yet and have failed fewer than 3 times.
+   Take them newest first, at most 2 per sync and up to 5 on the daily cron, within the 4-reads-a-minute cap. Never start a read without enough time left, and cap each read at the time left.
+
+Update the e2e checks for retries, attachment choice, the over-4-MB caption and the time-safe backfill. Then typecheck, build and e2e, and commit and push to `main`.

@@ -1,3 +1,4 @@
+import { backfillInvoiceOcr } from '../../services/mailWorkflow.service';
 import { timingSafeEqual } from 'crypto';
 import { RequestHandler, Router } from 'express';
 import { env } from '../../config/env';
@@ -41,10 +42,12 @@ router.get(
           return null;
         })
       : null;
+    // A larger batch of emailed invoices still to be read by OCR, within its own time box
+    const invoicesRead = await backfillInvoiceOcr({ limit: 5, deadline: Date.now() + 30_000 }).catch(() => 0);
     const auctionsClosed = await closeExpiredRfqs().catch(() => 0);
     const sent = await drainOutbox(Date.now() + 8000);
     const photos = (await driveReady()) ? await migrateGrnPhotos(5, Date.now() + 15_000).catch(() => null) : null;
-    res.json({ auctionsClosed, sync: sync.status, saved: sync.saved, more: sync.more, reconciled: reconciled?.filter((i) => i.done).length ?? null, sent, photosMoved: photos?.photos ?? 0 });
+    res.json({ invoicesRead, auctionsClosed, sync: sync.status, saved: sync.saved, more: sync.more, reconciled: reconciled?.filter((i) => i.done).length ?? null, sent, photosMoved: photos?.photos ?? 0 });
   }),
 );
 

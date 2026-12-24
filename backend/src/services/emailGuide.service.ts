@@ -61,12 +61,25 @@ const money = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDi
  * Checks what Gemini read from the attachment against the PO: an invoice, naming this PO's number, for its total
  * (within ₹1 or 0.5% for rounding), from its vendor when a name was read. Unread or unclear stays "Needs review".
  */
+const UNREAD: Record<string, string> = {
+  too_large: 'Needs review: file too large to read (over 4 MB)',
+  download_failed: 'Needs review: the attachment could not be downloaded',
+  timeout: 'Needs review: reading the invoice timed out',
+  ocr_failed: 'Needs review: the invoice could not be read',
+};
+
 export function checkInvoiceEmail(
   ocr: { documentType: string; referenceIds: string[]; vendorName?: string | null; grandTotal?: number | null } | undefined,
   po: { poNumber: string; grandTotal: number; vendorName?: string },
   at: Date,
+  failed?: { error?: string; attempts?: number },
 ): InvoiceEmailCheck {
-  if (!ocr) return { at, state: 'review', note: 'Needs review: the attachment has not been read yet' };
+  if (!ocr) {
+    const why = failed?.error ? UNREAD[failed.error] : undefined;
+    // A failed read is tried again (three times in all); a file too large is not
+    const retrying = why && failed?.error !== 'too_large' && (failed?.attempts ?? 0) < 3 ? ', trying again' : '';
+    return { at, state: 'review', note: why ? `${why}${retrying}` : 'Needs review: the attachment has not been read yet' };
+  }
   if (ocr.documentType !== 'INVOICE') return { at, state: 'mismatch', note: 'Invoice mismatch: the attachment is not an invoice' };
   const orders = ocr.referenceIds.filter((r) => r.startsWith('PO-'));
   if (orders.length && !orders.includes(po.poNumber)) return { at, state: 'mismatch', note: `Invoice mismatch: it names ${orders[0]}, not ${po.poNumber}` };
@@ -87,7 +100,7 @@ export function checkInvoiceEmail(
 export async function invoiceEmailsByPo(poIds: Types.ObjectId[]): Promise<Map<string, InvoiceEmailCheck>> {
   if (!poIds.length) return new Map();
   const found = await EmailMessage.find({ direction: 'IN', 'document.type': 'INVOICE', 'document.purchaseOrder': { $in: poIds } })
-    .select('document ocr')
+    .select('document ocr ocrError ocrAttempts')
     .sort({ 'document.at': 1 })
     .limit(500);
   if (!found.length) return new Map();
@@ -98,7 +111,7 @@ export async function invoiceEmailsByPo(poIds: Types.ObjectId[]): Promise<Map<st
     const po = byId.get(m.document?.purchaseOrder?.toString() ?? '');
     if (!po) continue;
     const vendorName = (po.vendor as unknown as { companyName?: string } | null)?.companyName;
-    const check = checkInvoiceEmail(m.ocr, { poNumber: po.poNumber, grandTotal: po.grandTotal, vendorName }, m.document!.at);
+    const check = checkInvoiceEmail(m.ocr, { poNumber: po.poNumber, grandTotal: po.grandTotal, vendorName }, m.document!.at, { error: m.ocrError, attempts: m.ocrAttempts });
     if (byPo.get(po._id.toString())?.state !== 'verified') byPo.set(po._id.toString(), check);
   }
   return byPo;

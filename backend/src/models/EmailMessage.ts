@@ -142,6 +142,9 @@ export interface IEmailMessage {
   /** Incoming only: what OCR read from its first document, once (ocrAt stops it being read again) */
   ocr?: IOcrSummary;
   ocrAt?: Date;
+  /** Failed OCR reads so far (at most 3 are tried), and why the last one failed */
+  ocrAttempts?: number;
+  ocrError?: 'too_large' | 'download_failed' | 'timeout' | 'ocr_failed';
   /** When its document was looked for again because a PO for its PR or RFQ appeared after it arrived */
   documentRecheckedAt?: Date;
   /** Incoming only: a reply that approved a requisition (or was refused) */
@@ -275,6 +278,8 @@ const emailMessageSchema = new Schema<IEmailMessage>(
       default: undefined,
     },
     ocrAt: Date,
+    ocrAttempts: Number,
+    ocrError: { type: String, enum: ['too_large', 'download_failed', 'timeout', 'ocr_failed'] },
     documentRecheckedAt: Date,
     workflowAction: {
       type: new Schema<IWorkflowAction>(
