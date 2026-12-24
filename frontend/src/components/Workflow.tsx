@@ -118,7 +118,7 @@ function ApprovalSource({ step, prId }: { step: JourneyStep; prId?: string }) {
   if (!a) return null;
   const how =
     a.source === 'email' && a.emailId && prId ? (
-      <button type="button" className="link-btn" onClick={() => setOpen(true)} title="Open the reply that approved it">
+      <button type="button" className="link-btn" onClick={() => setOpen(true)} title="Open the email reply">
         via email reply
       </button>
     ) : a.source === 'email' ? (
@@ -128,9 +128,10 @@ function ApprovalSource({ step, prId }: { step: JourneyStep; prId?: string }) {
     );
   return (
     <span className="step-detail">
-      Approved {how} by {a.by} · {formatDateTime(a.at)}
+      {a.decision === 'rejected' ? 'Rejected' : 'Approved'} {how} by {a.by} · {formatDateTime(a.at)}
+      {a.reason && a.decision === 'rejected' && <> · Reason: {a.reason}</>}
       {open && (
-        <Modal title="Approval email" onClose={() => setOpen(false)} wide>
+        <Modal title={a.decision === 'rejected' ? 'Rejection email' : 'Approval email'} onClose={() => setOpen(false)} wide>
           <RecordEmails ids={{ pr: prId }} focus={a.emailId} />
         </Modal>
       )}

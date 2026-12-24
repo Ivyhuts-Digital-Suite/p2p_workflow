@@ -75,7 +75,7 @@ export interface JourneyStep {
   /** Workflow emails sent at this step, by who they went to ("the vendor", "HOD") */
   emails?: { to: string; count: number; at: Date }[];
   /** How, by whom and when a requisition approval was given. `emailId` (the reply) is sent to Auditors only. */
-  approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string };
+  approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string };
   /** An emailed "Approved" reply that could not be applied, and why */
   replyNotice?: string;
 }
@@ -636,8 +636,8 @@ export async function attachApprovals(tracks: JourneyTrack[], user: AuthUser): P
   const prIds = [...new Set(tracks.flatMap((t) => (t.prId ? [t.prId] : [])))].map((id) => new Types.ObjectId(id));
   if (!prIds.length) return tracks;
   const [prs, replies] = await Promise.all([
-    PurchaseRequisition.find({ _id: { $in: prIds } }).select('approvals history'),
-    EmailMessage.find({ direction: 'IN', 'workflowAction.kind': 'PR_APPROVAL', 'workflowAction.record': { $in: prIds } }).select('workflowAction').sort({ 'workflowAction.at': 1 }),
+    PurchaseRequisition.find({ _id: { $in: prIds } }).select('status approvals history'),
+    EmailMessage.find({ direction: 'IN', 'workflowAction.kind': { $in: ['PR_APPROVAL', 'PR_REJECTION'] }, 'workflowAction.record': { $in: prIds } }).select('workflowAction').sort({ 'workflowAction.at': 1 }),
   ]);
   const names = new Map((await User.find({ _id: { $in: prs.flatMap((pr) => pr.approvals.flatMap((a) => (a.actedBy ? [a.actedBy] : []))) } }).select('name')).map((u) => [u._id.toString(), u.name]));
   const byPr = new Map(prs.map((pr) => [pr._id.toString(), pr]));
@@ -653,10 +653,17 @@ export async function attachApprovals(tracks: JourneyTrack[], user: AuthUser): P
       if (index < 0) continue;
       from = index + 1;
       const step = { ...steps[index] };
-      if (a.status === 'APPROVED' && a.actedAt && step.state === 'done') {
+      const shown = (kind: 'PR_APPROVAL' | 'PR_REJECTION') => {
         const source = a.source ?? (a.remarks === EMAIL_APPROVAL_REMARK ? 'email' : 'portal');
-        const reply = source === 'email' ? mine.find((m) => m.workflowAction?.result === 'APPLIED' && (!a.actedBy || m.workflowAction.by?.equals(a.actedBy))) : undefined;
-        step.approval = { source, by: (a.actedBy && names.get(a.actedBy.toString())) || 'the approver', at: a.actedAt, ...(user.role === ROLES.AUDITOR && reply && { emailId: reply._id.toString() }) };
+        const reply = source === 'email' ? [...mine].reverse().find((m) => m.workflowAction?.kind === kind && m.workflowAction.result === 'APPLIED' && (!a.actedBy || m.workflowAction.by?.equals(a.actedBy))) : undefined;
+        return { source, by: (a.actedBy && names.get(a.actedBy.toString())) || 'the approver', at: a.actedAt!, ...(user.role === ROLES.AUDITOR && reply && { emailId: reply._id.toString() }) };
+      };
+      if (a.status === 'APPROVED' && a.actedAt && step.state === 'done') {
+        step.approval = { ...shown('PR_APPROVAL'), decision: 'approved' };
+      } else if (a.status === 'REJECTED' && a.actedAt && pr.status === 'REJECTED') {
+        // A rejected PR is back with the requester: the rejection shows on its "PR raised" step
+        const raised = steps.findIndex((st) => st.label === 'PR raised');
+        if (raised >= 0) steps[raised] = { ...steps[raised], approval: { ...shown('PR_REJECTION'), decision: 'rejected', reason: a.remarks } };
       } else if (a.status === 'PENDING' && step.state === 'current') {
         const refused = [...mine].reverse().find((m) => m.workflowAction?.result === 'REFUSED' && (!submittedAt || m.workflowAction.at >= submittedAt));
         if (refused) step.replyNotice = `Email reply received but not applied: ${refused.workflowAction!.detail.replace(/^Not applied:\s*/i, '')}`;

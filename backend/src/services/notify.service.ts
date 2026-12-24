@@ -108,7 +108,7 @@ interface Template {
  */
 export function footerFor(audience: 'VENDOR' | 'INTERNAL', threadKey: string, event?: string): string {
   // The one email a reply can act on: an approver's "Approved" approves the requisition (mailWorkflow.service.ts)
-  if (event === 'pr.approval') return 'This is an automatic message from Pulse Save. To approve, reply "Approved" from this email address, or approve or reject in Pulse Save. Any other reply doesn\'t change the requisition.';
+  if (event === 'pr.approval') return 'This is an automatic message from Pulse Save. To approve, reply "Approved" from this email address; to send it back, reply "Reject: <your reason>". You can also approve or reject in Pulse Save. Any other reply doesn\'t change the requisition.';
   if (audience === 'VENDOR') return 'This is an automatic message from Pulse Save. Submit quotes through the Vendor Portal: emailed quotes are not counted as bids. Replies reach the procurement team.';
   const record = threadKey.startsWith('pr:') ? 'requisition' : threadKey.startsWith('po:') ? 'purchase order' : 'record';
   return `This is an automatic message from Pulse Save. Approve or reject in Pulse Save: replies don't change the ${record}.`;
@@ -373,7 +373,7 @@ async function requisitionEmails(id: string): Promise<Outgoing[]> {
         template: {
           heading: `Your approval is needed for ${pr.prNumber}`,
           why: `${requester} asked to buy "${pr.title}" (about ${formatMoney(pr.totalEstimate)}), and you are the ${approvalLabel(next.role).replace(' approval', '')} approver.`,
-          todo: 'Reply to this email with the word "Approved", or open Pulse Save to approve, or to reject with a comment.',
+          todo: 'Reply to this email with the word "Approved" to approve it, or with "Reject: <your reason>" to send it back. You can also do either in Pulse Save.',
           lines: [`Requisition: ${pr.prNumber}`, `Priority: ${pr.priority}`, pr.neededBy ? `Needed by: ${dateText(pr.neededBy)}` : ''].filter(Boolean),
           path: '/requisitions',
         },
@@ -699,7 +699,7 @@ async function paymentEmails(id: string): Promise<Outgoing[]> {
 }
 
 /**
- * Answers an approver whose "Approved" reply could not be applied, with the reason, in the requisition's thread.
+ * Answers an approver whose "Approved" or "Reject" reply could not be applied, with the reason, in the requisition's thread.
  * Sent once per reply. Never throws.
  */
 export async function notifyReplyRefused(messageId: Types.ObjectId, prId: string, userId: Types.ObjectId, reason: string): Promise<void> {
@@ -719,9 +719,9 @@ export async function notifyReplyRefused(messageId: Types.ObjectId, prId: string
       dedupeKey: `pr.reply-refused:${messageId}`,
       links: { purchaseRequisition: pr._id, rfq: pr.rfq ?? null, purchaseOrder: pr.purchaseOrder ?? null, vendor: null, invoice: null },
       template: {
-        heading: `Your "Approved" reply for ${pr.prNumber} was not applied`,
+        heading: `Your reply about ${pr.prNumber} was not applied`,
         why: `We received your reply, but could not use it: ${reason.replace(/^Not applied:\s*/i, '')}.`,
-        todo: pending ? 'Open Pulse Save to approve or reject the requisition there.' : NO_ACTION,
+        todo: pending ? 'Reply again with "Approved" or "Reject: <your reason>", or approve or reject it in Pulse Save.' : NO_ACTION,
         lines: [`Requisition: ${pr.prNumber} (${pr.title})`],
         path: '/requisitions',
       },

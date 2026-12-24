@@ -114,7 +114,7 @@ export function MailBadges({ message }: { message: MailSummary }) {
       )}
       {message.workflowAction && (
         <span className={`mail-chip ${message.workflowAction.result === 'APPLIED' ? 'mail-chip-doc' : 'mail-chip-warn'}`} title={message.workflowAction.detail}>
-          {message.workflowAction.result === 'APPLIED' ? '✓ Approved by email' : 'Email approval not applied'}
+          {message.workflowAction.result === 'APPLIED' ? (message.workflowAction.kind === 'PR_REJECTION' ? '✓ Rejected by email' : '✓ Approved by email') : 'Email reply not applied'}
         </span>
       )}
       {message.links.map((l) => (

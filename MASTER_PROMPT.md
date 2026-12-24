@@ -948,3 +948,15 @@ Required changes only:
 4. For Auditors, link "via email reply" to that email in the thread.
 
 Keep it minimal, run typecheck, build and e2e, then commit and push to `main`.
+
+## Phase 86: Reject a PR by email reply
+
+Let an approver reject a PR by replying to the `pr.approval` email, mirroring the "Approved" reply. First asked for an opinion on whether it was logical, then approved with all six suggested adjustments:
+1. A reply starting `Reject` or `Rejected`, followed by ":", "-", "," or a space and a reason, rejects the PR with that reason. The reason is the first paragraph only (no sign-off or signature), capped at 500 characters, with the quoted email stripped.
+2. It uses the same checks as approval: Gmail verified the sender, the reply came from the approver the email went to, the step is still pending, and it answers the current round. The step records `source: "email"`, and the reply is found through the email's recorded outcome, as for approvals.
+3. A bare `Reject`, a `Rejected?` or a `Not approved` changes nothing. It is recorded on the Journey card, and the approver gets a short reply explaining how to answer (`Approved`, or `Reject: <reason>`). Other replies stay ordinary emails.
+4. The `pr.approval` email's "What you need to do" line and its footer both mention `Approved` and `Reject: <reason>`.
+5. The Journey card shows "Rejected via email reply / in portal by <Name> · <date/time> · Reason: …". For Auditors, "via email reply" links to the reply.
+6. The requester gets the existing `pr.rejected` email with the reason.
+
+Then typecheck, build and e2e, and commit and push to `main`.

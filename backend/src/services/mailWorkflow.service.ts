@@ -6,7 +6,7 @@ import { PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
 import { EMAIL_APPROVAL_REMARK, PurchaseRequisition } from '../models/PurchaseRequisition';
 import { User } from '../models/User';
 import { Vendor } from '../models/Vendor';
-import { approvePrAs } from '../modules/requisition/requisition.controller';
+import { approvePrAs, rejectPrAs } from '../modules/requisition/requisition.controller';
 import { AuthUser } from '../types/auth';
 import { loadSettings } from './integrations.service';
 import { resolveDocument } from './mailMatch.service';
@@ -15,7 +15,7 @@ import { notifyRecord, notifyReplyRefused } from './notify.service';
 
 /*
  * What incoming email does to the workflow, after it is saved and linked:
- *  1. an approver's reply of "Approved" to a PR approval email approves that PR, as them;
+ *  1. an approver's reply of "Approved" to a PR approval email approves that PR, as them; "Reject: <reason>" rejects it;
  *  2. an email carrying the PO, the GRN or the final invoice (the system address in CC) attaches that document to its
  *     purchase order; once all three are there, the PO is flagged for Finance to verify.
  * Each step is strict: when anything is uncertain, nothing changes and the email waits for a person in the Mailbox.
@@ -49,6 +49,35 @@ export function isApprovalReply(body: string): boolean {
   return /^(yes[\s,.!-]+)?(i\s+)?approved?\b/i.test(first) && !NEGATIVE.test(first);
 }
 
+/** The most a rejection reason taken from an email keeps */
+const MAX_REASON = 500;
+
+export type ReplyDecision = { kind: 'approve' } | { kind: 'reject'; reason: string } | { kind: 'unclear'; hint: string } | null;
+
+const HINT = 'to approve, reply "Approved"; to send it back, reply "Reject: <your reason>"';
+
+/**
+ * What a reply to an approval email asks for. Only its first paragraph counts, so a sign-off or signature after a blank
+ * line is not part of a rejection reason.
+ *  - "Approved" (see isApprovalReply) approves;
+ *  - "Reject" or "Rejected", then ":", "-", "," or a space and a reason, rejects with that reason;
+ *  - a bare "Reject", "Rejected?" or a "Not approved" is unclear: nothing changes and the approver is told how to reply;
+ *  - anything else (a question, "Approved, but…") is just an email.
+ */
+export function replyDecision(body: string): ReplyDecision {
+  if (isApprovalReply(body)) return { kind: 'approve' };
+  const paragraph = (replyText(body).split(/\n\s*\n/)[0] ?? '').split('\n').map((l) => l.trim()).filter(Boolean).join(' ');
+  const reject = paragraph.match(/^(?:i\s+)?reject(?:ed)?\b\s*([:\-\u2013,]?)\s*([\s\S]*)$/i);
+  if (reject) {
+    const reason = reject[2].trim().slice(0, MAX_REASON);
+    if (/^\?/.test(reason)) return { kind: 'unclear', hint: `Not applied: it was not clear whether you meant to reject it; ${HINT}` };
+    if (!/[\p{L}\p{N}]/u.test(reason)) return { kind: 'unclear', hint: 'Not applied: a rejection needs a reason. Reply "Reject: <your reason>" to send it back' };
+    return { kind: 'reject', reason };
+  }
+  if (/^(?:not|no|don'?t|do not)\b[^.?!]{0,40}\bapprov/i.test(paragraph)) return { kind: 'unclear', hint: `Not applied: it did not say clearly whether to approve or reject; ${HINT}` };
+  return null;
+}
+
 /** The approval email this replies to (by its In-Reply-To or References header), if it is one. */
 async function approvalEmailFor(message: Pick<IEmailMessage, 'inReplyTo' | 'references'>) {
   const ids = [message.inReplyTo, ...(message.references ?? [])].filter((v): v is string => !!v);
@@ -75,13 +104,15 @@ const authUserOf = (u: { _id: Types.ObjectId; name: string; email: string; role:
  */
 export async function applyEmailApproval(message: EmailMessageDocument): Promise<IEmailMessage['workflowAction'] | null> {
   if (message.direction !== 'IN' || message.category === 'SPAM' || message.workflowAction) return null;
-  if (!isApprovalReply(message.bodyText ?? '')) return null;
+  const decision = replyDecision(message.bodyText ?? '');
+  if (!decision) return null;
   const original = await approvalEmailFor(message);
   if (!original?.dedupeKey) return null;
   const [, prId, round, level] = original.dedupeKey.split(':');
   if (!Types.ObjectId.isValid(prId)) return null;
 
-  const refuse = (detail: string, by?: Types.ObjectId | null) => ({ kind: 'PR_APPROVAL' as const, result: 'REFUSED' as const, detail, record: new Types.ObjectId(prId), by: by ?? null, at: new Date() });
+  const kind = decision.kind === 'reject' ? ('PR_REJECTION' as const) : ('PR_APPROVAL' as const);
+  const refuse = (detail: string, by?: Types.ObjectId | null) => ({ kind, result: 'REFUSED' as const, detail, record: new Types.ObjectId(prId), by: by ?? null, at: new Date() });
   const from = message.from.email.trim().toLowerCase();
   const user = await User.findOne({ email: from, isActive: true }).select('name email role department vendor doaLimit');
   let action: NonNullable<IEmailMessage['workflowAction']>;
@@ -94,10 +125,16 @@ export async function applyEmailApproval(message: EmailMessageDocument): Promise
   else if (!user || !wentTo) action = refuse('Not applied: the reply did not come from the approver this email was sent to', user?._id);
   else if (!pr || pr.status !== PR_STATUS.SUBMITTED || !pending) action = refuse(`Not applied: the requisition is ${pr?.status ?? 'missing'}, not waiting for approval`, user._id);
   else if (String(currentRound) !== round || String(pending.level) !== level) action = refuse('Not applied: this replies to an older approval request (the requisition changed since)', user._id);
+  else if (decision.kind === 'unclear') action = refuse(decision.hint, user._id);
   else {
     try {
-      await approvePrAs(pr, authUserOf(user), EMAIL_APPROVAL_REMARK, 'email');
-      action = { kind: 'PR_APPROVAL', result: 'APPLIED', detail: `Approved ${pr.prNumber} as ${user.name}`, record: pr._id, by: user._id, at: new Date() };
+      if (decision.kind === 'reject') {
+        await rejectPrAs(pr, authUserOf(user), decision.reason, 'email');
+        action = { kind, result: 'APPLIED', detail: `Rejected ${pr.prNumber} as ${user.name}: ${decision.reason}`, record: pr._id, by: user._id, at: new Date() };
+      } else {
+        await approvePrAs(pr, authUserOf(user), EMAIL_APPROVAL_REMARK, 'email');
+        action = { kind, result: 'APPLIED', detail: `Approved ${pr.prNumber} as ${user.name}`, record: pr._id, by: user._id, at: new Date() };
+      }
     } catch (err) {
       action = refuse(`Not applied: ${(err as Error).message}`, user._id);
     }

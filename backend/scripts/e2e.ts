@@ -2020,8 +2020,10 @@ async function main() {
 
       // "My mail": the tabs follow the person. Received holds what Pulse Save emailed them and mail on their records;
       // Sent holds what their own actions emailed to other people. The company mailbox keeps Gmail's direction.
-      const inIds = async (who: string) => ids(await list('?direction=IN&category=ALL&status=ALL', who));
-      const outIds = async (who: string) => ids(await list('?direction=OUT', who));
+      // Every page, so a check does not depend on how many emails earlier steps sent
+      const allIds = async (params: string, who: string) => (await Promise.all([1, 2, 3, 4].map((page) => list(`${params}&page=${page}`, who)))).flatMap(ids);
+      const inIds = (who: string) => allIds('?direction=IN&category=ALL&status=ALL', who);
+      const outIds = (who: string) => allIds('?direction=OUT', who);
       const prApproval = out.find((m) => m.event === 'pr.approval' && String(m.links?.purchaseRequisition) === String(flow.pr._id))!;
       const requesterUser = (await User.findOne({ email: 'requester@p2p.local' }))!;
       const hodUser = (await User.findOne({ email: 'hod.it@p2p.local' }))!;
@@ -2035,7 +2037,7 @@ async function main() {
 
       // ---- The email-driven workflow: approval by reply, PO / GRN / invoice documents from CC, Finance's flag ----
       {
-        const { isApprovalReply, replyText } = await import('../src/services/mailWorkflow.service');
+        const { isApprovalReply, replyText, replyDecision } = await import('../src/services/mailWorkflow.service');
         const { PurchaseRequisition } = await import('../src/models/PurchaseRequisition');
         const { PurchaseOrder } = await import('../src/models/PurchaseOrder');
         const { closeExpiredRfqs } = await import('../src/services/bidEvaluation.service');
@@ -2056,11 +2058,11 @@ async function main() {
         const stillWaiting = await PurchaseRequisition.findById(replyPr._id);
         check('reply: an unverified "Approved" is refused, and says why', (await saved(forged))?.workflowAction?.result === 'REFUSED' && /verify the sender/.test((await saved(forged))?.workflowAction?.detail ?? ''));
         check('reply: an "Approved" from someone the email did not go to is refused', (await saved(otherHod))?.workflowAction?.result === 'REFUSED');
-        check('reply: any other reply is just an email', !(await saved(doubt))?.workflowAction && stillWaiting?.status === 'SUBMITTED');
+        check('reply: "Not approved" changes nothing and is answered as unclear', (await saved(doubt))?.workflowAction?.result === 'REFUSED' && /approve or reject/.test((await saved(doubt))?.workflowAction?.detail ?? '') && stillWaiting?.status === 'SUBMITTED');
         await settled();
         const refusedNote = await EmailMessage.findOne({ event: 'pr.reply-refused', dedupeKey: `pr.reply-refused:${(await saved(otherHod))!._id}` });
         check('reply: a refused "Approved" is answered, to its sender, with the reason', refusedNote?.sendStatus === 'SENT' && refusedNote.to[0].email === 'hod.ops@p2p.local' && /was not applied/.test(refusedNote.subject + refusedNote.bodyText) && /did not come from the approver/.test(refusedNote.bodyText), refusedNote?.bodyText);
-        check('reply: each refused reply is answered once', (await EmailMessage.countDocuments({ event: 'pr.reply-refused', 'links.purchaseRequisition': replyPr._id })) === 2);
+        check('reply: each refused reply is answered once', (await EmailMessage.countDocuments({ event: 'pr.reply-refused', 'links.purchaseRequisition': replyPr._id })) === 3);
         const waitingCard = (await call('GET', `/requisitions/${replyPr._id}/journey`, t['hod.it'])).body;
         const waitingStep = waitingCard.steps?.find((st: { label: string }) => st.label === 'HOD approval');
         check('journey: the waiting approval says a reply was received but not applied, and why', /^Email reply received but not applied: \S/.test(waitingStep?.replyNotice ?? ''), waitingStep);
@@ -2082,6 +2084,37 @@ async function main() {
         const again = deliver({ ...re, from: 'IT HOD <hod.it@p2p.local>', body: 'Approved', verified: true });
         await sync();
         check('reply: a second "Approved" changes nothing', (await saved(again))?.workflowAction?.result === 'REFUSED' && (await PurchaseRequisition.findById(replyPr._id))!.history.filter((h) => h.action === 'APPROVED').length === 1);
+
+        // Rejection by reply: "Reject: <reason>"; a bare "Reject" asks for the reason
+        const decide = (b: string) => replyDecision(b);
+        check('reject: "Reject: reason", "Rejected - reason", "Reject, reason" all reject with the reason', (['Reject: budget exceeded', 'Rejected - budget exceeded', 'Reject, budget exceeded', 'rejected budget exceeded'] as const).every((b) => { const d = decide(b); return d?.kind === 'reject' && d.reason === 'budget exceeded'; }));
+        check('reject: the reason stops at the sign-off and is capped', (() => { const d = decide('Reject: wrong model\nplease re-raise\n\nThanks,\nDr. Rao\nSent from my iPhone'); const long = decide(`Reject: ${'x'.repeat(900)}`); return d?.kind === 'reject' && d.reason === 'wrong model please re-raise' && long?.kind === 'reject' && long.reason.length === 500; })());
+        check('reject: a bare "Reject", "Rejected?" and "Not approved" are unclear; other text is just an email', ['Reject', 'Rejected.', 'Rejected?', 'Not approved', 'No, not approving this'].every((b) => decide(b)?.kind === 'unclear') && [null, null, null].every((v, i) => decide(['Rejection noted, will check', 'Can we talk?', 'Approved, but reduce the quantity'][i]) === v));
+        const rejectPr = await raisePr('Reply rejection PR', 'GOODS', 1, 10);
+        await settled();
+        const askReject = (await EmailMessage.findOne({ event: 'pr.approval', 'links.purchaseRequisition': rejectPr._id, sendStatus: 'SENT' }))!;
+        check('reject: the approval email offers both replies', /"Approved" to approve it, or with "Reject: <your reason>"/.test(askReject.bodyText) && /reply "Reject: <your reason>"/.test(askReject.bodyText), askReject.bodyText);
+        const reRej = { subject: `Re: ${askReject.subject}`, inReplyTo: askReject.messageIdHeader };
+        const bare = deliver({ ...reRej, from: 'IT HOD <hod.it@p2p.local>', body: 'Rejected', verified: true });
+        await sync();
+        await settled();
+        check('reject: a bare "Rejected" keeps the PR pending and asks for a reason', (await PurchaseRequisition.findById(rejectPr._id))?.status === 'SUBMITTED' && (await saved(bare))?.workflowAction?.result === 'REFUSED' && /needs a reason/.test((await EmailMessage.findOne({ dedupeKey: `pr.reply-refused:${(await saved(bare))!._id}` }))?.bodyText ?? ''));
+        const bareStep = ((await call('GET', `/requisitions/${rejectPr._id}/journey`, t['hod.it'])).body.steps ?? []).find((st: { label: string }) => st.label === 'HOD approval');
+        check('reject: the card says the reply was not applied', /not applied: a rejection needs a reason/.test(bareStep?.replyNotice ?? ''), bareStep);
+        const outsider = deliver({ ...reRej, from: 'Ops HOD <hod.ops@p2p.local>', body: 'Reject: not needed', verified: true });
+        await sync();
+        check('reject: a "Reject" from someone the email did not go to is refused', (await saved(outsider))?.workflowAction?.result === 'REFUSED' && (await PurchaseRequisition.findById(rejectPr._id))?.status === 'SUBMITTED');
+        const no = deliver({ ...reRej, from: 'IT HOD <hod.it@p2p.local>', body: `Rejected - over budget this quarter\n\nThanks,\nHarish\n\nOn Tue, 1 Dec 2026 at 10:00, Pulse Save <office@hospital.test> wrote:\n> ${askReject.bodyText.split('\n').join('\n> ')}`, verified: true });
+        await sync();
+        const rejectedByMail = await PurchaseRequisition.findById(rejectPr._id);
+        check('reject: the HOD\u2019s "Rejected - reason" rejects the PR as the HOD, with that reason, from email', rejectedByMail?.status === 'REJECTED' && rejectedByMail.approvals[0].status === 'REJECTED' && rejectedByMail.approvals[0].remarks === 'over budget this quarter' && rejectedByMail.approvals[0].source === 'email' && String(rejectedByMail.approvals[0].actedBy) === String(hodUser._id) && (await saved(no))?.workflowAction?.kind === 'PR_REJECTION' && (await saved(no))?.workflowAction?.result === 'APPLIED', rejectedByMail?.approvals);
+        await settled();
+        const toRequester = await EmailMessage.findOne({ event: 'pr.rejected', 'links.purchaseRequisition': rejectPr._id });
+        check('reject: the requester is emailed the reason', !!toRequester && toRequester.to.some((a) => a.email === 'requester@p2p.local') && toRequester.bodyText.includes('Reason: over budget this quarter'), toRequester?.bodyText);
+        const rejStep = async (who: string) => ((await call('GET', `/requisitions/${rejectPr._id}/journey`, t[who])).body.steps ?? []).find((st: { label: string }) => st.label === 'PR raised');
+        const reqRej = await rejStep('requester');
+        check('reject: the card shows rejected via email reply, by whom, when and why', reqRej?.approval?.decision === 'rejected' && reqRej.approval.source === 'email' && reqRej.approval.by === hodUser.name && reqRej.approval.reason === 'over budget this quarter' && !reqRej.approval.emailId, reqRej);
+        check('reject: Auditors get a link to the rejecting reply', (await rejStep('auditor'))?.approval?.emailId === String((await saved(no))!._id));
 
         // Bidding closes by itself when its time is up
         const shortPr = await approvedPr('Auto close PR', 'GOODS', 1, 10);
@@ -2209,7 +2242,7 @@ async function main() {
       check('reply: a reply from a verified sender is linked', String((await saved(fromVerified))?.links?.purchaseRequisition) === String(flow.pr._id) && (await saved(fromVerified))?.matchMethod === 'reply');
 
       // The footer says what a reply can and cannot do
-      check('footer: internal emails say replies do not approve anything, except the approval request', footerFor('INTERNAL', 'pr:1').endsWith("Approve or reject in Pulse Save: replies don't change the requisition.") && footerFor('INTERNAL', 'po:1:internal').endsWith("replies don't change the purchase order.") && prApproval.bodyText.includes('To approve, reply "Approved" from this email address, or approve or reject in Pulse Save.') && footerFor('INTERNAL', 'pr:1', 'pr.approval').endsWith("Any other reply doesn't change the requisition.") && !prApproval.bodyText.includes('Vendor Portal'));
+      check('footer: internal emails say replies do not approve anything, except the approval request', footerFor('INTERNAL', 'pr:1').endsWith("Approve or reject in Pulse Save: replies don't change the requisition.") && footerFor('INTERNAL', 'po:1:internal').endsWith("replies don't change the purchase order.") && prApproval.bodyText.includes('To approve, reply "Approved" from this email address; to send it back, reply "Reject: <your reason>".') && footerFor('INTERNAL', 'pr:1', 'pr.approval').endsWith("Any other reply doesn't change the requisition.") && !prApproval.bodyText.includes('Vendor Portal'));
       check('footer: vendor emails say quotes go through the portal', footerFor('VENDOR', 'rfq:1').includes('Submit quotes through the Vendor Portal: emailed quotes are not counted as bids.') && !!issued?.bodyText.includes('Submit quotes through the Vendor Portal: emailed quotes are not counted as bids.') && !!issued?.bodyHtml?.includes('emailed quotes are not counted as bids'));
 
       // Reserved test addresses are never emailed; real ones on the same email still are

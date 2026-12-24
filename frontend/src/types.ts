@@ -105,7 +105,7 @@ export interface JourneyStep {
   /** Workflow emails sent at this step */
   emails?: { to: string; count: number; at: string }[];
   /** How, by whom and when a requisition approval was given; `emailId` (the reply) only for Auditors */
-  approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string };
+  approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string };
   /** An emailed "Approved" reply that could not be applied, and why */
   replyNotice?: string;
 }
@@ -679,7 +679,7 @@ export interface MailSummary {
   /** The PO, GRN or invoice document it carries (NONE: a person said it is not one) */
   document: { type: MailDocumentType | 'NONE'; source: 'auto' | 'manual'; purchaseOrder: string | null } | null;
   /** What a reply did: an emailed "Approved" applied to its requisition, or why not */
-  workflowAction: { result: 'APPLIED' | 'REFUSED'; detail: string } | null;
+  workflowAction: { kind?: 'PR_APPROVAL' | 'PR_REJECTION'; result: 'APPLIED' | 'REFUSED'; detail: string } | null;
 }
 
 export type MailDocumentType = 'PO' | 'GRN' | 'INVOICE';

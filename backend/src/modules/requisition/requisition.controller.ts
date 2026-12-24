@@ -303,22 +303,27 @@ export const approveRequisition = asyncHandler(async (req, res) => {
   res.json(await approvePrAs(pr, user, req.body.remarks));
 });
 
-export const rejectRequisition = asyncHandler(async (req, res) => {
-  const user = currentUser(req);
-  const pr = await loadPr(req.params.id, user);
+/** Rejects the pending step of a submitted PR as this person, back to the requester. Used by the Reject button and by an emailed "Reject: <reason>". */
+export async function rejectPrAs(pr: PurchaseRequisitionDocument, user: AuthUser, remarks: string, source: 'email' | 'portal' = 'portal'): Promise<PurchaseRequisitionDocument> {
   assertStatus(pr, [PR_STATUS.SUBMITTED]);
   if (!pr.approvals.length) pr.set('approvals', await approvalChain(pr));
   const step = assertCanActOnStep(pr, user);
   step.status = APPROVAL_STATUS.REJECTED;
-  step.source = 'portal';
+  step.source = source;
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
-  step.remarks = req.body.remarks;
+  step.remarks = remarks;
 
   pr.status = PR_STATUS.REJECTED;
-  audit(pr, 'REJECTED', user, req.body.remarks);
+  audit(pr, 'REJECTED', user, remarks);
   await pr.save();
-  res.json(pr);
+  return pr;
+}
+
+export const rejectRequisition = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const pr = await loadPr(req.params.id, user);
+  res.json(await rejectPrAs(pr, user, req.body.remarks));
 });
 
 /** Finance reviews an emergency purchase after the fact. Until it is ratified, the purchase cannot be paid. */
