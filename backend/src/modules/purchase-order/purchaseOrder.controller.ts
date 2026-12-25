@@ -408,3 +408,15 @@ export const getEmailGuide = asyncHandler(async (req, res) => {
   const po = await loadPo(req.params.id, user);
   res.json(await emailGuide(kind, po));
 });
+
+/** The PO's buyer, or Admin, reminds the Store to receive the goods once the invoice is in and no GRN has come */
+export const followUpStore = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const po = await PurchaseOrder.findById(req.params.id).select('createdBy');
+  if (!po) throw ApiError.notFound('Purchase order');
+  if (user.role !== ROLES.ADMIN && po.createdBy?.toString() !== user.id) throw ApiError.forbidden('Only the buyer who created this PO, or Admin, follows up with the Store');
+  const { emailEnabled, notifyStoreFollowUp } = await import('../../services/notify.service');
+  if (!emailEnabled()) throw ApiError.unprocessable('Email is not set up, so no reminder can be sent');
+  if (!(await notifyStoreFollowUp(po.id, user.id, new Date()))) throw ApiError.unprocessable('Nothing to follow up: the invoice is not in yet, or the GRN has already arrived');
+  res.json({ sent: true });
+});

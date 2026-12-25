@@ -1172,3 +1172,16 @@ Fix only this Finance email gating and attachments issue (no other changes, no r
 2. **Attach all three saved documents:** that email attaches the saved PO, GRN and invoice documents from the database or storage, within the 15 MB limit (in-app download link beyond it). It uses the Phase 102 subject (`<PO-NUMBER>: <item> — Ready for 3-way match (Finance) | Pulse Save`) and the three-line body (Why / Action needed / What happens next).
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 105: Documents modal stacked, a Download button per attachment, "Follow up Store" for a pending GRN
+
+Fix only these three items (no other changes, no refactors):
+
+1. **Documents modal stacked:** show the Purchase order, Final invoice and Goods receipt (GRN) sections in one full-width column instead of three side by side. Long text, OCR details, filenames and subjects wrap inside their own card and never overlap.
+2. **Download beside preview:** clicking an attachment chip still opens the preview. A small Download button next to each chip (and in the preview dialog if simple) downloads the file directly through the existing file endpoint.
+3. **"Follow up Store" for a pending GRN:**
+   - Show it on the Journey card / PO row only when a goods PO has an invoice recorded and the GRN is still pending ("Waiting for the Store to receive and inspect the goods"), and only to the PO's buyer and Admin.
+   - On click, email the Store users a reminder in the Phase 102 format: subject `Reminder: <PO-NUMBER>: <item> — Goods received? Send GRN | Pulse Save` (PO code kept, under 90 characters), and a three-line body (Why / Action needed / What happens next) asking them to email the GRN with the Pulse Save mailbox in CC or record it in Pulse Save.
+   - Log it in the PO's Email Thread view and show the existing "Email sent: from … to …" toast.
+
+Run typecheck, build and e2e, and commit and push to `main`.

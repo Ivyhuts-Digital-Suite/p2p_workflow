@@ -2381,13 +2381,25 @@ async function main() {
         check('grn request: the subject keeps the PO code and asks for the GRN, under 90 characters', /^PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(grnAsk?.subject ?? '') && (grnAsk?.subject.length ?? 99) <= 90, grnAsk?.subject);
         check('grn request: the body says why (item and amount), the action (the mailbox in CC) and what happens next', /Why: .+\((?:₹|INR).+\) are ready for goods receipt and inspection\.\nAction needed: .+office@hospital\.test in CC.+\nWhat happens next: Once the GRN is received, it moves to Finance/.test(grnAsk?.bodyText ?? ''), grnAsk?.bodyText);
         check('sent toast: the vendor\u2019s response says the hospital team was emailed, with no staff address', portalInvoiced.status === 201 && sentHeader(portalInvoiced).length > 0 && sentHeader(portalInvoiced).every((e) => e.from === 'office@hospital.test' && e.to.join() === 'the hospital team'), sentHeader(portalInvoiced));
+        // Phase 105: the buyer (or Admin) can remind the Store while the GRN is still to come
+        const grnStepFor = async (who: string) => (await call('GET', `/requisitions/${portalFlow.pr._id}/journey`, t[who])).body?.steps?.find((st: any) => st.label === 'Goods receipt & inspection');
+        check('follow up Store: offered to the PO\u2019s buyer and Admin while the GRN is pending, not to others', (await grnStepFor('procurement'))?.storeFollowUp === true && (await grnStepFor('admin'))?.storeFollowUp === true && !(await grnStepFor('finance'))?.storeFollowUp && !(await grnStepFor('store'))?.storeFollowUp, await grnStepFor('procurement'));
+        const strangerBuyer = await User.create({ name: 'Stranger Buyer', email: 'procurement6@p2p.local', password: PASSWORD, role: 'PROCUREMENT', doaLimit: 100_000 });
+        const strangerTry = await call('POST', `/purchase-orders/${portalFlow.po._id}/follow-up-store`, await login('procurement6'));
+        await User.deleteOne({ _id: strangerBuyer._id });
+        check('follow up Store: another buyer may not send it', strangerTry.status === 403, strangerTry.status);
+        const storeNudge = await call('POST', `/purchase-orders/${portalFlow.po._id}/follow-up-store`, t.procurement);
+        const storeReminder = await EmailMessage.findOne({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id, subject: /^Reminder: / });
+        check('follow up Store: the reminder goes to the Store in the PO\u2019s thread, with the "Email sent" details', storeNudge.status === 200 && !!storeReminder && storeReminder.to.some((a) => a.email === 'store@p2p.local') && storeReminder.threadKey === `po:${portalFlow.po._id}:internal` && sentHeader(storeNudge).some((e) => e.to.includes('store@p2p.local')), { status: storeNudge.status, body: storeNudge.body });
+        check('follow up Store: subject "Reminder: PO-…: … — Goods received? Send GRN | Pulse Save", under 90 characters, three lines', /^Reminder: PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(storeReminder?.subject ?? '') && (storeReminder?.subject.length ?? 99) <= 90 && /Why: This is a reminder\. .+\nAction needed: .+ in CC, or record it directly in Pulse Save\.\nWhat happens next: .+/.test(storeReminder?.bodyText ?? ''), storeReminder?.subject);
         // Phase 104: Finance is not emailed the invoice while the GRN is missing; the invoice's saved file goes with the documents email
         check('finance gate: no "Invoice to verify" email before the GRN', !(await EmailMessage.exists({ event: 'invoice.received', 'links.purchaseOrder': portalFlow.po._id })));
         await Invoice.updateOne({ purchaseOrder: portalFlow.po._id }, { $push: { files: { driveFileId: 'saved-invoice-file', name: 'PORTAL-1.pdf', mimeType: 'application/pdf', size: 2048 } } });
         const portalGrn = await call('POST', '/grn', t.store, grnFor(portalFlow.po, { receivedQty: 1, acceptedQty: 1 }));
         const financeAddress = (await User.findOne({ role: 'FINANCE' }))!.email;
         check('sent toast: the Store\u2019s GRN response names who was emailed (Finance\u2019s documents email), from the mailbox', sentHeader(portalGrn).some((e) => e.from === 'office@hospital.test' && e.to.includes(financeAddress)), sentHeader(portalGrn));
-        check('grn request: sent only once per PO', (await EmailMessage.countDocuments({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id })) === 1);
+        check('follow up Store: gone once the GRN is in', !(await grnStepFor('procurement'))?.storeFollowUp && (await call('POST', `/purchase-orders/${portalFlow.po._id}/follow-up-store`, t.procurement)).status === 422);
+        check('grn request: sent only once per PO', (await EmailMessage.countDocuments({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id, subject: { $not: /^Reminder: / } })) === 1);
         let portalFlagged = false;
         for (let i = 0; i < 30 && !portalFlagged; i++) { await sleep(100); portalFlagged = !!(await PurchaseOrder.findById(portalFlow.po._id))?.documentReview?.readyAt; }
         await settled();

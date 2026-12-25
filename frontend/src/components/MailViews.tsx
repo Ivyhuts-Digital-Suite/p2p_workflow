@@ -410,6 +410,12 @@ function DocumentCard({ doc, docs, onReviewed, open, onToggle }: { doc: RecordDo
           <button type="button" className="btn btn-sm" onClick={() => void (canPreview(a.mimeType) ? previewAttachment(doc.id, a) : downloadAttachment(doc.id, a))}>
             {canPreview(a.mimeType) ? '👁' : '⬇'} {a.filename}
           </button>
+          {/* A previewable file can also be saved straight away */}
+          {canPreview(a.mimeType) && (
+            <button type="button" className="btn btn-sm" onClick={() => void downloadAttachment(doc.id, a)} title={`Download ${a.filename}`} aria-label={`Download ${a.filename}`}>
+              ⬇
+            </button>
+          )}
           <span className="muted small">{sizeText(a.size)}</span>
         </span>
       ))}

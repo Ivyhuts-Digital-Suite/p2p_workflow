@@ -214,6 +214,7 @@ export const sourcingApi = {
 export const poApi = {
   list: (params?: Record<string, string>) => data<PurchaseOrder[]>(api.get('/purchase-orders', { params })),
   summary: () => data<PoSummary>(api.get('/purchase-orders/summary')),
+  followUpStore: (id: string) => data<{ sent: boolean }>(api.post(`/purchase-orders/${id}/follow-up-store`)),
   invoiceable: () => data<PurchaseOrder[]>(api.get('/purchase-orders/invoiceable')),
   createFromBid: (bidId: string) => data<PurchaseOrder>(api.post(`/purchase-orders/from-bid/${bidId}`, {})),
   emailGuide: (id: string, kind: 'po' | 'grn' | 'invoice') => data<{ to: string[]; cc: string | null; subject: string }>(api.get(`/purchase-orders/${id}/email-guide`, { params: { kind } })),

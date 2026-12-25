@@ -365,11 +365,11 @@ const dateText = (d?: Date) => (d ? new Date(d).toLocaleDateString('en-IN', { da
  * A clear subject under 90 characters: the record's code first (replies are matched by it), the item, then what the
  * email is for: "PR-2026-00003: Keyboards — Approval needed (HOD) | Pulse Save"
  */
-export function subjectLine(reference: string, title: string, tag?: string): string {
+export function subjectLine(reference: string, title: string, tag?: string, prefix = ''): string {
   const end = `${tag ? ` — ${tag}` : ''} | Pulse Save`;
-  const room = 90 - reference.length - 2 - end.length;
+  const room = 90 - prefix.length - reference.length - 2 - end.length;
   const name = title.length > room ? `${title.slice(0, Math.max(room - 1, 12)).trimEnd()}…` : title;
-  return `${reference}: ${name}${end}`;
+  return `${prefix}${reference}: ${name}${end}`;
 }
 
 /** What each workflow email is for, in its subject */
@@ -934,6 +934,31 @@ export async function notifyFollowUp(prId: string, triggeredBy: string, at: Date
   );
   if (!id) return false;
   await drainOutbox(Date.now() + 10_000, [id]).catch(() => 0);
+  return true;
+}
+
+/**
+ * The PO's buyer (or Admin) reminds the Store to receive the goods: the GRN request again, as a reminder, in the PO's
+ * thread. False when there is nothing to ask for (no invoice yet, or a GRN already in).
+ */
+export async function notifyStoreFollowUp(poId: string, triggeredBy: string, at: Date): Promise<boolean> {
+  const invoice = await Invoice.findOne({ purchaseOrder: poId, status: { $ne: 'REJECTED' } }).select('_id');
+  const ask = invoice ? (await invoiceEmails(invoice.id)).find((o) => o.event === 'grn.request') : undefined;
+  if (!ask) return false;
+  const po = await PurchaseOrder.findById(poId).select('poNumber rfq');
+  const title = (po && (await RFQ.findById(po.rfq).select('title'))?.title) ?? po?.poNumber ?? '';
+  const id = await enqueue(
+    {
+      ...ask,
+      // Under 90 characters with the prefix, the PO code kept whole
+      threadSubject: subjectLine(po?.poNumber ?? '', title, TAG.grnRequest, 'Reminder: '),
+      dedupeKey: `${ask.dedupeKey}:reminder:${at.getTime()}`,
+      template: { ...ask.template, heading: `Reminder: ${ask.template.heading}`, why: `This is a reminder. ${ask.template.why}` },
+    },
+    triggeredBy,
+  );
+  if (!id) return false;
+  await sendQueued([id]);
   return true;
 }
 

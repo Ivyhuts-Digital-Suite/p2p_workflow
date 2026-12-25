@@ -1,7 +1,7 @@
 import { Link, useNavigate } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, isTransientError } from '../api/client';
-import { chatApi, journeyApi, requisitionApi } from '../api/services';
+import { chatApi, journeyApi, poApi, requisitionApi } from '../api/services';
 import { navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import { useMailCounts } from '../context/MailCountsContext';
@@ -175,6 +175,28 @@ function FollowUp({ step, prId }: { step: JourneyStep; prId?: string }) {
   );
 }
 
+/** The PO's buyer or Admin reminds the Store for the GRN; the "Email sent" toast comes with the response */
+function FollowUpStore({ poId }: { poId: string }) {
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    setBusy(true);
+    try {
+      await poApi.followUpStore(poId);
+    } catch (err) {
+      toast(errorMessage(err), 'info');
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <span className="step-detail">
+      <button type="button" className="btn btn-sm" onClick={send} disabled={busy} title="Email the Store a reminder to receive the goods and send the GRN">
+        {busy ? 'Sending…' : 'Follow up Store'}
+      </button>
+    </span>
+  );
+}
+
 /** "✉ Award email sent to TechNova · 25 Dec", or still on its way, or failed */
 function emailLine(e: NonNullable<JourneyStep['emails']>[number]) {
   const what = e.what ?? 'Email';
@@ -239,6 +261,7 @@ function Step({ step, prId, poId, details = true }: { step: JourneyStep; prId?: 
         {step.invoiceEmailNote && <span className="step-detail step-invoice-email" title="An invoice came in by email but could not be checked against this PO">✉ {step.invoiceEmailNote}</span>}
         {step.reviewed && <span className="step-detail step-invoice-email">Reviewed via {step.reviewed.via} · {formatDate(step.reviewed.at)}</span>}
         {step.state === 'current' && <FollowUp step={step} prId={prId} />}
+        {step.state === 'current' && step.storeFollowUp && poId && <FollowUpStore poId={poId} />}
         {step.state === 'current' && isAdmin && (
           <span className="step-detail step-admin">
             <GoToTask step={step.label} label="Open task" reviewPo={step.invoiceAwaiting ? poId : undefined} />

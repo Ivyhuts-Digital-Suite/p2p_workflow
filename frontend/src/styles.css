@@ -423,8 +423,8 @@ legend { font-weight: 600; padding: 0 6px; }
 
 /* PO, GRN and final invoice documents read from email, side by side */
 .doc-panel { display: grid; gap: 10px; }
-.doc-columns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
-.doc-column { border: 1px solid rgba(198, 179, 255, 0.2); border-radius: 10px; padding: 10px; min-width: 0; }
+.doc-columns { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.doc-column { border: 1px solid rgba(198, 179, 255, 0.2); border-radius: 10px; padding: 10px; min-width: 0; overflow-wrap: anywhere; }
 .doc-column h4 { margin: 0 0 8px; font-size: 0.95rem; }
 .doc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .doc-card { display: grid; gap: 4px; overflow-wrap: anywhere; }

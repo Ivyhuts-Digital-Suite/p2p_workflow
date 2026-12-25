@@ -26,5 +26,6 @@ router.post('/:id/approve', approvers, validate(approvalActionSchema), notifyAft
 router.post('/:id/reject', approvers, validate(rejectionSchema), ctrl.rejectPurchaseOrder);
 router.post('/:id/issue', procurement, notifyAfter('purchaseOrder'), ctrl.issuePurchaseOrder);
 router.post('/:id/cancel', procurement, validate(cancelSchema), ctrl.cancelPurchaseOrder);
+router.post('/:id/follow-up-store', procurement, ctrl.followUpStore);
 
 export default router;
