@@ -245,7 +245,8 @@ function toTrack(id: string, reference: string, title: string, raw: RawStep[], u
   const waiting = mine ? current.waiting : undefined;
   const message = !current
     ? finished
-    : waiting ?? current.blocked ?? current.note ?? (current.owner ? `${current.kind} pending at ${current.owner.label}` : `${current.label} is in progress`);
+    : // The vendor is told the team only, never the buyer's name
+      waiting ?? current.blocked ?? (current.invoiceAwaiting && user.role === ROLES.VENDOR ? 'Emailed invoice awaiting review at Procurement' : current.note) ?? (current.owner ? `${current.kind} pending at ${current.owner.label}` : `${current.label} is in progress`);
   const yourAction = mine && !waiting;
   return {
     id,
@@ -307,7 +308,7 @@ function deliveryAndPaymentSteps(po: IPurchaseOrder, records: PoRecords, at: Dir
           owner: at(ROLES.PROCUREMENT),
           ownerUserId: po.createdBy?.toString(),
           action: 'Review emailed invoice',
-          note: 'Emailed invoice awaiting review by the PO\'s buyer',
+          note: `Emailed invoice awaiting review at ${records.buyerName ? `Procurement (${records.buyerName})` : 'Procurement'}`,
           invoiceAwaiting: true,
           reviewerLabel: records.buyerName ? `Procurement (${records.buyerName})` : 'Procurement',
           invoiceEmailAt: emailed.at,

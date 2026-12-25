@@ -79,7 +79,7 @@ export function InvoicesPage() {
       }
     >
       {isFinance && <DocumentsToVerify />}
-      {user?.role !== 'VENDOR' && <EmailedInvoicesToReview onReviewed={reload} />}
+      {user?.role !== 'VENDOR' && <EmailedInvoicesToReview invoices={data} onReviewed={reload} />}
       {showForm && (
         <Modal title="Submit invoice" onClose={() => setShowForm(false)} extraWide dismissible={false}>
           <SubmitInvoiceForm
@@ -198,11 +198,15 @@ export function InvoicesPage() {
  * Invoices emailed in that wait for the PO's buyer to accept or reject them, so this page is never an empty
  * "No invoices." while one is waiting. Each opens the PO's review panel: preview, OCR fields, Accept / Reject.
  */
-function EmailedInvoicesToReview({ onReviewed }: { onReviewed: () => void }) {
-  const { hasRole } = useAuth();
+function EmailedInvoicesToReview({ invoices, onReviewed }: { invoices?: Invoice[] | null; onReviewed: () => void }) {
+  const { user, hasRole } = useAuth();
   const { data, error, reload } = useApi(() => poApi.list({ view: 'active' }), []);
   const [open, setOpen] = useState<PurchaseOrder | null>(null);
-  const waiting = data?.filter((po) => po.invoiceEmail?.awaiting) ?? [];
+  // As on the journey card: a PO with a portal invoice (not rejected) is billed, so nothing waits for review
+  const billed = new Set((invoices ?? []).filter((i) => i.status !== 'REJECTED').map((i) => i.purchaseOrder?._id));
+  const waiting = data?.filter((po) => po.invoiceEmail?.awaiting && !billed.has(po._id)) ?? [];
+  // Only Admin and the PO's buyer accept or reject; anyone else opens the panel to look
+  const canReview = (po: PurchaseOrder) => user?.role === 'ADMIN' || (!!po.createdBy && po.createdBy === user?._id);
   if (error) return <ErrorBanner message={error} />;
   if (!waiting.length) return null;
   return (
@@ -226,7 +230,7 @@ function EmailedInvoicesToReview({ onReviewed }: { onReviewed: () => void }) {
               <td className="small">{po.invoiceEmail?.note ?? 'Matched'}</td>
               <td>
                 <button type="button" className="btn btn-sm btn-primary" onClick={() => setOpen(po)}>
-                  Review &amp; Approve
+                  {canReview(po) ? 'Review & Approve' : 'View Details'}
                 </button>
               </td>
             </tr>

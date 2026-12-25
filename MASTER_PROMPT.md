@@ -1102,3 +1102,13 @@ Keep changes strictly minimal and limited to the items below; list any other gap
    - Stop the "Not matched" chip repeating the mismatch flags on the review panel.
 
 Update the e2e checks, then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 99: Role-accurate review button, billed POs off the pending list, buyer named on the card's summary line
+
+Keep changes strictly minimal and limited to the three fixes below.
+
+1. **Role-accurate button on `/invoices`:** in "Emailed invoices awaiting review", show "Review & Approve" only to those who can accept or reject (the PO's buyer and Admin). Finance and Auditors see "View Details", matching the read-only panel they open.
+2. **Exclude billed POs:** leave out any PO that already has a non-rejected portal invoice, matching the journey card's pending rule.
+3. **Buyer on the summary line:** change the card's top line from "Emailed invoice awaiting review by the PO's buyer" to "Emailed invoice awaiting review at Procurement (<Buyer name>)", matching the step caption. Fall back to "at Procurement" when the buyer's account no longer exists, and never show Admin as the owner.
+
+Update the e2e checks, then typecheck, build and e2e, and commit and push to `main`.
