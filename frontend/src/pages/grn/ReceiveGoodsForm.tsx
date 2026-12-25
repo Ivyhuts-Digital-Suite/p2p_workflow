@@ -4,7 +4,7 @@ import { toast } from '../../components/overlays';
 import { FilePicker, uploadFiles } from '../../components/Files';
 import { OcrStatus, matchLines, useOcrAutofill } from '../../components/Ocr';
 import { grnApi } from '../../api/services';
-import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction } from '../../hooks/useApi';
@@ -139,7 +139,7 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
         expiryDate: l.expiryDate || undefined,
         serialNumbers: serials.split(/[\s,]+/).filter(Boolean),
       }));
-    const ok = await action.run(async () => {
+    await action.run(async () => {
       const saved = await grnApi.create(
           {
             purchaseOrderId: po._id,
@@ -155,7 +155,6 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
       const failed = await uploadFiles(`/grn/${saved._id}/files`, grnDocs);
       if (failed.length) toast(`The GRN was posted, but not every document was uploaded: ${failed.join('; ')}. Attach it from Goods Receipt.`, 'info');
     }, `GRN posted for ${po.poNumber}. Accepted goods are now in stock.`);
-    if (ok && user) void reportSentEmails('goodsReceipt', po._id, user, email);
   };
 
   return (

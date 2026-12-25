@@ -2,7 +2,7 @@ import { Fragment, useEffect, useState } from 'react';
 import { sourcingApi } from '../../api/services';
 import { Link, useSearchParams } from 'react-router-dom';
 import { confirmAction } from '../../components/overlays';
-import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
@@ -96,7 +96,7 @@ export function SourcingPage() {
                         onClick={async () => {
                           if (!user) return;
                           const files = await confirmVendorEmail({ kind: 'rfq', id: rfq._id, title: `Publish ${rfq.rfqNumber} and email the vendors`, confirmLabel: 'Publish & Email Vendors', user, status: email });
-                          if (files && (await action.run(() => sourcingApi.publish(rfq._id, files), `${rfq.rfqNumber} published`))) void reportSentEmails('rfq', rfq._id, user, email);
+                          if (files) await action.run(() => sourcingApi.publish(rfq._id, files), `${rfq.rfqNumber} published`);
                         }}
                       >
                         {emailLabel(email, 'Publish', 'Publish & Email Vendors')}

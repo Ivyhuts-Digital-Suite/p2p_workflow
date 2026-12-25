@@ -1,7 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { sourcingApi, vendorApi } from '../../api/services';
 import { FilePicker, uploadFiles } from '../../components/Files';
-import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { toast } from '../../components/overlays';
 import { ErrorBanner } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
@@ -62,7 +62,6 @@ export function CreateRfqForm({ onCreated, onCancel, fromPr }: { onCreated: () =
         return;
       }
       toast(toSelected ? `RFQ sent privately to ${vendorIds.length} vendor${vendorIds.length === 1 ? '' : 's'}` : 'RFQ published to all vendors: bidding is live');
-      if (user) void reportSentEmails('rfq', rfqId, user, email);
     });
   };
 

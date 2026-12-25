@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { toast } from '../components/overlays';
 
 export const TOKEN_KEY = 'p2p_token';
 
@@ -20,8 +21,26 @@ export function isTransientError(err: unknown): boolean {
   return axios.isAxiosError(err) && (!err.response || err.response.status === 503);
 }
 
+/** The emails an action queued, from the response header: "Email sent: from … to …" once the action completes */
+function toastSentEmails(header: unknown) {
+  if (typeof header !== 'string' || !header) return;
+  try {
+    const sent = JSON.parse(decodeURIComponent(header)) as { from: string; to: string[] }[];
+    for (const from of [...new Set(sent.map((e) => e.from))]) {
+      const to = [...new Set(sent.filter((e) => e.from === from).flatMap((e) => e.to))];
+      const shown = `${to.slice(0, 3).join(', ')}${to.length > 3 ? ` and ${to.length - 3} more` : ''}`;
+      setTimeout(() => toast(`Email sent: from ${from} to ${shown}`, 'success', 9000), 0);
+    }
+  } catch {
+    /* a courtesy only: the action itself has succeeded */
+  }
+}
+
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    toastSentEmails(response.headers['x-sent-emails']);
+    return response;
+  },
   async (error) => {
     const config = error?.config as (typeof error.config & { retried503?: boolean }) | undefined;
     if (axios.isAxiosError(error) && error.response?.status === 503 && config && !config.retried503) {

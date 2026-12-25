@@ -1,7 +1,7 @@
 import { FormEvent, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { requisitionApi, sourcingApi, vendorApi } from '../../api/services';
-import { emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
 import { CreateRfqForm } from '../sourcing/CreateRfqForm';
 import { PrDetail } from './PrDetail';
@@ -154,9 +154,9 @@ export function RequisitionsPage() {
   const actionsFor = (pr: Requisition) => {
     const own = pr.requester._id === user?._id;
     const buttons: JSX.Element[] = [];
-    /** Runs an action; for one that emails (`notifies`), then says what was sent */
-    const runIt = async (run: () => Promise<unknown>, done: string, notifies: boolean) => {
-      if ((await action.run(run, done)) && notifies && user) void reportSentEmails('requisition', pr._id, user, email);
+    /** Runs an action; any email it sends is reported from the response (see api/client.ts) */
+    const runIt = async (run: () => Promise<unknown>, done: string) => {
+      await action.run(run, done);
     };
     const add = (label: string, run: () => Promise<unknown>, done: string, tone = '', notifies = false) =>
       buttons.push(
@@ -164,7 +164,7 @@ export function RequisitionsPage() {
           key={label}
           className={`btn btn-sm ${tone}`}
           disabled={action.busy}
-          onClick={() => void runIt(run, done, notifies)}
+          onClick={() => void runIt(run, done)}
         >
           {label}
         </button>,
@@ -177,7 +177,7 @@ export function RequisitionsPage() {
           disabled={action.busy}
           onClick={async () => {
             const reason = await askReason(title, 3, confirmLabel);
-            if (reason) void runIt(() => run(reason), done, notifies);
+            if (reason) void runIt(() => run(reason), done);
           }}
         >
           {label}

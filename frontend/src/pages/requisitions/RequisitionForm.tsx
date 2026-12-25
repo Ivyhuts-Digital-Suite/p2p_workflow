@@ -3,7 +3,7 @@ import { adminApi, requisitionApi } from '../../api/services';
 import { FilePicker, uploadFiles } from '../../components/Files';
 import { ItemSearch } from '../../components/ItemSearch';
 import { toast } from '../../components/overlays';
-import { emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
@@ -63,18 +63,14 @@ export function RequisitionForm({ onCreated, onCancel, pr }: { onCreated: () => 
       isEmergency,
       emergencyReason: isEmergency ? emergencyReason : undefined,
     };
-    let savedId = pr?._id ?? '';
     void run(
       async () => {
         const saved = pr ? await requisitionApi.update(pr._id, body) : await requisitionApi.create(body);
-        savedId = saved._id;
         const failed = await uploadFiles(`/requisitions/${saved._id}/files`, files);
         if (failed.length) toast(`Saved, but not every file was uploaded: ${failed.join('; ')}. Attach it again from the PR.`, 'info');
       },
       pr ? `${pr.prNumber} updated and sent for approval again` : 'PR submitted for approval',
-    ).then((ok) => {
-      if (ok && user) void reportSentEmails('requisition', savedId, user, email);
-    });
+    );
   };
 
   return (

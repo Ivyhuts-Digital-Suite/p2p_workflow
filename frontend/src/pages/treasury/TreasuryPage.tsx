@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { invoiceApi, requisitionApi, sourcingApi, treasuryApi } from '../../api/services';
-import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Card, Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
@@ -325,7 +325,7 @@ export function TreasuryPage() {
                           onClick={async () => {
                             if (!user) return;
                             const files = await confirmVendorEmail({ kind: 'payment', id: p._id, title: `Release ${p.paymentRef} and email the vendor`, confirmLabel: 'Release & Email Vendor', user, status: email });
-                            if (files && (await action.run(() => treasuryApi.release(p._id, modeFor(p._id), files), `${p.paymentRef} sent to the bank`))) void reportSentEmails('payment', p._id, user, email);
+                            if (files) await action.run(() => treasuryApi.release(p._id, modeFor(p._id), files), `${p.paymentRef} sent to the bank`);
                           }}
                         >
                           {emailLabel(email, 'Release', 'Release & Email Vendor')}

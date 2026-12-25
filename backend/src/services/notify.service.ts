@@ -1,9 +1,10 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { waitUntil } from '@vercel/functions';
 import { Request, RequestHandler } from 'express';
 import { Types } from 'mongoose';
 import { env } from '../config/env';
 import { ROLES, Role } from '../constants/roles';
-import { PAYMENT_STATUS, PO_STATUS, PR_STATUS, RFQ_STATUS, VENDOR_STATUS } from '../constants/status';
+import { ITEM_TYPE, PAYMENT_STATUS, PO_STATUS, PR_STATUS, RFQ_STATUS, VENDOR_STATUS } from '../constants/status';
 import { EmailMessage, IMailAddress, IMailLinks, IOutAttachment } from '../models/EmailMessage';
 import { purchaseOrderPdf } from './pdf.service';
 import { GoodsReceipt } from '../models/GoodsReceipt';
@@ -208,6 +209,9 @@ async function enqueue(out: Outgoing, triggeredBy?: string, attachmentKeys: stri
       sendStatus: 'QUEUED',
       outAttachments,
     });
+    // Reported to whoever's action queued it, when the mailbox can send and the address is a real one
+    const real = to.filter((a) => !(skipReserved && isReservedAddress(a.email))).map((a) => a.email);
+    if (real.length && settings.gmailConnectedAt && !settings.gmailNeedsReconnect && settings.gmailEmail) queuedThisRequest.getStore()?.push({ from: settings.gmailEmail, to: real, audience: out.audience });
     return doc._id;
   } catch (err) {
     if ((err as { code?: number }).code === 11000) return null;
@@ -380,6 +384,7 @@ const TAG = {
   documents: 'Ready for 3-way match (Finance)',
   issued: 'Purchase order issued',
   grn: 'Delivery issue, action needed',
+  grnRequest: 'Goods received? Send GRN',
   invoiceRejected: 'Invoice rejected, resubmit',
   invoiceReceived: 'Invoice to verify (Finance)',
   paid: 'Payment released',
@@ -464,7 +469,7 @@ export async function notifyEmailedInvoiceRejected(emailId: Types.ObjectId, trig
     },
     triggeredBy,
   );
-  if (id) await drainOutbox(Date.now() + 5000, [id]);
+  if (id) await sendQueued([id], 5000);
 }
 
 // ---- Events ------------------------------------------------------------------------------------------
@@ -747,7 +752,7 @@ async function goodsReceiptEmails(id: string): Promise<Outgoing[]> {
 async function invoiceEmails(id: string): Promise<Outgoing[]> {
   const invoice = await Invoice.findById(id);
   if (!invoice) return [];
-  const po = await PurchaseOrder.findById(invoice.purchaseOrder).select('poNumber rfq requisitions vendor documentReview');
+  const po = await PurchaseOrder.findById(invoice.purchaseOrder).select('poNumber rfq requisitions vendor documentReview items grandTotal');
   if (!po) return [];
   const rfq = await RFQ.findById(po.rfq).select('title');
   const title = rfq?.title ?? po.poNumber;
@@ -778,9 +783,35 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
     ];
   }
   if (invoice.status === 'SUBMITTED' || invoice.status === 'MATCHED' || invoice.status === 'EXCEPTION') {
+    const out: Outgoing[] = [];
+    // With the invoice in, the PO waits for the Store to receive and inspect the goods: asked once per PO
+    const goods = po.items.some((i) => i.itemType !== ITEM_TYPE.SERVICE);
+    if (goods && !(await GoodsReceipt.exists({ purchaseOrder: po._id }))) {
+      const mailbox = (await loadSettings()).gmailEmail;
+      out.push({
+        event: 'grn.request',
+        journeyStep: 'Goods receipt & inspection',
+        audience: 'INTERNAL',
+        audienceLabel: 'the Store',
+        to: await staff(ROLES.STORE),
+        threadKey: `po:${po._id}:internal`,
+        threadSubject: subjectLine(po.poNumber, title, TAG.grnRequest),
+        dedupeKey: `grn.request:${po._id}`,
+        links,
+        template: {
+          heading: `${po.poNumber}: ready for goods receipt`,
+          why: `The invoice and PO for "${title}" (${formatMoney(total ?? po.grandTotal)}) are ready for goods receipt and inspection.`,
+          todo: `Once the goods arrive, create and send the GRN by email with ${mailbox ?? 'the Pulse Save mailbox'} in CC, or record it directly in Pulse Save.`,
+          next: 'Once the GRN is received, it moves to Finance for the 3-way match.',
+          lines: [`Purchase order: ${po.poNumber} · ${formatMoney(po.grandTotal)}`],
+          path: '/purchase-orders',
+        },
+      });
+    }
     // Finance already has the PO's documents email, which covers this invoice: one email, not two
-    if (po.documentReview?.readyAt && !po.documentReview.verifiedAt) return [];
+    if (po.documentReview?.readyAt && !po.documentReview.verifiedAt) return out;
     return [
+      ...out,
       {
         event: 'invoice.received',
         journeyStep: 'Invoice verification & 3-way match',
@@ -915,18 +946,60 @@ export type EmailEventKind = keyof typeof EMAIL_EVENTS;
  * `triggeredBy` is the person whose action caused it, so the emails show in their Sent tab.
  */
 export async function notifyRecord(kind: EmailEventKind, id: string, triggeredBy?: string, attachmentKeys: string[] = []): Promise<void> {
-  if (!emailEnabled() || !Types.ObjectId.isValid(id)) return;
+  await sendQueued(await queueRecord(kind, id, triggeredBy, attachmentKeys));
+}
+
+/** Queues the emails a record's new state calls for, without sending them. Never throws. */
+export async function queueRecord(kind: EmailEventKind, id: string, triggeredBy?: string, attachmentKeys: string[] = []): Promise<Types.ObjectId[]> {
+  const queued: Types.ObjectId[] = [];
+  if (!emailEnabled() || !Types.ObjectId.isValid(id)) return queued;
   try {
-    const queued: Types.ObjectId[] = [];
     for (const out of await EMAIL_EVENTS[kind](id)) {
       const queuedId = await enqueue(out, triggeredBy, attachmentKeys);
       if (queuedId) queued.push(queuedId);
     }
-    if (queued.length) await drainOutbox(Date.now() + 10_000, queued);
   } catch (err) {
     console.warn(`[mail] ${kind} notification failed (${(err as Error).name})`);
   }
+  return queued;
 }
+
+/** Sends queued emails: after the response when inside a request (so it is not held up), otherwise now. */
+export async function sendQueued(ids: Types.ObjectId[], ms = 10_000): Promise<void> {
+  if (!ids.length) return;
+  const work = drainOutbox(Date.now() + ms, ids).catch((err) => console.warn(`[mail] sending failed (${(err as Error).name})`));
+  if (queuedThisRequest.getStore()) afterResponse(work);
+  else await work;
+}
+
+// ---- "Email sent" for the person whose action sent it ----------------------------------------------
+
+interface QueuedNote {
+  from: string;
+  to: string[];
+  audience: 'VENDOR' | 'INTERNAL';
+}
+/** The emails queued while handling one request */
+const queuedThisRequest = new AsyncLocalStorage<QueuedNote[]>();
+export const SENT_EMAILS_HEADER = 'X-Sent-Emails';
+
+/**
+ * App middleware: the response to an action carries the emails it queued (from, to) in a header, so the app can say
+ * "Email sent" without asking again. A vendor is not shown staff addresses, only that the hospital team was emailed.
+ */
+export const reportQueuedEmails: RequestHandler = (req, res, next) => {
+  const notes: QueuedNote[] = [];
+  const json = res.json.bind(res);
+  res.json = (payload) => {
+    if (notes.length && !res.headersSent) {
+      const vendor = req.user?.role === ROLES.VENDOR;
+      const shown = notes.map((n) => ({ from: n.from, to: vendor && n.audience === 'INTERNAL' ? ['the hospital team'] : n.to }));
+      res.setHeader(SENT_EMAILS_HEADER, encodeURIComponent(JSON.stringify(shown)));
+    }
+    return json(payload);
+  };
+  queuedThisRequest.run(notes, () => next());
+};
 
 /** Work started after the response. On Vercel the function stays alive until it finishes; locally it simply runs. */
 export function afterResponse(work: Promise<unknown>) {
@@ -965,12 +1038,14 @@ export const notifyAfter =
     const json = res.json.bind(res);
     // Started from inside the handler's own call, so the work stays tied to this request on Vercel.
     res.json = (payload) => {
-      const sent = json(payload);
-      if (res.statusCode < 300) {
-        const id = idOf(pick(req, payload as Record<string, unknown> | undefined));
-        if (id) afterResponse(notifyRecord(kind, id, req.user?.id, attachmentKeys));
-      }
-      return sent;
+      const id = res.statusCode < 300 ? idOf(pick(req, payload as Record<string, unknown> | undefined)) : undefined;
+      if (!id) return json(payload);
+      // Queued before the response, so it can say who was emailed; sent just after it
+      void queueRecord(kind, id, req.user?.id, attachmentKeys).then((queued) => {
+        json(payload);
+        return sendQueued(queued);
+      });
+      return res;
     };
     next();
   };

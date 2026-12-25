@@ -4,7 +4,7 @@ import { errorDetails, errorMessage } from '../../api/client';
 import { poApi, sourcingApi } from '../../api/services';
 import { FileLinks, RecordFiles } from '../../components/Files';
 import { Modal, toast } from '../../components/overlays';
-import { reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { useOutboundEmail } from '../../components/outboundEmail';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
@@ -73,8 +73,6 @@ function AwardDialog({ rfq, bid, onClose, onDone }: { rfq: Rfq; bid: Bid; onClos
         toast(`${bid.vendor.companyName} selected. ${result.po.poNumber} generated; it is above your authority, so it is waiting for ${next?.role ?? 'approval'}.`);
       } else toast(`${bid.vendor.companyName} selected. ${result.po?.poNumber} generated, approved and issued to the vendor.`);
       await onDone();
-      // What the award emailed, and to whom, once it has gone (the award and PO emails to the vendor, an approver's)
-      if (result.po && user) void reportSentEmails('purchaseOrder', result.po._id, user, email);
       if (!result.poError) onClose();
     } catch (err) {
       const details = errorDetails<BudgetCheck>(err);

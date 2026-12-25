@@ -1,4 +1,3 @@
-import { afterResponse } from '../../services/notify.service';
 import { FilterQuery } from 'mongoose';
 import { AuthUser } from '../../types/auth';
 import { storedFileView } from '../../models/storedFile';
@@ -182,7 +181,7 @@ export const createGrn = asyncHandler(async (req, res) => {
     }
   }
   // PO, GRN and invoice may now all be in: Finance is told whichever way each arrived
-  afterResponse(import('../../services/mailWorkflow.service').then((m) => m.refreshDocumentSet(grn.purchaseOrder)).catch(() => false));
+  await import('../../services/mailWorkflow.service').then((m) => m.refreshDocumentSet(grn.purchaseOrder)).catch(() => false);
   res.status(201).json(saved);
 });
 

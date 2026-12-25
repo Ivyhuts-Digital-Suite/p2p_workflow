@@ -7,7 +7,7 @@ import { InvoiceLineInput, recordInvoice } from '../modules/invoice/invoice.cont
 import { AuthUser } from '../types/auth';
 import { ApiError } from '../utils/ApiError';
 import { billableByPo, checkInvoiceEmail } from './emailGuide.service';
-import { afterResponse, notifyRecord } from './notify.service';
+import { notifyRecord } from './notify.service';
 
 type InvoiceHeader = { invoiceNumber: string; invoiceDate: Date; claimedTotal: number };
 
@@ -24,7 +24,7 @@ export async function acceptEmailedInvoice(message: EmailMessageDocument, po: Pu
   try {
     const invoice = await recordInvoice(po, header, items, user, { sourceEmail: message._id });
     await EmailMessage.updateOne({ _id: message._id }, { $set: { 'invoiceReview.invoice': invoice._id, 'links.invoice': invoice._id } });
-    afterResponse(notifyRecord('invoice', invoice.id, user.id));
+    await notifyRecord('invoice', invoice.id, user.id);
     return invoice;
   } catch (err) {
     await EmailMessage.updateOne({ _id: message._id }, { $unset: { invoiceReview: '' } });

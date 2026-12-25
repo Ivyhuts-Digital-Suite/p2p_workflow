@@ -6,7 +6,6 @@ import { INVOICE_STATUS, OVERRIDABLE_EXCEPTIONS, PO_INVOICEABLE_STATUSES, PO_STA
 import { currentUser } from '../../middleware/auth';
 import { IInvoice, Invoice, InvoiceDocument } from '../../models/Invoice';
 import { PurchaseOrder, PurchaseOrderDocument } from '../../models/PurchaseOrder';
-import { afterResponse } from '../../services/notify.service';
 import { applyMatch, isCleared, performThreeWayMatch } from '../../services/matching.service';
 import { invoicePendingAt, loadDirectory } from '../../services/workflow.service';
 import { AuthUser } from '../../types/auth';
@@ -76,7 +75,7 @@ export async function recordInvoice(
   applyMatch(invoice, await performThreeWayMatch(invoice), user.id);
   await invoice.save();
   // PO, GRN and invoice may now all be in: Finance is told whichever way each arrived
-  afterResponse(import('../../services/mailWorkflow.service').then((m) => m.refreshDocumentSet(po._id)).catch(() => false));
+  await import('../../services/mailWorkflow.service').then((m) => m.refreshDocumentSet(po._id)).catch(() => false);
   return invoice;
 }
 
@@ -157,7 +156,7 @@ export const rejectInvoice = asyncHandler(async (req, res) => {
   invoice.status = INVOICE_STATUS.REJECTED;
   invoice.rejectionReason = req.body.reason;
   await invoice.save();
-  afterResponse(import('../../services/mailWorkflow.service').then((m) => m.refreshDocumentSet(invoice.purchaseOrder)).catch(() => false));
+  await import('../../services/mailWorkflow.service').then((m) => m.refreshDocumentSet(invoice.purchaseOrder)).catch(() => false);
   res.json(invoice);
 });
 

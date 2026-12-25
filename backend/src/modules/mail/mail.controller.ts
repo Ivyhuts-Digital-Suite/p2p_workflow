@@ -540,7 +540,7 @@ export const reviewEmailedInvoice = asyncHandler(async (req, res) => {
   if (decision === 'REJECT') {
     const done = await EmailMessage.updateOne({ _id: message._id, invoiceReview: { $exists: false } }, { $set: { invoiceReview: { decision: 'REJECTED', by: oid(user.id), at: new Date(), reason: reason!.trim() } } });
     if (!done.modifiedCount) throw ApiError.conflict('This invoice was already reviewed');
-    afterResponse(notifyEmailedInvoiceRejected(message._id, user.id));
+    await notifyEmailedInvoiceRejected(message._id, user.id);
     return res.json({ decision: 'REJECTED' });
   }
   const invoice = await acceptEmailedInvoice(message, po, header, items!, user);

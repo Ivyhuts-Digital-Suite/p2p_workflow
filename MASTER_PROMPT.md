@@ -1144,3 +1144,22 @@ Fix only these two items (no other changes, no refactors):
    - The body has three short lines: **Why** (who triggered it, and the item and amount), **Action needed** (the exact step), **What happens next** (one line on what follows).
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 103: Automatic GRN request email to the Store; "Email sent" toast after every emailing action
+
+Add only these two items (no other changes, no refactors):
+
+1. **GRN request email to the Store:**
+   - **Trigger:** once per PO, when it reaches "Waiting for the Store to receive and inspect the goods" (e.g. its emailed invoice is accepted or auto-accepted, or it is issued). No duplicates.
+   - **Recipients:** the Store user(s).
+   - **Subject (Phase 102 format):** `<PO-NUMBER>: <item> — Goods received? Send GRN | Pulse Save`, under 90 characters.
+   - **Body (three lines):**
+     - **Why:** the invoice/PO for the item (and amount) is ready for goods receipt and inspection.
+     - **Action needed:** once goods arrive, create and send the GRN by email with the Pulse Save mailbox in CC, or record it in Pulse Save.
+     - **What happens next:** once the GRN is received, it moves to Finance for the 3-way match.
+   - Logged in the PO's Email Thread view.
+2. **"Email sent" toast:**
+   - Whenever an action sends an email (a Send button, or automatically after an approval, acceptance, rejection, issue or task completion), show a bottom toast once the action completes: "Email sent: from <sender> to <recipients>" (comma-separated, or a count when many).
+   - Return the sent email's from/to in the API responses, so the existing toast shows it without extra network calls.
+
+Run typecheck, build and e2e, and commit and push to `main`.

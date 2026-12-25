@@ -51,7 +51,7 @@ async function main() {
   const server = app.listen(0);
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
 
-  type Res = { status: number; body: any };
+  type Res = { status: number; body: any; headers: Headers };
   const call = async (method: string, path: string, token?: string, body?: unknown): Promise<Res> => {
     const res = await fetch(base + path, {
       method,
@@ -59,7 +59,7 @@ async function main() {
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const text = await res.text();
-    return { status: res.status, body: text ? JSON.parse(text) : null };
+    return { status: res.status, body: text ? JSON.parse(text) : null, headers: res.headers };
   };
   const login = async (account: string) => {
     const res = await call('POST', '/auth/login', undefined, { email: `${account}@p2p.local`, password: PASSWORD });
@@ -2372,9 +2372,19 @@ async function main() {
         // Medium-agnostic: a PO whose GRN and invoice were both entered in the portal also reaches Finance
         const portalFlow = await acceptedPo('Portal only gloves', 'GOODS', 1, 25);
         const portalPo = (await PurchaseOrder.findById(portalFlow.po._id))!;
-        await call('POST', '/invoices', t.vendor1, { purchaseOrderId: portalFlow.po._id, invoiceNumber: 'PORTAL-1', invoiceDate: new Date().toISOString(), claimedTotal: portalPo.grandTotal, items: [{ poItemId: portalPo.items[0]._id, quantity: 1, unitPrice: portalPo.items[0].unitPrice, taxRate: portalPo.items[0].taxRate }] });
+        const portalInvoiced = await call('POST', '/invoices', t.vendor1, { purchaseOrderId: portalFlow.po._id, invoiceNumber: 'PORTAL-1', invoiceDate: new Date().toISOString(), claimedTotal: portalPo.grandTotal, items: [{ poItemId: portalPo.items[0]._id, quantity: 1, unitPrice: portalPo.items[0].unitPrice, taxRate: portalPo.items[0].taxRate }] });
         check('documents: an invoice alone is not enough', !(await PurchaseOrder.findById(portalFlow.po._id))?.documentReview?.readyAt);
-        await call('POST', '/grn', t.store, grnFor(portalFlow.po, { receivedQty: 1, acceptedQty: 1 }));
+        // Phase 103: with the invoice in, the Store is asked once for the GRN, in the PO's internal thread
+        const sentHeader = (r: Res) => JSON.parse(decodeURIComponent(r.headers.get('x-sent-emails') ?? '%5B%5D')) as { from: string; to: string[] }[];
+        const grnAsk = await EmailMessage.findOne({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id });
+        check('grn request: the Store is emailed once the invoice is in, in the PO\u2019s thread', !!grnAsk && grnAsk.to.some((a) => a.email === 'store@p2p.local') && grnAsk.threadKey === `po:${portalFlow.po._id}:internal` && grnAsk.audience === 'INTERNAL', grnAsk && { to: grnAsk.to, thread: grnAsk.threadKey });
+        check('grn request: the subject keeps the PO code and asks for the GRN, under 90 characters', /^PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(grnAsk?.subject ?? '') && (grnAsk?.subject.length ?? 99) <= 90, grnAsk?.subject);
+        check('grn request: the body says why (item and amount), the action (the mailbox in CC) and what happens next', /Why: .+\((?:₹|INR).+\) are ready for goods receipt and inspection\.\nAction needed: .+office@hospital\.test in CC.+\nWhat happens next: Once the GRN is received, it moves to Finance/.test(grnAsk?.bodyText ?? ''), grnAsk?.bodyText);
+        check('sent toast: the vendor\u2019s response says the hospital team was emailed, with no staff address', portalInvoiced.status === 201 && sentHeader(portalInvoiced).length > 0 && sentHeader(portalInvoiced).every((e) => e.from === 'office@hospital.test' && e.to.join() === 'the hospital team'), sentHeader(portalInvoiced));
+        const portalGrn = await call('POST', '/grn', t.store, grnFor(portalFlow.po, { receivedQty: 1, acceptedQty: 1 }));
+        const financeAddress = (await User.findOne({ role: 'FINANCE' }))!.email;
+        check('sent toast: the Store\u2019s GRN response names who was emailed (Finance\u2019s documents email), from the mailbox', sentHeader(portalGrn).some((e) => e.from === 'office@hospital.test' && e.to.includes(financeAddress)), sentHeader(portalGrn));
+        check('grn request: sent only once per PO', (await EmailMessage.countDocuments({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id })) === 1);
         let portalFlagged = false;
         for (let i = 0; i < 30 && !portalFlagged; i++) { await sleep(100); portalFlagged = !!(await PurchaseOrder.findById(portalFlow.po._id))?.documentReview?.readyAt; }
         await settled();

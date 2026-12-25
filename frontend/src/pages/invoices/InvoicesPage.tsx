@@ -2,7 +2,7 @@ import { Fragment, useState } from 'react';
 import { RecordFiles } from '../../components/Files';
 import { invoiceApi, mailApi, poApi } from '../../api/services';
 import { DocumentsPanel } from '../../components/MailViews';
-import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Card, Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
@@ -47,7 +47,7 @@ export function InvoicesPage() {
             const reason = await askReason(`Reject ${inv.internalRef}`, 3, emailLabel(email, 'Reject', 'Continue'));
             if (!reason || !user) return;
             const files = await confirmVendorEmail({ kind: 'invoice', id: inv._id, title: `Reject ${inv.internalRef} and email the vendor`, confirmLabel: 'Reject & Email Vendor', user, status: email });
-            if (files && (await action.run(() => invoiceApi.reject(inv._id, reason, files), `${inv.internalRef} rejected`))) void reportSentEmails('invoice', inv._id, user, email);
+            if (files) await action.run(() => invoiceApi.reject(inv._id, reason, files), `${inv.internalRef} rejected`);
           }}
         >
           {emailLabel(email, 'Reject', 'Reject & Email Vendor')}

@@ -1,4 +1,5 @@
 import cors from 'cors';
+import { SENT_EMAILS_HEADER, reportQueuedEmails } from './services/notify.service';
 import express from 'express';
 import helmet from 'helmet';
 import morgan from 'morgan';
@@ -11,7 +12,7 @@ export function createApp() {
   const app = express();
 
   app.use(helmet());
-  app.use(cors({ origin: env.clientOrigin, credentials: true }));
+  app.use(cors({ origin: env.clientOrigin, credentials: true, exposedHeaders: [SENT_EMAILS_HEADER] }));
   app.use(
     express.json({
       // Room for GRN photos, which the browser compresses to about 4 MB in all before sending.
@@ -24,7 +25,7 @@ export function createApp() {
   );
   app.use(morgan(env.isProduction ? 'combined' : 'dev'));
 
-  app.use('/api', requireDatabase, auditTrail, apiRoutes);
+  app.use('/api', requireDatabase, reportQueuedEmails, auditTrail, apiRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

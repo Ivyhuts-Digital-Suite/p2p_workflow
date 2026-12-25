@@ -696,6 +696,7 @@ const EMAIL_WHAT: Record<string, string> = {
   'po.issued': 'PO email',
   'po.documents': 'Documents email',
   'grn.recorded': 'Delivery note',
+  'grn.request': 'GRN request',
   'invoice.received': 'Invoice email',
   'invoice.rejected': 'Invoice rejection',
   'payment.released': 'Payment advice',

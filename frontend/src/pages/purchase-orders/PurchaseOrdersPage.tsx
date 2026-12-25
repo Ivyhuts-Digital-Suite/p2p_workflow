@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { DocumentsPanel } from '../../components/MailViews';
 import { RecordFiles } from '../../components/Files';
 import { poApi } from '../../api/services';
-import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
+import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
@@ -81,7 +81,7 @@ export function PurchaseOrdersPage() {
 
   /** Runs an action, then says which emails it sent (if email is on) */
   const runAndReport = async (poId: string, fn: () => Promise<unknown>, done: string) => {
-    if ((await action.run(fn, done)) && user) void reportSentEmails('purchaseOrder', poId, user, email);
+    await action.run(fn, done);
   };
 
   /** Issuing emails the vendor: show who gets it and which files go with it first */
