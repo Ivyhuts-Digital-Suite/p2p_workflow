@@ -1266,3 +1266,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 STRICT SCOPE, label text only. Under "Attach photo": "Optional: photo of physical goods, boxes, or any damage for inspection proof (not scanned by OCR)." Under "Delivery challan or signed GRN (document)": "Upload signed GRN / delivery challan (PDF or image) — scanned by OCR to auto-fill quantities & boxes, and shown to Finance in Documents."
 
 Run typecheck and build, and commit and push to `main`.
+
+## Phase 117: No false "Delivery issue" on a clean GRN; Preview in the vendor email dialog
+
+STRICT SCOPE. (1) In Receive Goods, "Record GRN & Email Vendor", the vendor email dialog (subject "Delivery issue, action needed") and the orange highlight appear only for a real shortage, over/under-receipt against what is still to receive, or rejected quantity, matching the server, which emails the vendor only then. An OCR-filled quantity that matches what is still to receive gets a neutral mark. (2) In the "Record the GRN … and email the vendor" dialog, each attachment (the PO PDF, emailed files) has a Preview button that opens it in a new tab before sending.
+
+Run typecheck, build and e2e, and commit and push to `main`.

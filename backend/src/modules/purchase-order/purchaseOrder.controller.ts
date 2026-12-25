@@ -16,6 +16,7 @@ import {
 import { currentUser } from '../../middleware/auth';
 import { Bid } from '../../models/Bid';
 import { EmailMessage } from '../../models/EmailMessage';
+import { purchaseOrderPdf } from '../../services/pdf.service';
 import { GoodsReceipt } from '../../models/GoodsReceipt';
 import { IInvoice, Invoice } from '../../models/Invoice';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../../models/PurchaseOrder';
@@ -426,6 +427,16 @@ export const uploadPoFile = asyncHandler(async (req, res) => {
   const file = await storeUpload(req, DRIVE_SUBFOLDERS.poGrnInvoices, user.id, po.poNumber);
   await PurchaseOrder.updateOne({ _id: po._id }, { $push: { files: file } });
   res.status(201).json({ files: [...po.files, file].map(storedFileView) });
+});
+
+/** The PO as the PDF emailed with it, to preview before sending (same access as the PO itself) */
+export const downloadPoPdf = asyncHandler(async (req, res) => {
+  const po = await loadPo(req.params.id, currentUser(req));
+  const pdf = await purchaseOrderPdf(po.id as string);
+  if (!pdf) throw ApiError.notFound('PO PDF');
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader('Content-Disposition', `inline; filename="${pdf.name.replace(/[^\w.\- ]+/g, '_')}"`);
+  res.send(pdf.data);
 });
 
 export const downloadPoFile = asyncHandler(async (req, res) => {

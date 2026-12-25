@@ -4,6 +4,7 @@ import { mailApi } from '../api/services';
 import { useAuth } from '../context/AuthContext';
 import type { ComposeKind, ComposePreview, OutboundStatus, RecentSentEmail, Role, User } from '../types';
 import { Modal, toast } from './overlays';
+import { openStoredFile } from './Files';
 
 /**
  * Workflow email in the browser: whether actions send it (so buttons can say "& Email Vendor"), the send
@@ -77,6 +78,13 @@ const changed = () => listeners.forEach((l) => l());
  * Resolves to the chosen attachment keys, or null if the person cancels (the action should not run then).
  * With email off it resolves at once to no attachments, so the action runs as before.
  */
+/** Where an attachment can be opened before sending: the PO's PDF, or a file from an email; none for photos not yet saved */
+function previewPath(key: string, current: { kind: ComposeKind; id: string }): string | null {
+  if (key === 'pdf:po' && (current.kind === 'purchaseOrder' || current.kind === 'goodsReceipt')) return `/purchase-orders/${current.id}/pdf`;
+  const mail = /^mail:([a-f0-9]{24}):([a-f0-9]{24})$/.exec(key);
+  return mail ? `/mail/${mail[1]}/attachments/${mail[2]}` : null;
+}
+
 export function confirmVendorEmail(opts: Omit<DialogRequest, 'resolve'>): Promise<string[] | null> {
   if (!opts.status.enabled) return Promise.resolve([]);
   return new Promise((resolve) => {
@@ -188,6 +196,21 @@ function SendDialog({ request: current }: { request: DialogRequest }) {
                   {a.detail && <span className="muted small"> · from “{a.detail}”</span>}
                 </span>
                 <span className="muted small">{sizeText(sizeOf(a.key, a.size))}</span>
+                {previewPath(a.key, current) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    title="Open it in a new tab before sending"
+                    onClick={(e) => {
+                      // Inside the label: opening it must not tick or untick the file
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void openStoredFile(previewPath(a.key, current)!, { name: a.name, mimeType: a.mimeType });
+                    }}
+                  >
+                    Preview
+                  </button>
+                )}
               </label>
             ))}
             <p className={`small ${tooBig ? 'send-email-over' : 'muted'}`}>

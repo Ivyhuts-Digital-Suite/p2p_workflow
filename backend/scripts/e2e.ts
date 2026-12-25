@@ -2432,6 +2432,9 @@ async function main() {
         const afterConfirm = await poRow('store', emailedGrnFlow.po._id);
         const goodsStep = (await call('GET', `/requisitions/${emailedGrnFlow.pr._id}/journey`, t.procurement)).body?.steps?.find((st: any) => st.label === 'Goods receipt & inspection');
         check('confirm GRN from email: saving records a normal portal GRN; the flag goes and the goods receipt step is done', confirmed.status === 201 && !afterConfirm?.grnEmail && goodsStep?.state === 'done', { status: confirmed.status, step: goodsStep });
+        // Phase 117: the PO's PDF can be previewed before it is emailed, with the PO's own access
+        const poPdf = await raw(`/purchase-orders/${emailedGrnFlow.po._id}/pdf`, t.store);
+        check('preview: the PO PDF opens for staff before sending, as a PDF', poPdf.status === 200 && poPdf.bytes.subarray(0, 4).toString() === '%PDF', poPdf.status);
         // Phase 112: an emailed invoice under review is not offered again as a portal invoice
         const underReview = await poRow('vendor1', replyFlow.po._id);
         check('vendor: no Submit Invoice while the emailed invoice is under review', underReview?.invoiceEmail?.awaiting === true && underReview?.canInvoice === false && !underReview?.grnEmail, { canInvoice: underReview?.canInvoice, invoiceEmail: underReview?.invoiceEmail });

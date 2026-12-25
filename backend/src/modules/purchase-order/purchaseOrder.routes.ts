@@ -21,6 +21,7 @@ router.get('/:id/email-guide', ctrl.getEmailGuide);
 router.get('/:id', ctrl.getPurchaseOrder);
 router.post('/:id/files', procurement, rawUpload, ctrl.uploadPoFile);
 router.get('/:id/files/:fileId', ctrl.downloadPoFile);
+router.get('/:id/pdf', ctrl.downloadPoPdf);
 router.post('/from-bid/:bidId', procurement, validate(createPoSchema), notifyAfter('purchaseOrder', bodyId), ctrl.createFromBid);
 router.post('/:id/approve', approvers, validate(approvalActionSchema), notifyAfter('purchaseOrder'), ctrl.approvePurchaseOrder);
 router.post('/:id/reject', approvers, validate(rejectionSchema), ctrl.rejectPurchaseOrder);

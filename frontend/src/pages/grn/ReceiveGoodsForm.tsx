@@ -154,10 +154,16 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
     }
   };
 
+  // The vendor is emailed (as the server decides) only about a real problem on a line received now: still short of
+  // what was ordered after this GRN, or some of it not accepted. A clean, complete delivery is not emailed.
+  const deliveryIssue = goodsLines.some((i) => {
+    const l = lineFor(i._id);
+    return l.receivedQty > 0 && (i.receivedQty + l.receivedQty < i.quantity || l.acceptedQty < l.receivedQty);
+  });
   const onSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    // With email on, the vendor is told what was received: show to whom and which files go with it first.
-    const files = user
+    // With email on and a delivery issue, the vendor is told what was received: show to whom and which files go with it first.
+    const files = user && deliveryIssue
       ? await confirmVendorEmail({
           kind: 'goodsReceipt',
           id: po._id,
@@ -268,8 +274,8 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
                     type="number"
                     min={0}
                     step="any"
-                    className={`narrow ${ocr.mark(`line:${i._id}:receivedQty`) ?? ''}`}
-                    title={ocr.title(`line:${i._id}:receivedQty`)}
+                    className={`narrow ${l.receivedQty === i.quantity - i.receivedQty && ocr.mark(`line:${i._id}:receivedQty`) ? 'ocr-match' : (ocr.mark(`line:${i._id}:receivedQty`) ?? '')}`}
+                    title={l.receivedQty === i.quantity - i.receivedQty && ocr.mark(`line:${i._id}:receivedQty`) ? 'Auto-filled via OCR · matches what is still to receive' : ocr.title(`line:${i._id}:receivedQty`)}
                     value={l.receivedQty}
                     onChange={(e) => {
                       ocr.touch(`line:${i._id}:receivedQty`);
@@ -382,7 +388,7 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
           Cancel
         </button>
         <button className="btn btn-primary" disabled={action.busy}>
-          {emailLabel(email, 'Post MW GRN', 'Record GRN & Email Vendor')}
+          {deliveryIssue ? emailLabel(email, 'Post MW GRN', 'Record GRN & Email Vendor') : 'Post MW GRN'}
         </button>
       </div>
     </form>
