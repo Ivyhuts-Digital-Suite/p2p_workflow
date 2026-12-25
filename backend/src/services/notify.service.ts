@@ -18,7 +18,7 @@ import { Vendor } from '../models/Vendor';
 /** INR 1,23,456.00 */
 const formatMoney = (n?: number) => `INR ${(n ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 import { GoogleError, gateway } from './googleGateway.service';
-import { emailGuide, guideLine } from './emailGuide.service';
+import { emailGuide, guideLine, sendSteps } from './emailGuide.service';
 import { accessTokenFor, loadSettings } from './integrations.service';
 import { ATTACHMENTS_HEADER, Attachable, LoadedFile, MAX_EMAIL_ATTACHMENTS, listAttachables, loadAttachment, parseAttachmentKeys, resolveAttachments } from './outboundAttachments.service';
 import { activeRole } from './workflow.service';
@@ -468,7 +468,7 @@ export async function notifyEmailedInvoiceRejected(emailId: Types.ObjectId, trig
       template: {
         heading: `Invoice${number} was not accepted`,
         why: `The invoice you emailed for purchase order ${po.poNumber} could not be accepted. Reason: ${message.invoiceReview.reason ?? ''}`,
-        todo: `Send the corrected invoice to Finance${guide.to.length ? ` (${guide.to.join(', ')})` : ''} with ${guide.cc ?? 'the Pulse Save mailbox'} in CC, or reply directly to this email with the corrected invoice attached. You can also submit it in the Vendor Portal.`,
+        todo: `Send the corrected invoice. ${sendSteps('corrected invoice', guide)} You can also submit it in the Vendor Portal.`,
         next: 'Once a corrected invoice comes in, the buyer reviews it again.',
         lines: [],
         path: '/purchase-orders',
@@ -696,7 +696,7 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       template: {
         heading: `Purchase order ${po.poNumber} for ${title}`,
         why: `Dear ${vendor.name}, the hospital has placed this order with you for "${title}" (${formatMoney(po.grandTotal)} including tax).`,
-        todo: `Deliver the items below${po.expectedDeliveryDate ? ` by ${dateText(po.expectedDeliveryDate)}` : ''}, and quote ${po.poNumber} on your invoice and delivery challan.`,
+        todo: `Deliver the items below${po.expectedDeliveryDate ? ` by ${dateText(po.expectedDeliveryDate)}` : ''}, and quote ${po.poNumber} on your invoice and delivery challan. Send your final invoice: ${sendSteps('invoice', await emailGuide('invoice', po))}`,
         next: 'Once delivered, the store records the goods receipt, and your invoice is then matched and paid.',
         lines: [
           ...po.items.slice(0, 20).map((i) => `• ${i.title || i.description}: ${i.quantity} ${i.uom} at ${formatMoney(i.unitPrice)} + ${i.taxRate}% tax`),
@@ -704,7 +704,6 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
           `Payment terms: ${po.paymentTerms}`,
           po.expectedDeliveryDate ? `Expected delivery: ${dateText(po.expectedDeliveryDate)}` : '',
           po.deliveryAddress ? `Deliver to: ${po.deliveryAddress}` : '',
-          guideLine('send your final invoice', await emailGuide('invoice', po), 'Replying to this email with the invoice attached also works.') ?? '',
         ].filter(Boolean),
         path: '/purchase-orders',
       },
@@ -809,7 +808,7 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
         template: {
           heading: `${po.poNumber}: ready for goods receipt`,
           why: `The invoice and PO for "${title}" (${formatMoney(total ?? po.grandTotal)}) are ready for goods receipt and inspection.`,
-          todo: `Once the goods arrive, send the GRN to the buyer and Finance${guide.to.length ? ` (${guide.to.join(', ')})` : ''} with ${guide.cc ?? 'the Pulse Save mailbox'} in CC, or reply directly to this email with the GRN attached, or record it directly in Pulse Save.`,
+          todo: `Once the goods arrive, send the GRN. ${sendSteps('GRN', guide)} You can also record it directly in Pulse Save.`,
           next: 'Once the GRN is received, it moves to Finance for the 3-way match.',
           lines: [`Purchase order: ${po.poNumber} · ${formatMoney(po.grandTotal)}`],
           path: '/purchase-orders',

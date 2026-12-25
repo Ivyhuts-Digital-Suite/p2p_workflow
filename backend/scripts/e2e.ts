@@ -2348,7 +2348,8 @@ async function main() {
         check('review: the Invoice step is done, "Reviewed via platform"', reviewedStep?.state === 'done' && reviewedStep.reviewed?.via === 'platform' && !!reviewedStep.reviewed.at, reviewedStep);
         const staffCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body;
         const nowStep = staffCard.steps.find((st: any) => st.state === 'current');
-        check('review: the card moves on to Goods receipt at the Store', nowStep?.label === 'Goods receipt & inspection' && /Store/i.test(nowStep?.status ?? ''), staffCard.steps.map((st: any) => [st.label, st.state, st.status]));
+        // Phase 110: this PO's GRN came in by email, so the step says so until the quantities are recorded
+        check('review: the card moves on to Goods receipt, saying the emailed GRN is in and quantities are to be recorded', nowStep?.label === 'Goods receipt & inspection' && nowStep?.state === 'current' && nowStep?.status === 'GRN received by email; quantities to be recorded', staffCard.steps.map((st: any) => [st.label, st.state, st.status]));
         check('review: Submit Invoice stays on the vendor\u2019s PO row', (await rowNow())?.canInvoice !== undefined);
 
         // PO + GRN + invoice are in: Finance is flagged and emailed once, with the files, portal-only
@@ -2379,7 +2380,7 @@ async function main() {
         const grnAsk = await EmailMessage.findOne({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id });
         check('grn request: the Store is emailed once the invoice is in, in the PO\u2019s thread', !!grnAsk && grnAsk.to.some((a) => a.email === 'store@p2p.local') && grnAsk.threadKey === `po:${portalFlow.po._id}:internal` && grnAsk.audience === 'INTERNAL', grnAsk && { to: grnAsk.to, thread: grnAsk.threadKey });
         check('grn request: the subject keeps the PO code and asks for the GRN, under 90 characters', /^PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(grnAsk?.subject ?? '') && (grnAsk?.subject.length ?? 99) <= 90, grnAsk?.subject);
-        check('grn request: the body says why (item and amount), the action (the mailbox in CC) and what happens next', /Why: .+\((?:₹|INR).+\) are ready for goods receipt and inspection\.\nAction needed: .+office@hospital\.test in CC.+\nWhat happens next: Once the GRN is received, it moves to Finance/.test(grnAsk?.bodyText ?? ''), grnAsk?.bodyText);
+        check('grn request: the body says why (item and amount), the action (the mailbox in CC) and what happens next', /Why: .+\((?:₹|INR).+\) are ready for goods receipt and inspection\.\nAction needed: .+CC: the Pulse Save mailbox \(office@hospital\.test\).+\nWhat happens next: Once the GRN is received, it moves to Finance/.test(grnAsk?.bodyText ?? ''), grnAsk?.bodyText);
         check('sent toast: the vendor\u2019s response says the hospital team was emailed, with no staff address', portalInvoiced.status === 201 && sentHeader(portalInvoiced).length > 0 && sentHeader(portalInvoiced).every((e) => e.from === 'office@hospital.test' && e.to.join() === 'the hospital team'), sentHeader(portalInvoiced));
         // Phase 105: the buyer (or Admin) can remind the Store while the GRN is still to come
         const grnStepFor = async (who: string) => (await call('GET', `/requisitions/${portalFlow.pr._id}/journey`, t[who])).body?.steps?.find((st: any) => st.label === 'Goods receipt & inspection');
@@ -2391,7 +2392,7 @@ async function main() {
         const storeNudge = await call('POST', `/purchase-orders/${portalFlow.po._id}/follow-up-store`, t.procurement);
         const storeReminder = await EmailMessage.findOne({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id, subject: /^Reminder: / });
         check('follow up Store: the reminder goes to the Store in the PO\u2019s thread, with the "Email sent" details', storeNudge.status === 200 && !!storeReminder && storeReminder.to.some((a) => a.email === 'store@p2p.local') && storeReminder.threadKey === `po:${portalFlow.po._id}:internal` && sentHeader(storeNudge).some((e) => e.to.includes('store@p2p.local')), { status: storeNudge.status, body: storeNudge.body });
-        check('follow up Store: subject "Reminder: PO-…: … — Goods received? Send GRN | Pulse Save", under 90 characters, three lines', /^Reminder: PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(storeReminder?.subject ?? '') && (storeReminder?.subject.length ?? 99) <= 90 && /Why: This is a reminder\. .+\nAction needed: .+ in CC, or reply directly to this email with the GRN attached, or record it directly in Pulse Save\.\nWhat happens next: .+/.test(storeReminder?.bodyText ?? ''), storeReminder?.subject);
+        check('follow up Store: subject "Reminder: PO-…: … — Goods received? Send GRN | Pulse Save", under 90 characters, three lines', /^Reminder: PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(storeReminder?.subject ?? '') && (storeReminder?.subject.length ?? 99) <= 90 && /Why: This is a reminder\. .+\nAction needed: Once the goods arrive, send the GRN\. To: Procurement buyer \(.+\) · CC: the Pulse Save mailbox \(.+\)\. Reply directly to this email with the GRN attached, or send a new email with the subject "GRN - PO-\d{4}-\d{5}"\. You can also record it directly in Pulse Save\.\nWhat happens next: .+/.test(storeReminder?.bodyText ?? ''), storeReminder?.subject);
         // Phase 109: once sent, it stays disabled for an hour (server-side, from the time on record)
         const storeAgain = await call('POST', `/purchase-orders/${portalFlow.po._id}/follow-up-store`, t.admin);
         const cooled = await grnStepFor('procurement');
@@ -2401,7 +2402,7 @@ async function main() {
         // Phase 108: the GRN request names who to send it to, and says a reply with the GRN works; such replies are filed
         const buyerAddress = (await User.findById(portalPo.createdBy))!.email;
         const financeAddr = (await User.findOne({ role: 'FINANCE' }))!.email;
-        check('grn request: says to send the GRN to the buyer and Finance, the mailbox in CC, or reply with it attached', (grnAsk?.bodyText ?? '').includes(`send the GRN to the buyer and Finance (`) && (grnAsk?.bodyText ?? '').includes(buyerAddress) && (grnAsk?.bodyText ?? '').includes(financeAddr) && (grnAsk?.bodyText ?? '').includes('or reply directly to this email with the GRN attached'), grnAsk?.bodyText);
+        check('grn request: To the buyer and Finance by role and address, the mailbox in CC, reply or the suggested subject', (grnAsk?.bodyText ?? '').includes(`To: Procurement buyer (${buyerAddress}) and Finance (${financeAddr}) · CC: the Pulse Save mailbox (office@hospital.test). Reply directly to this email with the GRN attached, or send a new email with the subject "GRN - ${portalPo.poNumber}".`), grnAsk?.bodyText);
         check('grn request: the footer does not say replies change nothing', (grnAsk?.bodyText ?? '').includes('Reply to this email with the GRN attached to send it in') && !(grnAsk?.bodyText ?? '').includes("replies don't change"), grnAsk?.bodyText.slice(-300));
         const { subjectLine } = await import('../src/services/notify.service');
         const replyFlow = await acceptedPo('Reply GRN masks', 'GOODS', 1, 20);
@@ -2414,6 +2415,15 @@ async function main() {
         check('reply: the vendor\u2019s reply with the corrected invoice is filed as the PO\u2019s emailed invoice', invFiled?.document?.type === 'INVOICE' && String(invFiled.document.purchaseOrder) === String(replyFlow.po._id), invFiled?.document);
         const replyThread = (await call('GET', `/mail/record?po=${replyFlow.po._id}`, t.procurement)).body as any[];
         check('reply: both show in the PO\u2019s Email Thread view', (replyThread ?? []).filter((m: any) => [grnFiled?.id, invFiled?.id].includes(m.id)).length === 2, (replyThread ?? []).map((m: any) => m.subject));
+        // Phase 110: a subject that is only the PO number, from the Store, with an attachment named GRN, is filed as its GRN
+        const emailedGrnFlow = await acceptedPo('Bare number GRN', 'GOODS', 1, 20);
+        const emailedGrnMail = deliver({ from: 'Store <store@p2p.local>', subject: emailedGrnFlow.po.poNumber, body: 'Attached.', verified: true, attachments: [{ filename: 'Pulse GRN.png', mimeType: 'image/png', size: 3000 }] });
+        await sync();
+        const emailedGrnFiled = await saved(emailedGrnMail);
+        check('bare PO number subject: the Store’s "Pulse GRN.png" is filed as that PO’s GRN (the number does not name a PO document)', emailedGrnFiled?.document?.type === 'GRN' && String(emailedGrnFiled.document.purchaseOrder) === String(emailedGrnFlow.po._id), emailedGrnFiled?.document);
+        const { decideDocument } = await import('../src/services/mailWorkflow.service');
+        const ocrConflict = await decideDocument(emailedGrnFiled!, { type: 'GRN', texts: [portalPo.poNumber] });
+        check('bare PO number subject: a different PO number read by OCR does not override or conflict with the subject’s', String(ocrConflict?.purchaseOrder) === String(emailedGrnFlow.po._id) && ocrConflict?.type === 'GRN', ocrConflict);
         // Already read, so the OCR backfill checks further on are not handed this test invoice
         await EmailMessage.updateOne({ _id: invFiled!._id }, { $set: { ocr: { documentType: 'INVOICE', confidence: 'low', referenceIds: [], filename: 'corrected.pdf', at: new Date() }, ocrAt: new Date() } });
         // Phase 104: Finance is not emailed the invoice while the GRN is missing; the invoice's saved file goes with the documents email
@@ -2438,15 +2448,15 @@ async function main() {
         // Phase 90: "Email instead?" — the real addresses, the mailbox in CC, and a subject the rules recognise
         const financeEmail = (await User.findOne({ role: 'FINANCE' }))!.email;
         const invoiceGuide = await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=invoice`, t.vendor1);
-        check('email guide: the vendor sends the final invoice to Finance, the mailbox in CC', invoiceGuide.status === 200 && invoiceGuide.body.to.includes(financeEmail) && invoiceGuide.body.cc === 'office@hospital.test' && invoiceGuide.body.subject === `Invoice ${docFlow.po.poNumber}`, invoiceGuide.body);
+        check('email guide: the vendor sends the final invoice to Finance, the mailbox in CC', invoiceGuide.status === 200 && invoiceGuide.body.to.includes(financeEmail) && invoiceGuide.body.cc === 'office@hospital.test' && invoiceGuide.body.subject === `Invoice - ${docFlow.po.poNumber}` && invoiceGuide.body.toLabels.includes(`Finance (${financeEmail})`), invoiceGuide.body);
         const grnGuide = (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=grn`, t.store)).body;
-        check('email guide: the Store sends the GRN to the buyer and Finance', grnGuide.to.includes('procurement@p2p.local') && grnGuide.to.includes(financeEmail) && grnGuide.subject === `GRN ${docFlow.po.poNumber}`, grnGuide);
+        check('email guide: the Store sends the GRN to the buyer and Finance', grnGuide.to.includes('procurement@p2p.local') && grnGuide.to.includes(financeEmail) && grnGuide.subject === `GRN - ${docFlow.po.poNumber}` && grnGuide.toLabels.includes('Procurement buyer (procurement@p2p.local)'), grnGuide);
         const poGuide = (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=po`, t.procurement)).body;
         check('email guide: Procurement sends the PO to the vendor', poGuide.to.join() === vendor1Email.toLowerCase() && poGuide.subject === `Purchase Order ${docFlow.po.poNumber}`, poGuide);
         check('email guide: only the role that sends it gets it', (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=po`, t.vendor1)).status === 403 && (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=grn`, t.requester)).status === 403);
         check('email guide: another vendor cannot read it for this PO', (await call('GET', `/purchase-orders/${docFlow.po._id}/email-guide?kind=invoice`, t.vendor2)).status === 404);
         const issuedMail = await EmailMessage.findOne({ event: 'po.issued', 'links.purchaseOrder': docFlow.po._id });
-        check('email guide: the PO email tells the vendor how to email the invoice', !!issuedMail && issuedMail.bodyText.includes(`How to send by email: send your final invoice To: ${financeEmail}`) && issuedMail.bodyText.includes('CC: office@hospital.test') && issuedMail.bodyText.includes('Replying to this email'), issuedMail?.bodyText);
+        check('email guide: the PO email tells the vendor how to email the invoice', !!issuedMail && issuedMail.bodyText.includes(`Send your final invoice: To: Finance (${financeEmail}) · CC: the Pulse Save mailbox (office@hospital.test). Reply directly to this email with the invoice attached, or send a new email with the subject "Invoice - `), issuedMail?.bodyText);
         const recentOut = await EmailMessage.find({ direction: 'OUT' }).sort({ createdAt: -1 }).limit(40);
         check('spam: workflow subjects are plain, under 90 characters, with "| Pulse Save" only at the end', recentOut.every((m) => m.subject.length <= 90 && m.subject.indexOf('|') === m.subject.lastIndexOf('|') && (!m.subject.includes('|') || m.subject.endsWith(' | Pulse Save')) && m.subject !== m.subject.toUpperCase()), recentOut.map((m) => m.subject).filter((x) => x.length > 90));
         check('spam: every email has a plain-text part', recentOut.every((m) => !!m.bodyText?.trim()));

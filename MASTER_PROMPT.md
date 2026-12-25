@@ -1224,3 +1224,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 STRICT SCOPE, across all roles. (1) In Journey step cards, put the action buttons (Send follow-up, Follow up Store, Open task, Do it myself) on one horizontal, wrapping row, with Open task to the right of Follow up Store, so the cards are shorter. (2) After a follow-up (Follow up Store or the approval Send follow-up) is sent, disable that button for 1 hour instead of hiding it. Enforce this on the backend from the last-sent time in the database (HTTP 429 "Follow-up already sent. Try again in X min.") and on the frontend, so it stays disabled after a refresh. Show a muted, not-allowed state with the minutes left.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 110: Emailed GRN filing fixes; clearer document-send guidance in emails
+
+STRICT SCOPE. (A) Drop the bare PO number pattern from `WORDS.PO`, so a subject that is only "PO-2026-00001" doesn't name a PO document and the attachment name (e.g. "Pulse GRN.png") decides. Use OCR-read PO numbers only when nothing else identifies the PO. Show "GRN received by email; quantities to be recorded" on the Goods receipt step while an emailed GRN has no portal quantities. Re-run filing for the stuck GRN email on PO-2026-00001 so Documents shows 3/3. (B) In grn.request and its Reminder, po.issued and emailed invoice.rejected, make Action needed give To (role and live address), CC (the connected Pulse Save mailbox), and "reply directly with the document attached, or send a new email with the subject 'GRN - PO-…' / 'Invoice - PO-…'". Add e2e tests for a bare PO number subject, an attachment named GRN, a Store sender and a conflicting OCR PO number.
+
+Run typecheck, build and e2e, and commit and push to `main`.

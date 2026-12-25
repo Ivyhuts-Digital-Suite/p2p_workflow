@@ -13,6 +13,8 @@ export type GuideKind = 'po' | 'grn' | 'invoice';
 
 export interface EmailGuide {
   to: string[];
+  /** The same addresses with whose they are, e.g. "Finance (finance@…)" */
+  toLabels: string[];
   /** The connected Pulse Save mailbox; without it nothing sent by email is picked up */
   cc: string | null;
   subject: string;
@@ -34,12 +36,21 @@ export async function emailGuide(kind: GuideKind, po: GuidePo): Promise<EmailGui
   const cc = (await loadSettings()).gmailEmail ?? null;
   if (kind === 'po') {
     const vendor = po.vendor ? await Vendor.findById(po.vendor).select('email') : null;
-    return { to: vendor?.email ? [vendor.email] : [], cc, subject: `Purchase Order ${po.poNumber}` };
+    const to = vendor?.email ? [vendor.email] : [];
+    return { to, toLabels: to.map((e) => `Vendor (${e})`), cc, subject: `Purchase Order ${po.poNumber}` };
   }
   const finance = await emails({ role: ROLES.FINANCE });
-  if (kind === 'invoice') return { to: finance, cc, subject: `Invoice ${po.poNumber}` };
+  if (kind === 'invoice') return { to: finance, toLabels: finance.map((e) => `Finance (${e})`), cc, subject: `Invoice - ${po.poNumber}` };
   const buyer = po.createdBy ? await emails({ _id: po.createdBy }) : [];
-  return { to: [...new Set([...buyer, ...finance])], cc, subject: `GRN ${po.poNumber}` };
+  const labels = [...buyer.map((e) => `Procurement buyer (${e})`), ...finance.filter((e) => !buyer.includes(e)).map((e) => `Finance (${e})`)];
+  return { to: [...new Set([...buyer, ...finance])], toLabels: labels, cc, subject: `GRN - ${po.poNumber}` };
+}
+
+/** "Action needed" wording for sending a document by email: To (role and address), CC the mailbox, reply or subject */
+export function sendSteps(what: string, g: EmailGuide): string {
+  const to = g.toLabels.length ? g.toLabels.join(' and ') : 'the hospital team';
+  const cc = g.cc ? `the Pulse Save mailbox (${g.cc})` : 'the Pulse Save mailbox';
+  return `To: ${to} · CC: ${cc}. Reply directly to this email with the ${what} attached, or send a new email with the subject "${g.subject}".`;
 }
 
 /** The guide as one line for a workflow email */

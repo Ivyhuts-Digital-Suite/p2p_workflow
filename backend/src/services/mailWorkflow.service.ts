@@ -164,7 +164,8 @@ const isDocumentFile = (a: { filename: string; mimeType: string }) => DOCUMENT_F
 const WORDS: Record<DocumentType, RegExp> = {
   INVOICE: /\b(tax\s+invoice|final\s+invoice|invoice|bill\s+(no|number))\b|\binv[-_\s#]?\d/i,
   GRN: /\b(g\.?r\.?n|goods\s+rece(i|ie)pt(\s+note)?|material\s+receipt|receiving\s+report|m\.?r\.?n)\b/i,
-  PO: /\b(purchase\s+order|p\.?o\.?\s*(no|number|#))\b|\bpo[-_\s#]?\d/i,
+  // A bare PO number ("PO-2026-00001") is a reference, not a word naming the document: it does not count here
+  PO: /\b(purchase\s+order|p\.?o\.?\s*(no|number|#))\b/i,
 };
 
 /** Which documents the words of an email name: the subject decides first, then the attachments' names. */
@@ -268,9 +269,11 @@ export async function decideDocument(message: EmailMessageDocument, hint?: OcrHi
   if (type === 'GRN' && sender.kind === 'VENDOR') return null;
   if (type === 'PO' && sender.kind !== 'INTERNAL') return null;
 
-  const texts = [message.subject, ...files.map((f) => f.filename), replyText(message.bodyText ?? '').slice(0, 5000), ...(hint?.texts ?? [])];
+  const texts = [message.subject, ...files.map((f) => f.filename), replyText(message.bodyText ?? '').slice(0, 5000)];
   const orders = await numberedOrders(texts);
   if (message.links?.purchaseOrder) orders.add(message.links.purchaseOrder.toString());
+  // The numbers OCR read count only when the email itself names no PO: a misread never overrides or conflicts with it
+  if (!orders.size && hint?.texts.length) for (const id of await numberedOrders(hint.texts)) orders.add(id);
   let po: PurchaseOrderDocument | null = null;
   if (orders.size > 1) return null;
   if (orders.size === 1) po = await PurchaseOrder.findOne({ _id: [...orders][0], status: { $nin: DEAD_PO } });

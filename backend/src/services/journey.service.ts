@@ -281,6 +281,8 @@ interface PoRecords {
   invoiceEmail?: InvoiceEmailCheck;
   /** The PO's buyer, who reviews an emailed invoice */
   buyerName?: string;
+  /** A GRN came in by email (an incoming email filed as Document = GRN) */
+  grnEmailed?: boolean;
 }
 
 const PAST_BOOKING: string[] = [INVOICE_STATUS.BOOKED, INVOICE_STATUS.TAX_VERIFIED, INVOICE_STATUS.PAID];
@@ -341,7 +343,9 @@ function deliveryAndPaymentSteps(po: IPurchaseOrder, records: PoRecords, at: Dir
       done: received >= ordered,
       owner: at(ROLES.STORE),
       detail: received > 0 ? qtyDetail(received, ordered) : undefined,
-      ...(invoices.length && received === 0 && { storeFollowUpBy: po.createdBy?.toString() ?? '', storeFollowUpAt: po.storeFollowUpAt }),
+      // The emailed GRN is in, but stock and the 3-way match still need the quantities recorded in the portal
+      ...(received === 0 && records.grnEmailed && { note: 'GRN received by email; quantities to be recorded' }),
+      ...(invoices.length && received === 0 && !records.grnEmailed && { storeFollowUpBy: po.createdBy?.toString() ?? '', storeFollowUpAt: po.storeFollowUpAt }),
     });
   }
   if (signOff.length) {
@@ -512,6 +516,7 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
   const invoiceEmails = await invoiceEmailsByPo(ids).catch(() => new Map<string, InvoiceEmailCheck>());
   const buyerIds = pos.filter((po) => invoiceEmails.has(po._id.toString())).map((po) => po.createdBy);
   const buyers = new Map((buyerIds.length ? await User.find({ _id: { $in: buyerIds } }).select('name') : []).map((u) => [u._id.toString(), u.name]));
+  const grnEmailed = new Set((await EmailMessage.find({ direction: 'IN', 'document.type': 'GRN', 'document.purchaseOrder': { $in: ids } }).distinct('document.purchaseOrder')).map(String));
   const signOff = new Map<string, string>();
   for (const e of pendingSignOff) if (!signOff.has(e.purchaseOrder.toString())) signOff.set(e.purchaseOrder.toString(), e._id.toString());
   return (po: PurchaseOrderDocument): PoRecords => {
@@ -524,6 +529,7 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
       signOffEntry: signOff.get(po._id.toString()),
       invoiceEmail: invoiceEmails.get(po._id.toString()),
       buyerName: buyers.get(po.createdBy?.toString() ?? ''),
+      grnEmailed: grnEmailed.has(po._id.toString()),
     };
   };
 }
