@@ -190,7 +190,7 @@ export function MessageBody({ message, children }: { message: MailMessage; child
 
 /**
  * The email thread behind one journey card: every Received and Sent email on its PR, RFQ or PO that the viewer may
- * see (the server applies the same Mailbox scope), oldest first. Opening one shows it in full and marks it read.
+ * see (the server applies the same Mailbox scope), newest first. Opening one shows it in full and marks it read.
  */
 export function RecordEmails({ ids, onRead, focus }: { ids: { pr?: string; rfq?: string; po?: string }; onRead?: () => void; focus?: string }) {
   const { data, error } = useApi(() => mailApi.forRecord(ids), [ids.pr, ids.rfq, ids.po]);
@@ -201,7 +201,7 @@ export function RecordEmails({ ids, onRead, focus }: { ids: { pr?: string; rfq?:
   if (error) return <ErrorBanner message={error} />;
   if (!data) return <p className="muted">Loading emails…</p>;
   if (!data.length) return <Empty>No emails on this record yet.</Empty>;
-  const ordered = [...data].sort((a, b) => new Date(a.receivedAt).getTime() - new Date(b.receivedAt).getTime());
+  const ordered = [...data].sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime());
   const received = data.filter((m) => m.direction === 'IN').length;
   const toggle = (m: MailMessage) => {
     const next = open === m.id ? null : m.id;
@@ -219,7 +219,7 @@ export function RecordEmails({ ids, onRead, focus }: { ids: { pr?: string; rfq?:
   return (
     <>
       <p className="muted small mail-record-summary">
-        {data.length} {data.length === 1 ? 'email' : 'emails'} · {received} received · {data.length - received} sent · oldest first
+        {data.length} {data.length === 1 ? 'email' : 'emails'} · {received} received · {data.length - received} sent · newest first
       </p>
       <ul className="mail-record-list">
         {ordered.map((m) => (

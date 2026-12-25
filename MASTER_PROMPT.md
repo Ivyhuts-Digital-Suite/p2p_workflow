@@ -1196,3 +1196,12 @@ Debug and fix only the `Internal server error` on follow-up buttons across the a
 4. Verify each follow-up logs to the Email Thread view and returns the "Email sent: from … to …" toast header without crashing.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 107: Email Thread modal newest first
+
+Change only the sort order inside the Email Thread modal (`Email thread: PO-...` / `Email thread: PR-...`), for every role (no other changes):
+
+- Show the newest email at the top (descending by time), for every user role.
+- Change the subtitle from "oldest first" to "newest first".
+
+Run typecheck, build and e2e, and commit and push to `main`.
