@@ -576,11 +576,14 @@ export async function documentSet(poId: Types.ObjectId): Promise<DocumentSet> {
  * clears the flag if one was taken off before Finance verified it.
  */
 export async function refreshDocumentSet(poId: Types.ObjectId): Promise<boolean> {
-  // Whichever way each arrived: the PO itself is on record; the GRN recorded or emailed in; the invoice in the
-  // portal (an emailed one counts once its buyer accepts it, which creates the portal invoice).
-  const emailed = new Set((await EmailMessage.find({ 'document.purchaseOrder': poId, 'document.type': { $in: ['GRN'] } }).distinct('document.type')).map(String));
-  const [grn, invoice] = await Promise.all([GoodsReceipt.exists({ purchaseOrder: poId }), Invoice.exists({ purchaseOrder: poId, status: { $ne: INVOICE_STATUS.REJECTED } })]);
-  const complete = (!!grn || emailed.has('GRN')) && !!invoice;
+  // Ready for Finance only once the Store has posted a GRN in the portal (an emailed GRN is a raw file, not yet
+  // inspected or accepted), with the PO on record and an invoice not rejected, in the portal or emailed in.
+  const [grn, invoice, emailedInvoice] = await Promise.all([
+    GoodsReceipt.exists({ purchaseOrder: poId }),
+    Invoice.exists({ purchaseOrder: poId, status: { $ne: INVOICE_STATUS.REJECTED } }),
+    EmailMessage.exists({ direction: 'IN', 'document.purchaseOrder': poId, 'document.type': 'INVOICE', 'invoiceReview.decision': { $ne: 'REJECTED' } }),
+  ]);
+  const complete = !!grn && (!!invoice || !!emailedInvoice);
   if (complete) {
     const flagged = await PurchaseOrder.updateOne({ _id: poId, 'documentReview.readyAt': { $exists: false } }, { $set: { 'documentReview.readyAt': new Date() } });
     if (flagged.modifiedCount) await notifyRecord('purchaseOrder', poId.toString());

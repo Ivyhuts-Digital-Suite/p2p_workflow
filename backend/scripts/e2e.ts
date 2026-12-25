@@ -2194,7 +2194,7 @@ async function main() {
         const file = await raw(`/mail/${(await saved(grnDoc))!._id}/attachments/${(await saved(grnDoc))!.attachments[0]._id}`, t.finance);
         check('documents: Finance can download each file', file.status === 200 && file.bytes.length > 0);
         const journeyCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body;
-        check('documents: the journey card counts them', journeyCard.documents?.po === 1 && journeyCard.documents.grn === 1 && journeyCard.documents.invoice === 1 && journeyCard.documents.ready === false, journeyCard.documents);
+        check('documents: the journey card counts them', journeyCard.documents?.po === 1 && journeyCard.documents.grn === 0 && journeyCard.documents.grnEmailed === 1 && journeyCard.documents.invoice === 1 && journeyCard.documents.ready === false, journeyCard.documents);
 
         // Phase 89: a PO emailed before the PO existed is picked up once the vendor is selected
         const earlyPr = await approvedPr('Early PO email', 'GOODS', 1, 40);
@@ -2352,6 +2352,11 @@ async function main() {
         check('review: the card moves on to Goods receipt, saying the emailed GRN is in and quantities are to be recorded', nowStep?.label === 'Goods receipt & inspection' && nowStep?.state === 'current' && nowStep?.status === 'GRN received by email; quantities to be recorded', staffCard.steps.map((st: any) => [st.label, st.state, st.status]));
         check('review: Submit Invoice stays on the vendor\u2019s PO row', (await rowNow())?.canInvoice !== undefined);
 
+        // Phase 118: the emailed GRN is a raw file: Finance is neither flagged nor emailed until the Store posts the GRN
+        await sleep(300);
+        check('documents: with only an emailed GRN, the PO is not ready for Finance and Finance is not emailed', !(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.readyAt && !(await EmailMessage.exists({ event: { $in: ['po.documents', 'invoice.received'] }, 'links.purchaseOrder': docFlow.po._id })));
+        const docGrn = await call('POST', '/grn', t.store, grnFor(docFlow.po, { receivedQty: docFlow.po.items[0].quantity, acceptedQty: docFlow.po.items[0].quantity }));
+        check('documents: the Store posts the GRN in the portal', docGrn.status === 201, docGrn.body);
         // PO + GRN + invoice are in: Finance is flagged and emailed once, with the files, portal-only
         let flaggedNow = false;
         for (let i = 0; i < 30 && !flaggedNow; i++) { await sleep(100); flaggedNow = !!(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.readyAt; }

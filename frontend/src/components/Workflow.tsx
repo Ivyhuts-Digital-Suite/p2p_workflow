@@ -99,7 +99,8 @@ function DocumentsButton({ track }: { track: JourneyTrack }) {
   const docs = track.documents;
   if (!docs || !track.poId) return null;
   const have = [docs.po, docs.grn, docs.invoice].filter((n) => n > 0).length;
-  const state = docs.verified ? ' · verified' : docs.ready ? ' · for Finance' : '';
+  // An emailed GRN is a raw file until the Store posts it in the portal: it does not count, but is shown as such
+  const state = docs.verified ? ' · verified' : docs.ready ? ' · for Finance' : !docs.grn && docs.grnEmailed ? ' · GRN emailed, not recorded' : '';
   return (
     <>
       <button type="button" className={`btn btn-sm${docs.ready && !docs.verified ? ' btn-primary' : ''}`} onClick={() => setOpen(true)} aria-label={`Documents for ${track.reference}: ${have} of 3${state}`}>

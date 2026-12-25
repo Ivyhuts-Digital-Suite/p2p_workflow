@@ -1272,3 +1272,9 @@ Run typecheck and build, and commit and push to `main`.
 STRICT SCOPE. (1) In Receive Goods, "Record GRN & Email Vendor", the vendor email dialog (subject "Delivery issue, action needed") and the orange highlight appear only for a real shortage, over/under-receipt against what is still to receive, or rejected quantity, matching the server, which emails the vendor only then. An OCR-filled quantity that matches what is still to receive gets a neutral mark. (2) In the "Record the GRN … and email the vendor" dialog, each attachment (the PO PDF, emailed files) has a Preview button that opens it in a new tab before sending.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 118: Finance "documents ready" only after a portal GRN
+
+STRICT SCOPE. An emailed GRN is a raw, uninspected file. The Finance "documents ready" email (and the PO's ready-for-Finance flag) fires only when the PO exists, a GRN has been posted in the portal by Store or Admin, and a non-rejected invoice exists (portal or emailed). The "Invoice to verify" Finance email also waits for the portal GRN. "Documents X/3" counts only a portal GRN; an emailed-only GRN shows as "GRN emailed, not recorded". The emailed-GRN "Record quantities" flag stays as it is.
+
+Run typecheck, build and e2e, and commit and push to `main`.

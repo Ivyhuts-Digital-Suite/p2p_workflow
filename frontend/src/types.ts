@@ -175,7 +175,7 @@ export interface JourneyTrack {
   /** How many of those the viewer has not read yet */
   emailUnread?: number;
   /** PO cards: PO, GRN and invoice documents read from email, and Finance's flag */
-  documents?: { po: number; grn: number; invoice: number; ready: boolean; verified: boolean };
+  documents?: { po: number; grn: number; grnEmailed?: number; invoice: number; ready: boolean; verified: boolean };
 }
 
 export interface User {

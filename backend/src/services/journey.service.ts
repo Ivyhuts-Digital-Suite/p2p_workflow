@@ -146,7 +146,8 @@ export interface JourneyTrack {
   /** How many of those this person has not read yet */
   emailUnread?: number;
   /** PO cards: how many PO, GRN and invoice documents arrived by email, and whether Finance was flagged and verified them */
-  documents?: { po: number; grn: number; invoice: number; ready: boolean; verified: boolean };
+  /** grn: GRNs posted in the portal (what Finance waits for); grnEmailed: GRNs only emailed in, still to record */
+  documents?: { po: number; grn: number; grnEmailed?: number; invoice: number; ready: boolean; verified: boolean };
   startedAt: Date;
 }
 
@@ -869,7 +870,7 @@ export async function attachEmailCounts(tracks: JourneyTrack[], user: AuthUser):
     const docs = rows.filter((m) => has(m.document?.purchaseOrder, track.poId));
     const count = (type: string) => docs.filter((m) => m.document?.type === type && !(type === 'INVOICE' && m.invoiceReview?.decision === 'REJECTED')).length;
     const review = reviews.get(track.poId);
-    const documents = { po: Math.max(1, count('PO')), grn: count('GRN') + (grnOn.has(track.poId) ? 1 : 0), invoice: count('INVOICE') + (invoiceOn.has(track.poId) ? 1 : 0), ready: !!review?.readyAt, verified: !!review?.verifiedAt };
+    const documents = { po: Math.max(1, count('PO')), grn: grnOn.has(track.poId) ? 1 : 0, grnEmailed: count('GRN'), invoice: count('INVOICE') + (invoiceOn.has(track.poId) ? 1 : 0), ready: !!review?.readyAt, verified: !!review?.verifiedAt };
     return { ...track, emailCount: mine.length, emailUnread, documents };
   });
 }

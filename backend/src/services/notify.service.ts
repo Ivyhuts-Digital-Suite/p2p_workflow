@@ -792,7 +792,9 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
     const out: Outgoing[] = [];
     // With the invoice in, the PO waits for the Store to receive and inspect the goods: asked once per PO
     const goods = po.items.some((i) => i.itemType !== ITEM_TYPE.SERVICE);
-    const hasGrn = !!(await GoodsReceipt.exists({ purchaseOrder: po._id })) || !!(await EmailMessage.exists({ direction: 'IN', 'document.purchaseOrder': po._id, 'document.type': 'GRN' }));
+    // Recorded in the portal (inspected and accepted) vs only emailed in (a raw file the Store still records)
+    const recordedGrn = !!(await GoodsReceipt.exists({ purchaseOrder: po._id }));
+    const hasGrn = recordedGrn || !!(await EmailMessage.exists({ direction: 'IN', 'document.purchaseOrder': po._id, 'document.type': 'GRN' }));
     if (goods && !hasGrn) {
       const guide = await emailGuide('grn', po);
       out.push({
@@ -817,7 +819,8 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
     }
     // Finance is emailed once, with the PO, GRN and invoice together (po.documents): never before the GRN arrives,
     // and not beside that email. A services-only PO has no GRN, so its invoice is sent on its own.
-    if ((goods && !hasGrn) || (po.documentReview?.readyAt && !po.documentReview.verifiedAt)) return out;
+    // An emailed GRN is not enough: Finance waits for the GRN posted in the portal
+    if ((goods && !recordedGrn) || (po.documentReview?.readyAt && !po.documentReview.verifiedAt)) return out;
     return [
       ...out,
       {
