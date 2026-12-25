@@ -21,7 +21,7 @@ import { InvoiceLineInput } from '../invoice/invoice.controller';
 import { acceptEmailedInvoice } from '../../services/invoiceReview.service';
 import { oid } from '../../utils/objectId';
 import { GoodsReceipt } from '../../models/GoodsReceipt';
-import { afterResponse, COMPOSE_KINDS, notifyEmailedInvoiceRejected, notifyRecord, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
+import { afterResponse, COMPOSE_KINDS, notifyEmailedInvoiceRejected, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
 import { asyncHandler } from '../../utils/asyncHandler';

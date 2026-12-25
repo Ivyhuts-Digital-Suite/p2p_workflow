@@ -1,4 +1,4 @@
-import { Link } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage, isTransientError } from '../api/client';
 import { chatApi, journeyApi, requisitionApi } from '../api/services';
@@ -204,7 +204,7 @@ function stepPill(step: JourneyStep) {
   return `${step.label} · ${a.decision === 'rejected' ? 'rejected ' : ''}${how} · ${a.by}${a.override ? ' (Admin override)' : ''}`;
 }
 
-function Step({ step, prId, details = true }: { step: JourneyStep; prId?: string; details?: boolean }) {
+function Step({ step, prId, poId, details = true }: { step: JourneyStep; prId?: string; poId?: string; details?: boolean }) {
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
   // Finished steps fold to one line unless the card's details are open; the active and blocked steps always show everything
@@ -241,7 +241,7 @@ function Step({ step, prId, details = true }: { step: JourneyStep; prId?: string
         {step.state === 'current' && <FollowUp step={step} prId={prId} />}
         {step.state === 'current' && isAdmin && (
           <span className="step-detail step-admin">
-            <GoToTask step={step.label} label="Open task" />
+            <GoToTask step={step.label} label="Open task" reviewPo={step.invoiceAwaiting ? poId : undefined} />
             <AdminOverride step={step} />
           </span>
         )}
@@ -271,7 +271,7 @@ function taskPage(step: string, isVendor: boolean): string | null {
   if (step === 'Payment approval') return '#payment-approvals';
   if (['Tax verification', 'Payment release', 'Emergency ratification'].includes(step)) return '/treasury';
   // The vendor invoices, and the Store records the GRN, from each PO's row on Purchase Orders.
-  if (step === 'Invoice') return isVendor ? '/purchase-orders' : '/invoices';
+  if (step === 'Invoice') return '/purchase-orders';
   if (step === 'Invoice verification & 3-way match') return '/invoices';
   if (step === 'Goods receipt & inspection') return '/purchase-orders';
   if (step === 'Service sign-off' || step === 'Commissioning sign-off') return '/service-entries';
@@ -285,13 +285,23 @@ function taskPage(step: string, isVendor: boolean): string | null {
 
 function GoToTask({ step, label = 'Go to task', reviewPo }: { step?: string; label?: string; reviewPo?: string }) {
   const { user } = useAuth();
+  const navigate = useNavigate();
   // An emailed invoice to review opens that PO's review panel on Purchase Orders
   const page = reviewPo ? '/purchase-orders' : step ? taskPage(step, user?.role === 'VENDOR') : null;
   // Only ever link to a page the user's role can open.
   if (!page || !user || (!page.startsWith('#') && !navItemsFor(user.role).some((item) => item.path === page))) return null;
   if (page.startsWith('#')) {
     return (
-      <button type="button" className="btn btn-sm btn-primary" onClick={() => document.getElementById(page.slice(1))?.scrollIntoView({ behavior: 'smooth' })}>
+      <button
+        type="button"
+        className="btn btn-sm btn-primary"
+        onClick={() => {
+          // The section is on the dashboard: from a card shown anywhere else, go there
+          const section = document.getElementById(page.slice(1));
+          if (section) section.scrollIntoView({ behavior: 'smooth' });
+          else navigate('/');
+        }}
+      >
         {label}
       </button>
     );
@@ -477,12 +487,12 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
               <span className="journey-stage-label">{stage.group}</span>
               <ol className="journey-stage-steps">
                 {stage.steps.map((step) => (
-                  <Step key={step.label} step={step} prId={track.prId} details={details} />
+                  <Step key={step.label} step={step} prId={track.prId} poId={track.poId} details={details} />
                 ))}
               </ol>
             </li>
           ) : (
-            <Step key={index} step={stage.steps[0]} prId={track.prId} details={details} />
+            <Step key={index} step={stage.steps[0]} prId={track.prId} poId={track.poId} details={details} />
           ),
         )}
       </ol>

@@ -62,6 +62,8 @@ interface RawStep {
   ownerUserId?: string;
   /** An emailed invoice waiting for its buyer's review: the vendor sees only that */
   invoiceAwaiting?: boolean;
+  /** Who reviews the emailed invoice, as other staff see it ("Procurement (Bela Buyer)") */
+  reviewerLabel?: string;
   /** When the emailed invoice was accepted on the platform */
   reviewedAt?: Date;
 }
@@ -101,6 +103,8 @@ export interface JourneyStep {
   invoiceEmailNote?: string;
   /** On the Invoice step: an emailed invoice accepted by its buyer, and where */
   reviewed?: { via: 'platform' | 'email'; at: Date };
+  /** Staff only, on the current Invoice step: an emailed invoice waits for review, so its task is the review panel */
+  invoiceAwaiting?: boolean;
   /** How, by whom and when a requisition approval was given. `emailId` (the reply) is sent to Auditors only. */
   approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** An emailed "Approved" reply that could not be applied, and why */
@@ -222,7 +226,13 @@ function toTrack(id: string, reference: string, title: string, raw: RawStep[], u
     const shown = { label: s.label, detail: s.detail, group: s.group, deadline: s.deadline, ...note, ...(s.invoiceEmailAt && { invoiceEmailAt: s.invoiceEmailAt }), ...(s.reviewedAt && { reviewed: { via: 'platform' as const, at: s.reviewedAt } }) };
     if (s.done) return { ...shown, state: 'done', status: doneText };
     if (index === currentIndex && s.invoiceAwaiting) {
-      return { ...shown, state: 'current', status: vendor ? 'Invoice sent via email · awaiting review' : 'Invoice received via email · awaiting review' };
+      // The reviewer is asked to act; everyone else is told who it waits on (never Admin, who may still open it)
+      const status = vendor
+        ? 'Invoice sent via email · awaiting review'
+        : s.ownerUserId === user.id
+          ? 'Invoice received via email · awaiting review'
+          : `Invoice received via email · awaiting review at ${s.reviewerLabel ?? 'Procurement'}`;
+      return { ...shown, state: 'current', status, ...(!vendor && { invoiceAwaiting: true }) };
     }
     if (index === currentIndex) {
       const adminTask = user.role === ROLES.ADMIN && !s.blocked && s.override ? s.override : undefined;
@@ -259,6 +269,8 @@ interface PoRecords {
   signOffEntry?: string;
   /** When the vendor's final invoice came in by email (an incoming email filed as Document = Invoice) */
   invoiceEmail?: InvoiceEmailCheck;
+  /** The PO's buyer, who reviews an emailed invoice */
+  buyerName?: string;
 }
 
 const PAST_BOOKING: string[] = [INVOICE_STATUS.BOOKED, INVOICE_STATUS.TAX_VERIFIED, INVOICE_STATUS.PAID];
@@ -297,6 +309,7 @@ function deliveryAndPaymentSteps(po: IPurchaseOrder, records: PoRecords, at: Dir
           action: 'Review emailed invoice',
           note: 'Emailed invoice awaiting review by the PO\'s buyer',
           invoiceAwaiting: true,
+          reviewerLabel: records.buyerName ? `Procurement (${records.buyerName})` : 'Procurement',
           invoiceEmailAt: emailed.at,
           invoiceEmailNote: emailed.state === 'verified' ? undefined : emailed.note,
         }
@@ -486,6 +499,8 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
   ]);
   const payments = await Payment.find({ invoice: { $in: invoices.map((i) => i._id) } });
   const invoiceEmails = await invoiceEmailsByPo(ids).catch(() => new Map<string, InvoiceEmailCheck>());
+  const buyerIds = pos.filter((po) => invoiceEmails.has(po._id.toString())).map((po) => po.createdBy);
+  const buyers = new Map((buyerIds.length ? await User.find({ _id: { $in: buyerIds } }).select('name') : []).map((u) => [u._id.toString(), u.name]));
   const signOff = new Map<string, string>();
   for (const e of pendingSignOff) if (!signOff.has(e.purchaseOrder.toString())) signOff.set(e.purchaseOrder.toString(), e._id.toString());
   return (po: PurchaseOrderDocument): PoRecords => {
@@ -497,6 +512,7 @@ async function loadPoRecords(pos: PurchaseOrderDocument[]) {
       pendingSignOff: signOff.has(po._id.toString()),
       signOffEntry: signOff.get(po._id.toString()),
       invoiceEmail: invoiceEmails.get(po._id.toString()),
+      buyerName: buyers.get(po.createdBy?.toString() ?? ''),
     };
   };
 }

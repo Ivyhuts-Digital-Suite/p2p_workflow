@@ -58,11 +58,22 @@ export interface InvoiceEmailCheck {
   review?: { decision: 'ACCEPTED' | 'REJECTED'; at: Date; reason?: string };
 }
 
-const squash = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
 const money = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 /** Within ₹1 or 0.5%, for rounding */
 const sameAmount = (a: number, b: number) => Math.abs(a - b) <= Math.max(1, b * 0.005);
-const vendorWord = (name?: string) => (name ? squash(name.split(/\s+/).find((w) => w.length >= 3) ?? name) : '');
+/** Words that differ between how a company writes its name and how it is registered, ignored when comparing */
+const LEGAL_WORDS = new Set(['the', 'private', 'pvt', 'limited', 'ltd', 'llp', 'llc', 'inc', 'incorporated', 'co', 'company', 'corp', 'corporation']);
+/** A vendor's name reduced to its own words: lower case, "M/s." and punctuation and legal suffixes dropped, "&" as "and" */
+const vendorKey = (name: string) =>
+  name
+    .toLowerCase()
+    .replace(/^\s*m\s*\/\s*s\b\.?/, ' ')
+    .replace(/&/g, ' and ')
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w && !LEGAL_WORDS.has(w))
+    .join('');
+/** The whole name must match, not one word of it, so "TechNova Labs" is not taken for "TechNova Systems" */
+const otherVendor = (read: string, vendorName?: string) => !!vendorName && !!vendorKey(vendorName) && vendorKey(read) !== vendorKey(vendorName);
 
 const UNREAD: Record<string, string> = {
   too_large: 'Needs review: file too large to read (over 4 MB)',
@@ -93,8 +104,7 @@ export function checkInvoiceEmail(ocr: OcrRead | undefined, po: { poNumber: stri
   if (!orders.length) return { at, state: 'review', note: `Needs review: ${po.poNumber} was not found on the invoice` };
   if (typeof ocr.grandTotal !== 'number') return { at, state: 'review', note: 'Needs review: the invoice total could not be read' };
   if (!sameAmount(ocr.grandTotal, po.billable)) return { at, state: 'mismatch', note: `Invoice mismatch: total ${money(ocr.grandTotal)}, remaining billable ${money(po.billable)}` };
-  const word = vendorWord(po.vendorName);
-  if (ocr.vendorName && word && !squash(ocr.vendorName).includes(word)) return { at, state: 'mismatch', note: `Invoice mismatch: issued by ${ocr.vendorName}` };
+  if (ocr.vendorName && otherVendor(ocr.vendorName, po.vendorName)) return { at, state: 'mismatch', note: `Invoice mismatch: issued by ${ocr.vendorName}` };
   return { at, state: 'verified' };
 }
 
@@ -124,8 +134,7 @@ export function documentCheck(
   const orders = ocr.referenceIds.filter((r) => r.startsWith('PO-'));
   if (orders.length && !orders.includes(ctx.poNumber)) flags.push(`Flag: PO number mismatch (${orders[0]})`);
   else if (!orders.length) notes.push(`${ctx.poNumber} not found on the document`);
-  const word = vendorWord(ctx.vendorName);
-  if (type !== 'GRN' && ocr.vendorName && word && !squash(ocr.vendorName).includes(word)) flags.push(`Flag: Vendor mismatch (${ocr.vendorName})`);
+  if (type !== 'GRN' && ocr.vendorName && otherVendor(ocr.vendorName, ctx.vendorName)) flags.push(`Flag: Vendor mismatch (${ocr.vendorName})`);
   if (typeof ocr.grandTotal === 'number') {
     if (type === 'INVOICE' && !sameAmount(ocr.grandTotal, ctx.billable)) flags.push(`Flag: Total ${money(ocr.grandTotal)} ≠ remaining billable PO ${money(ctx.billable)}`);
     if (type === 'PO' && !sameAmount(ocr.grandTotal, ctx.poTotal)) flags.push(`Flag: Total ${money(ocr.grandTotal)} ≠ PO ${money(ctx.poTotal)}`);

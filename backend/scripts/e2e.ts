@@ -2255,7 +2255,18 @@ async function main() {
         const invoiceStepNow = async (who = 'requester') => (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t[who])).body.steps.find((st: any) => st.label === 'Invoice');
         const rowNow = async (who = 'vendor1') => ((await call('GET', '/purchase-orders', t[who])).body as any[]).find((p) => p._id === String(docFlow.po._id));
         const unread = await invoiceStepNow();
-        check('invoice check: not read by OCR yet, the step waits for review with "Needs review"', unread?.state === 'current' && unread.status === 'Invoice received via email · awaiting review' && /^Needs review/.test(unread.invoiceEmailNote ?? ''), unread);
+        const buyerName = (await call('GET', '/auth/me', t.procurement)).body.name as string;
+        check('invoice check: not read by OCR yet, the step waits for review with "Needs review"', unread?.state === 'current' && unread.status === `Invoice received via email · awaiting review at Procurement (${buyerName})` && /^Needs review/.test(unread.invoiceEmailNote ?? ''), unread);
+        // Phase 98: the reviewer is asked to act; others (Admin too) are told it waits on Procurement (the buyer), never on Admin
+        const buyerSees = await invoiceStepNow('procurement');
+        check('owner text: the PO\u2019s buyer sees it as theirs to review, without "at"', buyerSees?.status === 'Invoice received via email · awaiting review' && buyerSees.invoiceAwaiting === true, buyerSees);
+        const adminJourney = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.admin)).body;
+        const adminSees = adminJourney.steps.find((st: any) => st.label === 'Invoice');
+        check('owner text: Admin sees it awaiting review at Procurement (the buyer), not as their own', adminSees?.status === `Invoice received via email · awaiting review at Procurement (${buyerName})` && !/Admin/.test(adminSees.status) && adminJourney.yourAction !== true, { status: adminSees?.status, yourAction: adminJourney.yourAction });
+        check('owner text: Admin\u2019s "Open task" can open the review panel (the step says an emailed invoice waits)', adminSees?.invoiceAwaiting === true && !!adminJourney.poId, { invoiceAwaiting: adminSees?.invoiceAwaiting, poId: adminJourney.poId });
+        check('owner text: other staff see the buyer named too', (await invoiceStepNow('finance'))?.status === `Invoice received via email · awaiting review at Procurement (${buyerName})`);
+        const pendingRows = ((await call('GET', '/purchase-orders?view=active', t.finance)).body as any[]).filter((p) => p.invoiceEmail?.awaiting);
+        check('/invoices: Finance can list the emailed invoices awaiting review', pendingRows.some((p) => p._id === String(docFlow.po._id)), pendingRows.map((p) => p.poNumber));
         const vendorRowNow = await rowNow();
         check('invoice check: the vendor\u2019s PO row says only that it awaits review, and Submit Invoice stays', vendorRowNow?.invoiceEmail?.awaiting === true && !vendorRowNow.invoiceEmail.note && vendorRowNow.canInvoice === true, vendorRowNow?.invoiceEmail);
         check('invoice check: staff see why on the PO row', /^Needs review/.test((await rowNow('procurement'))?.invoiceEmail?.note ?? ''));
@@ -2296,7 +2307,12 @@ async function main() {
         const { trackForRequisition } = await import('../src/services/journey.service');
         const vendorTrack = async () => trackForRequisition((await PurchaseRequisition.findById(docFlow.pr._id))!, { ...v1Me, id: v1Me._id, vendor: vendor1 });
         const vendorWaits = (await vendorTrack()).steps.find((st) => st.label === 'Invoice');
-        check('review: the vendor sees "Invoice sent via email · awaiting review", with no action and no checks', vendorWaits?.status === 'Invoice sent via email · awaiting review' && !vendorWaits.invoiceEmailNote && !(await vendorTrack()).yourAction, vendorWaits);
+        check('review: the vendor sees "Invoice sent via email · awaiting review", with no action and no checks', vendorWaits?.status === 'Invoice sent via email · awaiting review' && !vendorWaits.invoiceEmailNote && !vendorWaits.invoiceAwaiting && !(await vendorTrack()).yourAction, vendorWaits);
+        // Phase 98: the vendor's whole name must match, not its first word
+        const { checkInvoiceEmail: checkRead } = await import('../src/services/emailGuide.service');
+        const readAs = (vendorName: string) => checkRead({ documentType: 'INVOICE', referenceIds: ['PO-9'], grandTotal: 100, vendorName }, { poNumber: 'PO-9', billable: 100, vendorName: 'TechNova Systems Pvt Ltd' }, new Date()).state;
+        check('vendor match: the same name, written another way, still matches', readAs('TECHNOVA SYSTEMS PRIVATE LIMITED') === 'verified' && readAs('M/s. TechNova Systems Pvt. Ltd.') === 'verified', [readAs('TECHNOVA SYSTEMS PRIVATE LIMITED'), readAs('M/s. TechNova Systems Pvt. Ltd.')]);
+        check('vendor match: a similarly named vendor does not pass', readAs('TechNova Labs Pvt Ltd') === 'mismatch' && readAs('TechNova Systems Global Pvt Ltd') === 'mismatch' && readAs('TechNova') === 'mismatch', [readAs('TechNova Labs Pvt Ltd'), readAs('TechNova Systems Global Pvt Ltd'), readAs('TechNova')]);
         const otherBuyer = await User.create({ name: 'Other Buyer', email: 'procurement5@p2p.local', password: PASSWORD, role: 'PROCUREMENT', doaLimit: 100_000 });
         t.procurement5 = await login('procurement5');
         check('review: another buyer cannot review it', (await call('POST', `/mail/${emailedInvoice._id}/invoice-review`, t.procurement5, { decision: 'REJECT', reason: 'Not mine' })).status === 403);

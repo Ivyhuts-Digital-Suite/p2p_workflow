@@ -1,6 +1,6 @@
 import { Fragment, useState } from 'react';
 import { RecordFiles } from '../../components/Files';
-import { invoiceApi, mailApi } from '../../api/services';
+import { invoiceApi, mailApi, poApi } from '../../api/services';
 import { DocumentsPanel } from '../../components/MailViews';
 import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
 import { askReason, Modal } from '../../components/overlays';
@@ -8,7 +8,7 @@ import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Card, Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction, useApi } from '../../hooks/useApi';
-import type { Invoice } from '../../types';
+import type { Invoice, PurchaseOrder } from '../../types';
 import { formatDate, formatMoney, productName } from '../../utils/format';
 import { SubmitInvoiceForm } from './SubmitInvoiceForm';
 
@@ -79,6 +79,7 @@ export function InvoicesPage() {
       }
     >
       {isFinance && <DocumentsToVerify />}
+      {user?.role !== 'VENDOR' && <EmailedInvoicesToReview onReviewed={reload} />}
       {showForm && (
         <Modal title="Submit invoice" onClose={() => setShowForm(false)} extraWide dismissible={false}>
           <SubmitInvoiceForm
@@ -190,6 +191,62 @@ export function InvoicesPage() {
         </table>
       )}
     </Page>
+  );
+}
+
+/**
+ * Invoices emailed in that wait for the PO's buyer to accept or reject them, so this page is never an empty
+ * "No invoices." while one is waiting. Each opens the PO's review panel: preview, OCR fields, Accept / Reject.
+ */
+function EmailedInvoicesToReview({ onReviewed }: { onReviewed: () => void }) {
+  const { hasRole } = useAuth();
+  const { data, error, reload } = useApi(() => poApi.list({ view: 'active' }), []);
+  const [open, setOpen] = useState<PurchaseOrder | null>(null);
+  const waiting = data?.filter((po) => po.invoiceEmail?.awaiting) ?? [];
+  if (error) return <ErrorBanner message={error} />;
+  if (!waiting.length) return null;
+  return (
+    <Card title={`Emailed invoices awaiting review (${waiting.length})`}>
+      <table className="table">
+        <thead>
+          <tr>
+            <th>PO</th>
+            <th>Vendor</th>
+            <th>Received</th>
+            <th>Check</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {waiting.map((po) => (
+            <tr key={po._id}>
+              <td className="mono">{po.poNumber}</td>
+              <td>{po.vendor?.companyName}</td>
+              <td>{formatDate(po.invoiceEmail?.at)}</td>
+              <td className="small">{po.invoiceEmail?.note ?? 'Matched'}</td>
+              <td>
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => setOpen(po)}>
+                  Review &amp; Approve
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {open && (
+        <Modal title={`Review documents: ${open.poNumber} · ${open.vendor?.companyName ?? ''}`} onClose={() => setOpen(null)} wide>
+          <DocumentsPanel
+            ids={{ po: open._id }}
+            canVerify={hasRole('FINANCE')}
+            onReviewed={() => {
+              setOpen(null);
+              void reload();
+              onReviewed();
+            }}
+          />
+        </Modal>
+      )}
+    </Card>
   );
 }
 

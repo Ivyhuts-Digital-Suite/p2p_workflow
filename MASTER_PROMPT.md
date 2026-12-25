@@ -1083,3 +1083,22 @@ Keep changes strictly minimal and limited to the two points below; list any gaps
    - Accept / Reject, the vendor's neutral status and the portal-only `po.documents` email stay unchanged.
 
 Update the e2e checks (auto-accept on a clean match; manual review on a mismatch or duplicate), then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 98: Journey owner text for emailed invoices, working task links, `/invoices` review list, Phase 97 cleanups
+
+Keep changes strictly minimal and limited to the items below; list any other gaps or risks at the end instead of fixing them.
+
+1. **Journey card owner text and visibility:**
+   - The assigned reviewer (the PO's buyer) sees "Your action: Review emailed invoice" with Go to task opening the review panel on Purchase Orders.
+   - Everyone else, Admin included, sees "Invoice received via email · awaiting review at Procurement (<Buyer name>)". Admin is never named as the owner, but may still open and perform the review.
+   - The vendor keeps the neutral "Invoice sent via email · awaiting review".
+2. **Task links and `/invoices`:**
+   - Open task / Go to task on an emailed invoice awaiting review opens the Purchase Orders review panel (preview, OCR form, Accept / Reject), not an empty `/invoices`.
+   - `/invoices` lists emailed invoices pending review, each with a Review & Approve action, so Admin or Finance never see a dead "No invoices." while one waits.
+   - Audit every other Open task / Go to task link and fix any that lands on a page where the action cannot be done.
+3. **Phase 97 cleanups:**
+   - Replace the first-word vendor check with a fuller normalized comparison, so similarly named vendors cannot pass.
+   - Remove the unused `notifyRecord` import in `mail.controller.ts`.
+   - Stop the "Not matched" chip repeating the mismatch flags on the review panel.
+
+Update the e2e checks, then typecheck, build and e2e, and commit and push to `main`.
