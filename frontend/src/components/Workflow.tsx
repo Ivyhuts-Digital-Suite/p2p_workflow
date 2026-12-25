@@ -216,9 +216,15 @@ function emailLine(e: NonNullable<JourneyStep['emails']>[number]) {
 
 /** Admin on the current approval or sign-off: straight to the page where it is done, with that record highlighted */
 const ADMIN_TASK_PAGE = { pr: '/requisitions', po: '/purchase-orders', signoff: '/service-entries' } as const;
-function AdminOverride({ step }: { step: JourneyStep }) {
+function AdminOverride({ step, prId, poId }: { step: JourneyStep; prId?: string; poId?: string }) {
   const task = step.adminTask;
-  if (!task) return null;
+  if (!task) {
+    // Every other active step: the screen where that step is done (Admin may act on each), opened at its record
+    // The vendor's invoice not in yet: Admin keys it on Invoices, as Finance does for a paper invoice
+    const page = step.label === 'Invoice' && !step.invoiceAwaiting ? '/invoices' : taskPage(step.label, false);
+    const focus = page === '/requisitions' ? prId : page === '/purchase-orders' ? poId : undefined;
+    return <GoToTask step={step.label} label="Do it myself" reviewPo={step.invoiceAwaiting ? poId : undefined} focus={focus} to={page ?? undefined} secondary />;
+  }
   return (
     <Link className="btn btn-sm" to={`${ADMIN_TASK_PAGE[task.kind]}?focus=${task.id}`} title="Open this record to do the step yourself; it is recorded as an Admin override">
       Do it myself
@@ -275,7 +281,7 @@ function Step({ step, prId, poId, details = true }: { step: JourneyStep; prId?: 
             <FollowUp step={step} prId={prId} />
             {step.storeFollowUp && poId && <FollowUpStore poId={poId} followUp={step.storeFollowUp} />}
             {isAdmin && <GoToTask step={step.label} label="Open task" reviewPo={step.invoiceAwaiting ? poId : undefined} />}
-            {isAdmin && <AdminOverride step={step} />}
+            {isAdmin && <AdminOverride step={step} prId={prId} poId={poId} />}
           </span>
         )}
         {step.emails?.map((e) => (
@@ -316,18 +322,18 @@ function taskPage(step: string, isVendor: boolean): string | null {
   return null;
 }
 
-function GoToTask({ step, label = 'Go to task', reviewPo }: { step?: string; label?: string; reviewPo?: string }) {
+function GoToTask({ step, label = 'Go to task', reviewPo, focus, secondary, to }: { step?: string; label?: string; reviewPo?: string; focus?: string; secondary?: boolean; to?: string }) {
   const { user } = useAuth();
   const navigate = useNavigate();
   // An emailed invoice to review opens that PO's review panel on Purchase Orders
-  const page = reviewPo ? '/purchase-orders' : step ? taskPage(step, user?.role === 'VENDOR') : null;
+  const page = reviewPo ? '/purchase-orders' : to ?? (step ? taskPage(step, user?.role === 'VENDOR') : null);
   // Only ever link to a page the user's role can open.
   if (!page || !user || (!page.startsWith('#') && !navItemsFor(user.role).some((item) => item.path === page))) return null;
   if (page.startsWith('#')) {
     return (
       <button
         type="button"
-        className="btn btn-sm btn-primary"
+        className={`btn btn-sm${secondary ? '' : ' btn-primary'}`}
         onClick={() => {
           // The section is on the dashboard: from a card shown anywhere else, go there
           const section = document.getElementById(page.slice(1));
@@ -340,7 +346,7 @@ function GoToTask({ step, label = 'Go to task', reviewPo }: { step?: string; lab
     );
   }
   return (
-    <Link className="btn btn-sm btn-primary" to={reviewPo ? `${page}?focus=${reviewPo}&review=1` : page}>
+    <Link className={`btn btn-sm${secondary ? '' : ' btn-primary'}`} to={reviewPo ? `${page}?focus=${reviewPo}&review=1` : focus ? `${page}?focus=${focus}` : page}>
       {label}
     </Link>
   );

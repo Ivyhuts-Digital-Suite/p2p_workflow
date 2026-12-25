@@ -67,7 +67,7 @@ a:hover { color: var(--primary); }
 .page-subtitle { margin: 4px 0 0; }
 .mail-tab-hint { margin: -6px 0 12px; }
 .page-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; margin-bottom: 18px; transition: border-color 0.15s; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px; margin-bottom: 16px; transition: border-color 0.15s; }
 .card:hover { border-color: var(--border-strong); }
 .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 10px; }
 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -94,7 +94,7 @@ tr.inactive td { opacity: 0.55; }
 /* The leading bid, or a row that needs attention */
 tr.highlight > td { background: rgba(245, 197, 66, 0.06); }
 tr.highlight > td:first-child { box-shadow: inset 3px 0 0 var(--primary); }
-.row-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.row-actions { display: flex; flex-direction: row; align-items: center; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 
 /* ---- forms ---- */
 .form label { display: flex; flex-direction: column; gap: 4px; font-weight: 500; margin-bottom: 12px; }
@@ -250,7 +250,7 @@ legend { font-weight: 600; padding: 0 6px; }
 .tab:hover { color: var(--text); }
 .tab-active { color: var(--primary); border-bottom-color: var(--primary); }
 .admin-form { margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-sunken); }
-.card > .btn-sm { margin-bottom: 12px; }
+.card > .btn-sm { margin-bottom: 10px; }
 .kv-left dd { text-align: left; }
 .rankings { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-variant-numeric: tabular-nums; }
 .rankings li { display: grid; grid-template-columns: 32px 1fr auto; gap: 8px; }
@@ -278,8 +278,8 @@ legend { font-weight: 600; padding: 0 6px; }
 .journey-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; list-style: none; margin: 0; padding: 0; }
 .journey-stage { display: inline-flex; flex-direction: column; gap: 4px; padding: 6px 8px; border: 1px dashed rgba(255, 255, 255, 0.12); border-radius: 12px; background: rgba(255, 255, 255, 0.03); max-width: 100%; }
 .journey-stage-label { font-size: 10.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); padding-left: 2px; }
-.journey-stage-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; list-style: none; margin: 0; padding: 0; }
-.journey-step { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 5px 12px 5px 8px; border: 1px solid transparent; border-radius: 10px; font-size: 11.5px; line-height: 1.35; color: var(--muted); max-width: 100%; box-sizing: border-box; }
+.journey-stage-steps { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 6px; list-style: none; margin: 0; padding: 0; }
+.journey-step { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 8px; border: 1px solid transparent; border-radius: 10px; font-size: 11.5px; line-height: 1.35; color: var(--muted); max-width: 100%; box-sizing: border-box; }
 .step-dot { flex: none; display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; font-size: 9px; background: rgba(255, 255, 255, 0.08); }
 .step-label { display: flex; flex-direction: column; line-height: 1.35; min-width: 0; }
 .step-status { font-size: 10.5px; line-height: 13px; font-weight: 500; }
@@ -317,7 +317,7 @@ legend { font-weight: 600; padding: 0 6px; }
 .quick-message:hover { border-color: var(--gold-line); }
 .quick-message-on { border-color: var(--primary); background: var(--gold-soft); color: var(--primary); }
 /* The status line, below the header row: free to wrap */
-.journey-message-wrap { margin: 0 0 8px; overflow-wrap: anywhere; }
+.journey-message-wrap { margin: 0 0 6px; overflow-wrap: anywhere; }
 /* The card's buttons, pinned top right on one row that never wraps */
 .journey-actions { display: flex; flex-wrap: nowrap; flex-shrink: 0; white-space: nowrap; gap: 4px; align-items: center; justify-content: flex-end; }
 .journey-actions .btn-sm { padding: 3px 8px; min-height: 0; line-height: 1.3; }

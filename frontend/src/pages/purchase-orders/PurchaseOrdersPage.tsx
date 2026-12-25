@@ -136,7 +136,8 @@ export function PurchaseOrdersPage() {
         </button>,
       );
     }
-    if (user?.role === 'STORE' && po.invoiceToReceive) {
+    // The Store records the GRN; Admin may too (its "Do it myself" opens this row)
+    if (hasRole('STORE') && po.invoiceToReceive) {
       out.push(
         <button key="grn" className="btn btn-sm btn-primary" disabled={action.busy} onClick={() => setReceiving(po)} title={po.grnEmail ? `Opens the GRN form filled from ${po.grnEmail.filename}` : undefined}>
           {po.grnEmail ? 'GRN received via email · Record quantities' : 'Create GRN'}
