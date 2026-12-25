@@ -1260,3 +1260,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 STRICT SCOPE. (1) In the Receive Goods / Create GRN form, each attached document (the emailed GRN or a newly chosen file) gets a Preview button that opens it in a new tab before saving. (2) OCR reads the boxes or cartons printed on a GRN, both when an emailed GRN is filed and on manual upload, and pre-fills the form's box fields; both stay editable. (3) Hide the "Email instead?" banner on Receive Goods and the other forms once a verified email document for that step is filed on the PO.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 116: Helper text under the Receive Goods upload fields
+
+STRICT SCOPE, label text only. Under "Attach photo": "Optional: photo of physical goods, boxes, or any damage for inspection proof (not scanned by OCR)." Under "Delivery challan or signed GRN (document)": "Upload signed GRN / delivery challan (PDF or image) — scanned by OCR to auto-fill quantities & boxes, and shown to Finance in Documents."
+
+Run typecheck and build, and commit and push to `main`.

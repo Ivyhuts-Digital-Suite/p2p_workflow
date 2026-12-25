@@ -344,11 +344,13 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
       <p className="muted small">This is the quality inspection: accepted goods enter stock and can be billed, and rejected goods can be returned. Two batches of one item need two GRNs.</p>
       <label>
         Attach photo
+        <span className="muted small">Optional: photo of physical goods, boxes, or any damage for inspection proof (not scanned by OCR).</span>
         <input type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={(e) => void addPhotos(e)} />
       </label>
       {photoError && <div className="alert alert-error">{photoError}</div>}
       <label>
         Delivery challan or signed GRN (document)
+        <span className="muted small">Upload signed GRN / delivery challan (PDF or image) — scanned by OCR to auto-fill quantities &amp; boxes, and shown to Finance in Documents.</span>
         <FilePicker files={grnDocs} onChange={(f) => void chooseDocs(f)} multiple disabled={action.busy} label="Choose files" />
         <OcrStatus ocr={ocr} />
         {fromEmail && !emailFileError && <span className="muted small">From the emailed GRN: {fromEmail.filename}</span>}
