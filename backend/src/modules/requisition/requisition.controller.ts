@@ -6,7 +6,7 @@ import { APPROVAL_STATUS, BID_STATUS, PO_STATUS, PR_STATUS, RATIFICATION_STATUS,
 import { currentUser } from '../../middleware/auth';
 import { Bid } from '../../models/Bid';
 import { Department } from '../../models/Department';
-import { FOLLOW_UP_COOLDOWN_MS, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../../models/PurchaseRequisition';
+import { FOLLOW_UP_COOLDOWN_MS, followUpWait, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../../models/PurchaseRequisition';
 import { emailEnabled, notifyFollowUp } from '../../services/notify.service';
 import { IPrMessage, PrMessage } from '../../models/PrMessage';
 import { PurchaseOrder } from '../../models/PurchaseOrder';
@@ -348,8 +348,7 @@ export const sendFollowUp = asyncHandler(async (req, res) => {
     { $set: { 'approvals.$.lastReminderAt': now } },
   );
   if (!claimed.modifiedCount) {
-    const next = step.lastReminderAt ? new Date(step.lastReminderAt.getTime() + FOLLOW_UP_COOLDOWN_MS) : undefined;
-    throw new ApiError(429, `A follow-up was sent recently. You can send another after ${next ? next.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : 'an hour'}.`);
+    throw new ApiError(429, followUpWait(step.lastReminderAt));
   }
   let sent = false;
   let failed = false;

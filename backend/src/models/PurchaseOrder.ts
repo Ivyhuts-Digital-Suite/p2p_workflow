@@ -65,6 +65,8 @@ export interface IPurchaseOrder {
    * attached, which flags the PO for Finance to verify; cleared again if one is taken off before Finance verifies.
    */
   documentReview?: { readyAt?: Date; verifiedAt?: Date; verifiedBy?: Types.ObjectId; remarks?: string };
+  /** When the buyer (or Admin) last reminded the Store for the GRN: one reminder an hour */
+  storeFollowUpAt?: Date | null;
   /** Documents uploaded to Google Drive for this record (see models/storedFile.ts) */
   files: IStoredFile[];
 }
@@ -136,6 +138,7 @@ const poSchema = new Schema<IPurchaseOrder>(
       default: undefined,
     },
     files: { type: [storedFileSchema], default: [] },
+    storeFollowUpAt: { type: Date, default: null },
   },
   { timestamps: true, optimisticConcurrency: true },
 );

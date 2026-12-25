@@ -140,8 +140,8 @@ export interface JourneyStep {
   reviewed?: { via: 'platform' | 'email'; at: string };
   /** Staff only: the emailed invoice on this step waits for review, on the PO's review panel */
   invoiceAwaiting?: boolean;
-  /** The PO's buyer or Admin: the goods receipt is still waiting after the invoice, so they may remind the Store */
-  storeFollowUp?: boolean;
+  /** The PO's buyer or Admin: the goods receipt is still waiting after the invoice, so they may remind the Store, once an hour */
+  storeFollowUp?: { lastAt?: string; nextAt?: string };
   /** How, by whom and when a requisition approval was given; `emailId` (the reply) only for Auditors */
   approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** Admin only, on the current approval or sign-off: what "Do it myself" acts on */

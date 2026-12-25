@@ -64,6 +64,8 @@ interface RawStep {
   invoiceAwaiting?: boolean;
   /** The goods receipt, once invoiced: the PO's buyer, who (with Admin) may remind the Store */
   storeFollowUpBy?: string;
+  /** When the Store was last reminded */
+  storeFollowUpAt?: Date | null;
   /** Who reviews the emailed invoice, as other staff see it ("Procurement (Bela Buyer)") */
   reviewerLabel?: string;
   /** When the emailed invoice was accepted on the platform */
@@ -107,8 +109,8 @@ export interface JourneyStep {
   reviewed?: { via: 'platform' | 'email'; at: Date };
   /** Staff only, on the current Invoice step: an emailed invoice waits for review, so its task is the review panel */
   invoiceAwaiting?: boolean;
-  /** The PO's buyer or Admin, on a goods receipt still waiting after the invoice: they may remind the Store */
-  storeFollowUp?: boolean;
+  /** The PO's buyer or Admin, on a goods receipt still waiting after the invoice: they may remind the Store, once an hour */
+  storeFollowUp?: { lastAt?: Date; nextAt?: Date };
   /** How, by whom and when a requisition approval was given. `emailId` (the reply) is sent to Auditors only. */
   approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** An emailed "Approved" reply that could not be applied, and why */
@@ -239,7 +241,7 @@ function toTrack(id: string, reference: string, title: string, raw: RawStep[], u
       return { ...shown, state: 'current', status, ...(!vendor && { invoiceAwaiting: true }) };
     }
     if (index === currentIndex && s.storeFollowUpBy !== undefined && (user.role === ROLES.ADMIN || (user.role === ROLES.PROCUREMENT && s.storeFollowUpBy === user.id))) {
-      return { ...shown, state: s.blocked ? 'blocked' : 'current', status: s.blocked ?? s.note ?? pendingText, storeFollowUp: true };
+      return { ...shown, state: s.blocked ? 'blocked' : 'current', status: s.blocked ?? s.note ?? pendingText, storeFollowUp: s.storeFollowUpAt ? { lastAt: s.storeFollowUpAt, nextAt: new Date(s.storeFollowUpAt.getTime() + FOLLOW_UP_COOLDOWN_MS) } : {} };
     }
     if (index === currentIndex) {
       const adminTask = user.role === ROLES.ADMIN && !s.blocked && s.override ? s.override : undefined;
@@ -339,7 +341,7 @@ function deliveryAndPaymentSteps(po: IPurchaseOrder, records: PoRecords, at: Dir
       done: received >= ordered,
       owner: at(ROLES.STORE),
       detail: received > 0 ? qtyDetail(received, ordered) : undefined,
-      ...(invoices.length && received === 0 && { storeFollowUpBy: po.createdBy?.toString() ?? '' }),
+      ...(invoices.length && received === 0 && { storeFollowUpBy: po.createdBy?.toString() ?? '', storeFollowUpAt: po.storeFollowUpAt }),
     });
   }
   if (signOff.length) {

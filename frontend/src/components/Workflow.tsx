@@ -143,6 +143,9 @@ function ApprovalSource({ step, prId }: { step: JourneyStep; prId?: string }) {
 }
 
 /** "Send follow-up" on a waiting approval, at most once an hour, and when the last one went. */
+/** Whole minutes until a follow-up may be sent again (at least 1) */
+const minutesLeft = (nextAt: string) => Math.max(1, Math.ceil((new Date(nextAt).getTime() - Date.now()) / 60_000));
+
 function FollowUp({ step, prId }: { step: JourneyStep; prId?: string }) {
   const [sent, setSent] = useState<{ lastAt?: string; nextAt?: string }>({});
   const [busy, setBusy] = useState(false);
@@ -167,8 +170,8 @@ function FollowUp({ step, prId }: { step: JourneyStep; prId?: string }) {
     <span className="step-detail">
       {lastAt && <>Follow-up sent · {formatDateTime(lastAt)} </>}
       {f.canSend && (
-        <button type="button" className="btn btn-sm" onClick={send} disabled={busy || waiting} title={waiting ? `You can send another after ${formatDateTime(nextAt!)}` : 'Email the approver a reminder'}>
-          {busy ? 'Sending…' : 'Send follow-up'}
+        <button type="button" className="btn btn-sm" onClick={send} disabled={busy || waiting} title={waiting ? `Follow-up already sent. You can send another after ${formatDateTime(nextAt!)}` : 'Email the approver a reminder'}>
+          {busy ? 'Sending…' : waiting ? `Send follow-up · in ${minutesLeft(nextAt!)} min` : 'Send follow-up'}
         </button>
       )}
     </span>
@@ -176,12 +179,17 @@ function FollowUp({ step, prId }: { step: JourneyStep; prId?: string }) {
 }
 
 /** The PO's buyer or Admin reminds the Store for the GRN; the "Email sent" toast comes with the response */
-function FollowUpStore({ poId }: { poId: string }) {
+function FollowUpStore({ poId, followUp }: { poId: string; followUp: { lastAt?: string; nextAt?: string } }) {
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState<{ lastAt?: string; nextAt?: string }>({});
+  const lastAt = sent.lastAt ?? followUp.lastAt;
+  const nextAt = sent.nextAt ?? followUp.nextAt;
+  // Disabled for an hour after it was sent, from the time on record (so a refresh keeps it disabled)
+  const waiting = !!nextAt && new Date(nextAt).getTime() > Date.now();
   const send = async () => {
     setBusy(true);
     try {
-      await poApi.followUpStore(poId);
+      setSent(await poApi.followUpStore(poId));
     } catch (err) {
       toast(errorMessage(err), 'info');
     } finally {
@@ -190,8 +198,9 @@ function FollowUpStore({ poId }: { poId: string }) {
   };
   return (
     <span className="step-detail">
-      <button type="button" className="btn btn-sm" onClick={send} disabled={busy} title="Email the Store a reminder to receive the goods and send the GRN">
-        {busy ? 'Sending…' : 'Follow up Store'}
+      {lastAt && <>Follow-up sent · {formatDateTime(lastAt)} </>}
+      <button type="button" className="btn btn-sm" onClick={send} disabled={busy || waiting} title={waiting ? `Follow-up already sent. You can send another after ${formatDateTime(nextAt!)}` : 'Email the Store a reminder to receive the goods and send the GRN'}>
+        {busy ? 'Sending…' : waiting ? `Follow up Store · in ${minutesLeft(nextAt!)} min` : 'Follow up Store'}
       </button>
     </span>
   );
@@ -260,12 +269,13 @@ function Step({ step, prId, poId, details = true }: { step: JourneyStep; prId?: 
         {step.invoiceEmailAt && <span className="step-detail step-invoice-email">✉ {formatDate(step.invoiceEmailAt)}</span>}
         {step.invoiceEmailNote && <span className="step-detail step-invoice-email" title="An invoice came in by email but could not be checked against this PO">✉ {step.invoiceEmailNote}</span>}
         {step.reviewed && <span className="step-detail step-invoice-email">Reviewed via {step.reviewed.via} · {formatDate(step.reviewed.at)}</span>}
-        {step.state === 'current' && <FollowUp step={step} prId={prId} />}
-        {step.state === 'current' && step.storeFollowUp && poId && <FollowUpStore poId={poId} />}
-        {step.state === 'current' && isAdmin && (
-          <span className="step-detail step-admin">
-            <GoToTask step={step.label} label="Open task" reviewPo={step.invoiceAwaiting ? poId : undefined} />
-            <AdminOverride step={step} />
+        {/* The step's buttons on one row: follow-ups first, then Open task and Do it myself */}
+        {step.state === 'current' && (
+          <span className="step-actions">
+            <FollowUp step={step} prId={prId} />
+            {step.storeFollowUp && poId && <FollowUpStore poId={poId} followUp={step.storeFollowUp} />}
+            {isAdmin && <GoToTask step={step.label} label="Open task" reviewPo={step.invoiceAwaiting ? poId : undefined} />}
+            {isAdmin && <AdminOverride step={step} />}
           </span>
         )}
         {step.emails?.map((e) => (

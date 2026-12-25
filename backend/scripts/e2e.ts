@@ -2131,7 +2131,7 @@ async function main() {
         const reminder = await EmailMessage.findOne({ event: 'pr.approval', 'links.purchaseRequisition': nudgePr._id, dedupeKey: /:reminder:/ });
         check('follow-up: sends the approver a reminder with both reply options', nudge.status === 200 && reminder?.sendStatus === 'SENT' && reminder.subject.startsWith('Reminder:') && reminder.to.some((a) => a.email === 'hod.it@p2p.local') && /Why: This is a reminder/.test(reminder.bodyText) && reminder.bodyText.includes('"Reject: <your reason>"'), { status: nudge.status, body: nudge.body, reminder: reminder?.subject });
         const again2 = await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.procurement);
-        check('follow-up: a second one within the hour is blocked', again2.status === 429 && /sent recently/.test(again2.body.message ?? '') && (await EmailMessage.countDocuments({ 'links.purchaseRequisition': nudgePr._id, dedupeKey: /:reminder:/ })) === 1, again2.body);
+        check('follow-up: a second one within the hour is blocked', again2.status === 429 && /^Follow-up already sent\. Try again in \d+ min\.$/.test(again2.body.message ?? '') && (await EmailMessage.countDocuments({ 'links.purchaseRequisition': nudgePr._id, dedupeKey: /:reminder:/ })) === 1, again2.body);
         const loggedStep = await hodStepOf('hod.it');
         check('follow-up: the card shows when it was sent, to everyone', !!loggedStep?.followUp?.lastAt && loggedStep.followUp.canSend === false && !!(await hodStepOf('admin'))?.followUp?.nextAt, loggedStep?.followUp);
         await PurchaseRequisition.updateOne({ _id: nudgePr._id }, { $set: { 'approvals.0.lastReminderAt': new Date(Date.now() - 61 * 60_000) } });
@@ -2383,7 +2383,7 @@ async function main() {
         check('sent toast: the vendor\u2019s response says the hospital team was emailed, with no staff address', portalInvoiced.status === 201 && sentHeader(portalInvoiced).length > 0 && sentHeader(portalInvoiced).every((e) => e.from === 'office@hospital.test' && e.to.join() === 'the hospital team'), sentHeader(portalInvoiced));
         // Phase 105: the buyer (or Admin) can remind the Store while the GRN is still to come
         const grnStepFor = async (who: string) => (await call('GET', `/requisitions/${portalFlow.pr._id}/journey`, t[who])).body?.steps?.find((st: any) => st.label === 'Goods receipt & inspection');
-        check('follow up Store: offered to the PO\u2019s buyer and Admin while the GRN is pending, not to others', (await grnStepFor('procurement'))?.storeFollowUp === true && (await grnStepFor('admin'))?.storeFollowUp === true && !(await grnStepFor('finance'))?.storeFollowUp && !(await grnStepFor('store'))?.storeFollowUp, await grnStepFor('procurement'));
+        check('follow up Store: offered to the PO\u2019s buyer and Admin while the GRN is pending, not to others', !!(await grnStepFor('procurement'))?.storeFollowUp && !!(await grnStepFor('admin'))?.storeFollowUp && !(await grnStepFor('finance'))?.storeFollowUp && !(await grnStepFor('store'))?.storeFollowUp, await grnStepFor('procurement'));
         const strangerBuyer = await User.create({ name: 'Stranger Buyer', email: 'procurement6@p2p.local', password: PASSWORD, role: 'PROCUREMENT', doaLimit: 100_000 });
         const strangerTry = await call('POST', `/purchase-orders/${portalFlow.po._id}/follow-up-store`, await login('procurement6'));
         await User.deleteOne({ _id: strangerBuyer._id });
@@ -2392,6 +2392,12 @@ async function main() {
         const storeReminder = await EmailMessage.findOne({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id, subject: /^Reminder: / });
         check('follow up Store: the reminder goes to the Store in the PO\u2019s thread, with the "Email sent" details', storeNudge.status === 200 && !!storeReminder && storeReminder.to.some((a) => a.email === 'store@p2p.local') && storeReminder.threadKey === `po:${portalFlow.po._id}:internal` && sentHeader(storeNudge).some((e) => e.to.includes('store@p2p.local')), { status: storeNudge.status, body: storeNudge.body });
         check('follow up Store: subject "Reminder: PO-…: … — Goods received? Send GRN | Pulse Save", under 90 characters, three lines', /^Reminder: PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(storeReminder?.subject ?? '') && (storeReminder?.subject.length ?? 99) <= 90 && /Why: This is a reminder\. .+\nAction needed: .+ in CC, or reply directly to this email with the GRN attached, or record it directly in Pulse Save\.\nWhat happens next: .+/.test(storeReminder?.bodyText ?? ''), storeReminder?.subject);
+        // Phase 109: once sent, it stays disabled for an hour (server-side, from the time on record)
+        const storeAgain = await call('POST', `/purchase-orders/${portalFlow.po._id}/follow-up-store`, t.admin);
+        const cooled = await grnStepFor('procurement');
+        check('follow up Store: a second one within the hour gets 429 "Follow-up already sent. Try again in X min."', storeAgain.status === 429 && /^Follow-up already sent\. Try again in (59|60) min\.$/.test(storeAgain.body.message ?? '') && (await EmailMessage.countDocuments({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id, subject: /^Reminder: / })) === 1, storeAgain.body);
+        check('follow up Store: the response and the journey carry the last-sent and next-allowed times', !!storeNudge.body.lastAt && new Date(storeNudge.body.nextAt).getTime() - new Date(storeNudge.body.lastAt).getTime() === 3_600_000 && !!cooled?.storeFollowUp?.nextAt && new Date(cooled.storeFollowUp.nextAt).getTime() > Date.now(), { body: storeNudge.body, step: cooled?.storeFollowUp });
+        await PurchaseOrder.updateOne({ _id: portalFlow.po._id }, { $set: { storeFollowUpAt: new Date(Date.now() - 61 * 60_000) } });
         // Phase 108: the GRN request names who to send it to, and says a reply with the GRN works; such replies are filed
         const buyerAddress = (await User.findById(portalPo.createdBy))!.email;
         const financeAddr = (await User.findOne({ role: 'FINANCE' }))!.email;

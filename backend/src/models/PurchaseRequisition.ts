@@ -32,6 +32,11 @@ export interface IPrItem {
 export const EMAIL_APPROVAL_REMARK = 'Approved by email reply';
 /** How long after a follow-up to a waiting approver before another can be sent */
 export const FOLLOW_UP_COOLDOWN_MS = 60 * 60_000;
+/** The 429 message for a follow-up sent within the hour: how many minutes are left */
+export const followUpWait = (lastAt?: Date | null) => {
+  const left = lastAt ? Math.max(1, Math.ceil((lastAt.getTime() + FOLLOW_UP_COOLDOWN_MS - Date.now()) / 60_000)) : 60;
+  return `Follow-up already sent. Try again in ${left} min.`;
+};
 
 export interface IPrApproval {
   level: number;

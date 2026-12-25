@@ -29,6 +29,7 @@ import { ApiError } from '../../utils/ApiError';
 import { overrideRemarks } from '../../utils/adminOverride';
 import { emailGuide, GuideKind, InvoiceEmailCheck, invoiceEmailsByPo } from '../../services/emailGuide.service';
 import { emailEnabled, notifyStoreFollowUp } from '../../services/notify.service';
+import { FOLLOW_UP_COOLDOWN_MS, followUpWait } from '../../models/PurchaseRequisition';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { round2 } from '../../utils/money';
 import { oid } from '../../utils/objectId';
@@ -413,17 +414,29 @@ export const getEmailGuide = asyncHandler(async (req, res) => {
 /** The PO's buyer, or Admin, reminds the Store to receive the goods once the invoice is in and no GRN has come */
 export const followUpStore = asyncHandler(async (req, res) => {
   const user = currentUser(req);
-  const po = await PurchaseOrder.findById(req.params.id).select('createdBy');
+  const po = await PurchaseOrder.findById(req.params.id).select('createdBy storeFollowUpAt');
   if (!po) throw ApiError.notFound('Purchase order');
   if (user.role !== ROLES.ADMIN && po.createdBy?.toString() !== user.id) throw ApiError.forbidden('Only the buyer who created this PO, or Admin, follows up with the Store');
   if (!emailEnabled()) throw ApiError.unprocessable('Email is not set up, so no reminder can be sent');
+  // One reminder an hour, from the time last sent; claimed in one step, so two clicks at once send one email
+  const now = new Date();
+  const claimed = await PurchaseOrder.updateOne(
+    { _id: po._id, $or: [{ storeFollowUpAt: null }, { storeFollowUpAt: { $exists: false } }, { storeFollowUpAt: { $lte: new Date(now.getTime() - FOLLOW_UP_COOLDOWN_MS) } }] },
+    { $set: { storeFollowUpAt: now } },
+  );
+  if (!claimed.modifiedCount) throw new ApiError(429, followUpWait(po.storeFollowUpAt));
+  const undo = () => PurchaseOrder.updateOne({ _id: po._id }, { $set: { storeFollowUpAt: po.storeFollowUpAt ?? null } });
   let sent: boolean;
   try {
-    sent = await notifyStoreFollowUp(po.id, user.id, new Date());
+    sent = await notifyStoreFollowUp(po.id, user.id, now);
   } catch (err) {
     console.warn(`[mail] Store follow-up failed (${(err as Error).name})`);
+    await undo();
     throw new ApiError(502, 'The reminder could not be queued. Please try again in a moment.');
   }
-  if (!sent) throw ApiError.unprocessable('Nothing to follow up: the invoice is not in yet, or the GRN has already arrived');
-  res.json({ sent: true });
+  if (!sent) {
+    await undo();
+    throw ApiError.unprocessable('Nothing to follow up: the invoice is not in yet, or the GRN has already arrived');
+  }
+  res.json({ lastAt: now, nextAt: new Date(now.getTime() + FOLLOW_UP_COOLDOWN_MS) });
 });

@@ -1218,3 +1218,9 @@ Do only these items, in order:
   2. **`invoice.rejected` (emailed invoice only):** Action needed says to resend the corrected invoice to Finance with the connected mailbox in CC, or reply directly with it attached. Keep the portal-resubmit wording for portal invoices.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 109: Journey step buttons on one row; 1-hour disabled cooldown on every follow-up
+
+STRICT SCOPE, across all roles. (1) In Journey step cards, put the action buttons (Send follow-up, Follow up Store, Open task, Do it myself) on one horizontal, wrapping row, with Open task to the right of Follow up Store, so the cards are shorter. (2) After a follow-up (Follow up Store or the approval Send follow-up) is sent, disable that button for 1 hour instead of hiding it. Enforce this on the backend from the last-sent time in the database (HTTP 429 "Follow-up already sent. Try again in X min.") and on the frontend, so it stays disabled after a refresh. Show a muted, not-allowed state with the minutes left.
+
+Run typecheck, build and e2e, and commit and push to `main`.
