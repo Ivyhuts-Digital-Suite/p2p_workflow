@@ -246,8 +246,8 @@ export function RecordEmails({ ids, onRead, focus }: { ids: { pr?: string; rfq?:
 
 const COLUMNS: { type: MailDocumentType; title: string }[] = [
   { type: 'PO', title: 'Purchase order' },
-  { type: 'GRN', title: 'Goods receipt (GRN)' },
   { type: 'INVOICE', title: 'Final invoice' },
+  { type: 'GRN', title: 'Goods receipt (GRN)' },
 ];
 
 /** The match / flag banner at the top of a document: matched, or each thing that differs */
@@ -391,7 +391,7 @@ function InvoiceReview({ doc, docs, onDone }: { doc: RecordDocument; docs: Recor
   );
 }
 
-function DocumentCard({ doc, docs, onReviewed }: { doc: RecordDocument; docs: RecordDocuments; onReviewed: () => void }) {
+function DocumentCard({ doc, docs, onReviewed, open, onToggle }: { doc: RecordDocument; docs: RecordDocuments; onReviewed: () => void; open?: boolean; onToggle?: () => void }) {
   return (
     <li className="doc-card">
       {/* When the banner's flags already say what differs, the chip only says it was not accepted on its own */}
@@ -417,7 +417,13 @@ function DocumentCard({ doc, docs, onReviewed }: { doc: RecordDocument; docs: Re
         <span className="small">{doc.review.decision === 'ACCEPTED' ? `✓ Reviewed via platform · ${formatDateTime(doc.review.at)}` : `Rejected${doc.review.reason ? `: ${doc.review.reason}` : ''} · ${formatDateTime(doc.review.at)}`}</span>
       )}
       {doc.type === 'INVOICE' && !doc.review && !doc.canReview && <span className="muted small">Awaiting review by the PO&apos;s buyer</span>}
-      {doc.canReview && <InvoiceReview doc={doc} docs={docs} onDone={onReviewed} />}
+      {/* The review form opens on demand, widening the column so its fields and lines have room */}
+      {doc.canReview && (
+        <button type="button" className="btn btn-sm" aria-expanded={!!open} onClick={onToggle}>
+          {open ? 'Hide details' : 'Review details'}
+        </button>
+      )}
+      {doc.canReview && open && <InvoiceReview doc={doc} docs={docs} onDone={onReviewed} />}
     </li>
   );
 }
@@ -430,6 +436,8 @@ export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids
   const { data, error, loading, reload } = useApi(() => mailApi.documents(ids), [ids.po, ids.pr]);
   const [remarks, setRemarks] = useState('');
   const [busy, setBusy] = useState(false);
+  // The emailed invoice whose review form is open
+  const [reviewing, setReviewing] = useState<string | null>(null);
   if (error) return <ErrorBanner message={error} />;
   if (loading && !data) return <p className="muted">Loading documents…</p>;
   if (!data) return <Empty>No purchase order on this record yet, so no documents.</Empty>;
@@ -467,7 +475,7 @@ export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids
         )}
         {docs.review.remarks && <span className="muted"> · {docs.review.remarks}</span>}
       </p>
-      <div className="doc-columns">
+      <div className={`doc-columns${docs.INVOICE.some((d) => d.id === reviewing) ? ' doc-columns-wide' : ''}`}>
         {COLUMNS.map((c) => (
           <section key={c.type} className="doc-column">
             <h4>
@@ -481,7 +489,10 @@ export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids
                     key={d.id}
                     doc={d}
                     docs={docs}
+                    open={reviewing === d.id}
+                    onToggle={() => setReviewing(reviewing === d.id ? null : d.id)}
                     onReviewed={() => {
+                      setReviewing(null);
                       void reload();
                       onReviewed?.();
                     }}

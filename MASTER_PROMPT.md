@@ -1112,3 +1112,14 @@ Keep changes strictly minimal and limited to the three fixes below.
 3. **Buyer on the summary line:** change the card's top line from "Emailed invoice awaiting review by the PO's buyer" to "Emailed invoice awaiting review at Procurement (<Buyer name>)", matching the step caption. Fall back to "at Procurement" when the buyer's account no longer exists, and never show Admin as the owner.
 
 Update the e2e checks, then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 100: Documents review panel: workflow column order, Final invoice "Review details" toggle
+
+Fix only these two UI issues in the PO / Invoice / GRN documents review panel (no other changes, no refactors):
+
+1. **Column order:** change `Purchase order | Goods receipt (GRN) | Final invoice` to `Purchase order | Final invoice | Goods receipt (GRN)`, matching the workflow.
+2. **Final invoice overflow:**
+   - By default the Final invoice column stays clean and the same width as the others: status banner, OCR summary, attachment link / preview, and a **Review details** button.
+   - Clicking **Review details** widens the Final invoice column inside the panel, or spans it cleanly without overflowing. The invoice number, date, total, the line-items table (Line, Qty billed, Rate, GST %) and Accept / Reject must render properly, with no squished text or horizontal overflow.
+
+Run typecheck and build, then commit and push to `main`.

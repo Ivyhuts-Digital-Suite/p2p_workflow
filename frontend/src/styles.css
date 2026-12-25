@@ -427,7 +427,10 @@ legend { font-weight: 600; padding: 0 6px; }
 .doc-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .doc-card { display: grid; gap: 4px; overflow-wrap: anywhere; }
 .doc-file { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-@media (max-width: 800px) { .doc-columns { grid-template-columns: 1fr; } }
+/* Review details open: the columns stack, in order, so the Final invoice gets the panel's full width, preview above the form */
+.doc-columns-wide { grid-template-columns: minmax(0, 1fr); }
+.doc-columns-wide .doc-review { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 800px) { .doc-columns, .doc-columns-wide { grid-template-columns: 1fr; } }
 .mail-chip-out { color: var(--primary); border-color: var(--gold-line); }
 .mail-chip-warn { color: var(--danger); border-color: var(--danger-line); background: var(--danger-soft); }
 .mail-cat-invoice, .mail-cat-rfq_quote { color: var(--primary); border-color: var(--gold-line); }
