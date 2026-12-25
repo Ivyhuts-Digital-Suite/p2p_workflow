@@ -1978,7 +1978,8 @@ async function main() {
       const issued0 = () => out.find((m) => m.event === 'po.issued' && String(m.links?.purchaseOrder) === String(flow.po._id));
       const readyMail = out.find((m) => m.event === 'pr.ready' && String(m.links?.purchaseRequisition) === String(flow.pr._id));
       check('mail: an approved PR emails Procurement only, filed under its final approval', !out.some((m) => m.event === 'pr.approved') && !!readyMail && readyMail.to.some((a) => a.email === 'procurement@p2p.local') && readyMail.journeyStep === 'HOD approval', readyMail?.journeyStep);
-      check('mail: emails say why they were sent and what to do', /Why you're getting this: .+\nWhat you need to do: .+/.test(approvalMail?.bodyText ?? '') && /Why you're getting this: .+\nWhat you need to do: Deliver/.test(issued0()?.bodyText ?? ''), approvalMail?.bodyText);
+      check('mail: emails say why, the action needed and what happens next', /Why: .+\nAction needed: .+\nWhat happens next: .+/.test(approvalMail?.bodyText ?? '') && /Why: .+\nAction needed: Deliver.+\nWhat happens next: .+/.test(issued0()?.bodyText ?? ''), approvalMail?.bodyText);
+      check('mail: the subject keeps the code and says what the email is for', /^PR-\d{4}-\d{5}: .+ — Approval needed \(HOD\) \| Pulse Save$/.test(approvalMail?.subject ?? '') && /^PO-\d{4}-\d{5}: .+ — Purchase order issued \| Pulse Save$/.test(issued0()?.subject ?? ''), [approvalMail?.subject, issued0()?.subject]);
       const rfqMails = out.filter((m) => m.event === 'rfq.published' && String(m.links?.rfq) === String(flow.rfq._id));
       check('mail: a published RFQ goes to each vendor on their own', rfqMails.length >= 2 && rfqMails.every((m) => m.to.length === 1 && m.audience === 'VENDOR') && new Set(rfqMails.map((m) => m.threadKey)).size === rfqMails.length, rfqMails.map((m) => m.to));
       const issued = out.find((m) => m.event === 'po.issued' && String(m.links?.purchaseOrder) === String(flow.po._id));
@@ -1986,7 +1987,7 @@ async function main() {
       check('mail: the vendor email names no staff', !/Harish|Priya|Farhan|budget/i.test(issued?.bodyText ?? ''), issued?.bodyText);
       check('mail: the email links back to the app', (issued?.bodyText ?? '').includes(`${env.publicAppUrl}/purchase-orders`) || !env.publicAppUrl);
       const issuedMime = fake.mail.sent[Number(issued!.gmailId!.split('-')[1]) - 1]?.mime ?? '';
-      check('mail: messages are sent from the connected account under the app name', /^From: "Pulse Save" <office@hospital\.test>/m.test(issuedMime) && /^Content-Type: multipart\/alternative/m.test(issuedMime) && issuedMime.includes(`Subject: ${issued!.subject}`), issuedMime.slice(0, 300));
+      check('mail: messages are sent from the connected account under the app name', /^From: "Pulse Save" <office@hospital\.test>/m.test(issuedMime) && /^Content-Type: multipart\/alternative/m.test(issuedMime) && (issuedMime.includes(`Subject: ${issued!.subject}`) || issuedMime.includes(`Subject: =?UTF-8?B?${Buffer.from(issued!.subject).toString('base64')}?=`)), issuedMime.slice(0, 300));
       await notifyRecord('purchaseOrder', String(flow.po._id));
       check('mail: the same event never sends twice', (await EmailMessage.countDocuments({ dedupeKey: `po.issued:${flow.po._id}` })) === 1);
 
@@ -2001,7 +2002,7 @@ async function main() {
       const retried = await EmailMessage.findById(failed!._id);
       const retryMime = fake.mail.sent[fake.mail.sent.length - 1];
       check('mail: the retry sends it in the same Gmail thread, as a reply', retried?.sendStatus === 'SENT' && retried.gmailThreadId === issued!.gmailThreadId && retryMime.threadId === issued!.gmailThreadId && retryMime.mime.includes(`In-Reply-To: ${issued!.messageIdHeader}`), retryMime.threadId);
-      check('mail: every email in one thread has the same subject', retried?.subject === issued?.subject);
+      check('mail: every email in one thread starts with the same record code', retried?.subject.split(':')[0] === issued?.subject.split(':')[0], [retried?.subject, issued?.subject]);
 
       // The vendor replies: linked to the PO by the reply headers, even though Gmail could not verify it
       const reply = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Re: ${issued!.subject}`, body: 'We will deliver on Friday.', inReplyTo: issued!.messageIdHeader, threadId: issued!.gmailThreadId });
@@ -2128,7 +2129,7 @@ async function main() {
         check('follow-up: the HOD and vendors cannot send one', (await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t['hod.it'])).status === 403 && (await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.vendor1)).status === 403);
         const nudge = await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.requester);
         const reminder = await EmailMessage.findOne({ event: 'pr.approval', 'links.purchaseRequisition': nudgePr._id, dedupeKey: /:reminder:/ });
-        check('follow-up: sends the approver a reminder with both reply options', nudge.status === 200 && reminder?.sendStatus === 'SENT' && reminder.subject.startsWith('Reminder:') && reminder.to.some((a) => a.email === 'hod.it@p2p.local') && /Why you're getting this: This is a reminder/.test(reminder.bodyText) && reminder.bodyText.includes('"Reject: <your reason>"'), { status: nudge.status, body: nudge.body, reminder: reminder?.subject });
+        check('follow-up: sends the approver a reminder with both reply options', nudge.status === 200 && reminder?.sendStatus === 'SENT' && reminder.subject.startsWith('Reminder:') && reminder.to.some((a) => a.email === 'hod.it@p2p.local') && /Why: This is a reminder/.test(reminder.bodyText) && reminder.bodyText.includes('"Reject: <your reason>"'), { status: nudge.status, body: nudge.body, reminder: reminder?.subject });
         const again2 = await call('POST', `/requisitions/${nudgePr._id}/follow-up`, t.procurement);
         check('follow-up: a second one within the hour is blocked', again2.status === 429 && /sent recently/.test(again2.body.message ?? '') && (await EmailMessage.countDocuments({ 'links.purchaseRequisition': nudgePr._id, dedupeKey: /:reminder:/ })) === 1, again2.body);
         const loggedStep = await hodStepOf('hod.it');
@@ -2395,7 +2396,7 @@ async function main() {
         const issuedMail = await EmailMessage.findOne({ event: 'po.issued', 'links.purchaseOrder': docFlow.po._id });
         check('email guide: the PO email tells the vendor how to email the invoice', !!issuedMail && issuedMail.bodyText.includes(`How to send by email: send your final invoice To: ${financeEmail}`) && issuedMail.bodyText.includes('CC: office@hospital.test') && issuedMail.bodyText.includes('Replying to this email'), issuedMail?.bodyText);
         const recentOut = await EmailMessage.find({ direction: 'OUT' }).sort({ createdAt: -1 }).limit(40);
-        check('spam: workflow subjects are plain and under about 60 characters', recentOut.every((m) => m.subject.length <= 70 && !m.subject.includes('|') && m.subject !== m.subject.toUpperCase()), recentOut.map((m) => m.subject).filter((x) => x.length > 70 || x.includes('|')));
+        check('spam: workflow subjects are plain, under 90 characters, with "| Pulse Save" only at the end', recentOut.every((m) => m.subject.length <= 90 && m.subject.indexOf('|') === m.subject.lastIndexOf('|') && (!m.subject.includes('|') || m.subject.endsWith(' | Pulse Save')) && m.subject !== m.subject.toUpperCase()), recentOut.map((m) => m.subject).filter((x) => x.length > 90));
         check('spam: every email has a plain-text part', recentOut.every((m) => !!m.bodyText?.trim()));
 
         // Phase 89: Admin can open any waiting task, and do an approval step only with a reason
@@ -2621,7 +2622,7 @@ async function main() {
 
       const preview = await call('GET', `/mail/outbound/preview?kind=goodsReceipt&id=${attachFlow.po._id}`, t.store);
       const offered = (preview.body?.attachables ?? []) as { key: string; name: string; selected: boolean; size: number }[];
-      check('send: the preview names the vendor, the subject and the files that can go', preview.status === 200 && preview.body.recipients[0].email === vendor1Email && preview.body.subject === attachIssued.subject && offered.some((a) => a.key === 'pdf:po' && a.selected && a.size > 500) && offered.some((a) => a.key === 'grn:photos') && offered.some((a) => a.key === challanKey && !a.selected), preview.body);
+      check('send: the preview names the vendor, the subject and the files that can go', preview.status === 200 && preview.body.recipients[0].email === vendor1Email && preview.body.subject === attachIssued.subject.replace('Purchase order issued', 'Delivery issue, action needed') && offered.some((a) => a.key === 'pdf:po' && a.selected && a.size > 500) && offered.some((a) => a.key === 'grn:photos') && offered.some((a) => a.key === challanKey && !a.selected), preview.body);
       check('send: another record\u2019s files (an RFQ quotation) are never offered', !offered.some((a) => a.key === quoteKey));
       check('send: only the person who takes the action may preview it', (await call('GET', `/mail/outbound/preview?kind=goodsReceipt&id=${attachFlow.po._id}`, t.procurement)).status === 403 && (await call('GET', `/mail/outbound/preview?kind=purchaseOrder&id=${attachFlow.po._id}`, t.procurement)).status === 200);
       const rfqPreview = await call('GET', `/mail/outbound/preview?kind=rfq&id=${attachFlow.rfq._id}`, t.procurement);

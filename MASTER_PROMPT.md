@@ -1133,3 +1133,14 @@ Fix only the Journey card header layout across all roles (no other changes, no r
 - Put the status summary line (e.g. "Emailed invoice awaiting review at Procurement (...)", "Task pending at Procurement") below the header row, so a long status can wrap freely without pushing or misaligning the buttons.
 
 Run typecheck and build, then commit and push to `main`.
+
+## Phase 102: Journey card buttons top right (already in Phase 101); clearer email subjects and three-line bodies
+
+Fix only these two items (no other changes, no refactors):
+
+1. **Journey card buttons top right, all roles:** Show details, View Email Thread, Documents and the chat icon pinned top right on one non-wrapping row; the title top left; the status line below the header row. (Already shipped in Phase 101.)
+2. **Clearer email subjects and action-oriented bodies:**
+   - Subjects keep the `PR-`/`RFQ-`/`PO-` code for reply matching, and add a short action tag after the item name, e.g. `PR-2026-00003: keyBoards — Approval needed (HOD) | Pulse Save` and `PR-2026-00003: keyBoards — Approved, raise RFQ | Pulse Save`. Apply the same pattern to every RFQ, PO, GRN and Finance (`po.documents` / invoice) email.
+   - The body has three short lines: **Why** (who triggered it, and the item and amount), **Action needed** (the exact step), **What happens next** (one line on what follows).
+
+Run typecheck, build and e2e, and commit and push to `main`.
