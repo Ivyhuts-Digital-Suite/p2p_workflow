@@ -41,6 +41,7 @@ export interface IOcrSummary {
   referenceIds: string[];
   vendorName?: string | null;
   grandTotal?: number | null;
+  documentDate?: string | null;
   filename: string;
   at: Date;
 }
@@ -144,6 +145,8 @@ export interface IEmailMessage {
   ocrAt?: Date;
   /** Failed OCR reads so far (at most 3 are tried), and why the last one failed */
   ocrAttempts?: number;
+  /** An emailed invoice reviewed by the PO's buyer: accepted (a portal invoice was created from it) or rejected */
+  invoiceReview?: { decision: 'ACCEPTED' | 'REJECTED'; by: Types.ObjectId; at: Date; reason?: string; invoice?: Types.ObjectId | null };
   ocrError?: 'too_large' | 'download_failed' | 'timeout' | 'ocr_failed';
   /** When its document was looked for again because a PO for its PR or RFQ appeared after it arrived */
   documentRecheckedAt?: Date;
@@ -270,6 +273,7 @@ const emailMessageSchema = new Schema<IEmailMessage>(
           referenceIds: { type: [String], default: [] },
           vendorName: String,
           grandTotal: Number,
+          documentDate: String,
           filename: String,
           at: Date,
         },
@@ -279,6 +283,13 @@ const emailMessageSchema = new Schema<IEmailMessage>(
     },
     ocrAt: Date,
     ocrAttempts: Number,
+    invoiceReview: {
+      type: new Schema(
+        { decision: { type: String, enum: ['ACCEPTED', 'REJECTED'], required: true }, by: { type: Schema.Types.ObjectId, ref: 'User', required: true }, at: { type: Date, required: true }, reason: String, invoice: { type: Schema.Types.ObjectId, ref: 'Invoice', default: null } },
+        { _id: false },
+      ),
+      default: undefined,
+    },
     ocrError: { type: String, enum: ['too_large', 'download_failed', 'timeout', 'ocr_failed'] },
     documentRecheckedAt: Date,
     workflowAction: {

@@ -16,7 +16,11 @@ import { paymentChangeAlert } from '../../services/mailClassify.service';
 import { resolveDocument } from '../../services/mailMatch.service';
 import { reclassify, syncMailbox } from '../../services/mailSync.service';
 import { captureDocument, documentSet, ocrHint, refreshDocumentSet, setDocument } from '../../services/mailWorkflow.service';
-import { afterResponse, COMPOSE_KINDS, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
+import { billableByPo, documentCheck } from '../../services/emailGuide.service';
+import { InvoiceLineInput, recordInvoice } from '../invoice/invoice.controller';
+import { oid } from '../../utils/objectId';
+import { GoodsReceipt } from '../../models/GoodsReceipt';
+import { afterResponse, COMPOSE_KINDS, notifyEmailedInvoiceRejected, notifyRecord, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
 import { asyncHandler } from '../../utils/asyncHandler';
@@ -445,19 +449,110 @@ async function documentOrder(req: Request) {
   return order;
 }
 
-/** One PO's PO, GRN and invoice documents side by side, with Finance's review. */
+/** The PO's buyer reviews an emailed invoice (Admin may too) */
+const mayReviewInvoice = (user: AuthUser, po: { createdBy?: Types.ObjectId | null }) => user.role === ROLES.ADMIN || (user.role === ROLES.PROCUREMENT && po.createdBy?.toString() === user.id);
+
+/**
+ * One PO's PO, GRN and invoice documents side by side, each with what OCR read and a match / flag banner against the
+ * records, the portal records themselves, Finance's review, and for its buyer the emailed invoices to accept or reject.
+ */
 export const recordDocuments = asyncHandler(async (req, res) => {
-  const order = await documentOrder(req);
-  if (!order) return res.json(null);
+  const user = currentUser(req);
+  const found = await documentOrder(req);
+  if (!found) return res.json(null);
+  const order = (await PurchaseOrder.findById(found._id).populate('vendor', 'companyName'))!;
   const set = await documentSet(order._id);
   const review = order.documentReview;
+  const [grns, invoices, billable] = await Promise.all([
+    GoodsReceipt.find({ purchaseOrder: order._id }).select('grnNumber createdAt').sort({ createdAt: 1 }),
+    Invoice.find({ purchaseOrder: order._id }).select('invoiceNumber internalRef total status sourceEmail vendor'),
+    billableByPo([order]),
+  ]);
+  const vendorName = (order.vendor as unknown as { companyName?: string } | null)?.companyName;
+  const vendorId = (order.vendor as unknown as { _id: Types.ObjectId })._id;
+  const grnNumbers = grns.map((g) => g.grnNumber);
+  const canReview = mayReviewInvoice(user, order);
+  // The same vendor and invoice number, in the portal or in another emailed invoice
+  const key = (v?: string | null) => (v ?? '').trim().toUpperCase();
+  const numbers = set.INVOICE.map((m) => key(m.ocr?.documentNumber)).filter(Boolean);
+  const [others, vendorInvoices] = numbers.length
+    ? await Promise.all([
+        EmailMessage.find({ direction: 'IN', 'document.type': 'INVOICE', $or: [{ 'links.vendor': vendorId }, { 'document.purchaseOrder': order._id }], 'ocr.documentNumber': { $ne: null } }).select('ocr.documentNumber receivedAt'),
+        Invoice.find({ vendor: vendorId, invoiceNumber: { $in: numbers } }).select('invoiceNumber internalRef sourceEmail'),
+      ])
+    : [[], []];
+  const duplicateOf = (m: EmailMessageDocument) => {
+    const no = key(m.ocr?.documentNumber);
+    if (!no) return undefined;
+    const portal = vendorInvoices.find((i) => key(i.invoiceNumber) === no && !i.sourceEmail?.equals(m._id));
+    if (portal) return `already in the portal as ${portal.internalRef}`;
+    const emailed = others.find((o) => !o._id.equals(m._id) && key(o.ocr?.documentNumber) === no);
+    return emailed ? `also emailed ${emailed.receivedAt.toISOString().slice(0, 10)}` : undefined;
+  };
+  const view = (m: EmailMessageDocument) => ({
+    ...documentView(m),
+    ocr: m.ocr ? { documentType: m.ocr.documentType, confidence: m.ocr.confidence, documentNumber: m.ocr.documentNumber ?? null, documentDate: m.ocr.documentDate ?? null, referenceIds: m.ocr.referenceIds, vendorName: m.ocr.vendorName ?? null, grandTotal: m.ocr.grandTotal ?? null } : null,
+    check: documentCheck(m.document!.type as 'PO' | 'GRN' | 'INVOICE', m.ocr, {
+      poNumber: order.poNumber,
+      poTotal: order.grandTotal,
+      billable: billable.get(order.id) ?? order.grandTotal,
+      vendorName,
+      grnNumbers,
+      duplicateOf: m.document?.type === 'INVOICE' ? duplicateOf(m) : undefined,
+      failed: { error: m.ocrError, attempts: m.ocrAttempts },
+    }),
+    ...(m.document?.type === 'INVOICE' && {
+      review: m.invoiceReview ? { decision: m.invoiceReview.decision, at: m.invoiceReview.at, reason: m.invoiceReview.reason ?? null } : null,
+      canReview: canReview && !m.invoiceReview,
+    }),
+  });
   res.json({
-    purchaseOrder: { id: order.id, poNumber: order.poNumber },
-    PO: set.PO.map(documentView),
-    GRN: set.GRN.map(documentView),
-    INVOICE: set.INVOICE.map(documentView),
+    purchaseOrder: { id: order.id, poNumber: order.poNumber, vendor: vendorName ?? '', grandTotal: order.grandTotal, billable: billable.get(order.id) ?? order.grandTotal },
+    // What the Accept form starts from: each line still open to invoice, at the PO's price and tax
+    lines: canReview ? order.items.filter((i) => i.quantity > (i.invoicedQty ?? 0)).map((i) => ({ id: i._id.toString(), title: i.title || i.description, open: i.quantity - (i.invoicedQty ?? 0), uom: i.uom, unitPrice: i.unitPrice, taxRate: i.taxRate })) : [],
+    portal: {
+      grns: grnNumbers,
+      invoices: invoices.filter((i) => i.status !== 'REJECTED').map((i) => ({ number: i.invoiceNumber, total: i.total, status: i.status, fromEmail: !!i.sourceEmail })),
+    },
+    PO: set.PO.map(view),
+    GRN: set.GRN.map(view),
+    INVOICE: set.INVOICE.map(view),
     review: { readyAt: review?.readyAt ?? null, verifiedAt: review?.verifiedAt ?? null, remarks: review?.remarks ?? null },
   });
+});
+
+/**
+ * The PO's buyer accepts an emailed invoice, which creates the portal invoice from the reviewed fields (the email
+ * kept as its source, so nothing is typed twice) and runs the 3-way match; or rejects it with a reason, which the
+ * vendor is emailed, and the Invoice step goes back to waiting on the vendor.
+ */
+export const reviewEmailedInvoice = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const message = await EmailMessage.findById(req.params.id);
+  if (!message || message.direction !== 'IN' || message.document?.type !== 'INVOICE' || !message.document.purchaseOrder) throw ApiError.notFound('Emailed invoice');
+  const po = await PurchaseOrder.findById(message.document.purchaseOrder);
+  if (!po) throw ApiError.notFound('Purchase order');
+  if (!mayReviewInvoice(user, po)) throw ApiError.forbidden('Only the buyer who created this PO reviews its emailed invoices');
+  if (message.invoiceReview) throw ApiError.conflict(`This invoice was already ${message.invoiceReview.decision.toLowerCase()}`);
+  const { decision, reason, items, ...header } = req.body as { decision: 'ACCEPT' | 'REJECT'; reason?: string; items?: InvoiceLineInput[]; invoiceNumber: string; invoiceDate: Date; claimedTotal: number };
+  if (decision === 'REJECT') {
+    const done = await EmailMessage.updateOne({ _id: message._id, invoiceReview: { $exists: false } }, { $set: { invoiceReview: { decision: 'REJECTED', by: oid(user.id), at: new Date(), reason: reason!.trim() } } });
+    if (!done.modifiedCount) throw ApiError.conflict('This invoice was already reviewed');
+    afterResponse(notifyEmailedInvoiceRejected(message._id, user.id));
+    return res.json({ decision: 'REJECTED' });
+  }
+  // Claimed first, so two clicks cannot create two invoices
+  const claimed = await EmailMessage.updateOne({ _id: message._id, invoiceReview: { $exists: false } }, { $set: { invoiceReview: { decision: 'ACCEPTED', by: oid(user.id), at: new Date() } } });
+  if (!claimed.modifiedCount) throw ApiError.conflict('This invoice was already reviewed');
+  try {
+    const invoice = await recordInvoice(po, header, items!, user, { sourceEmail: message._id });
+    await EmailMessage.updateOne({ _id: message._id }, { $set: { 'invoiceReview.invoice': invoice._id, 'links.invoice': invoice._id } });
+    afterResponse(notifyRecord('invoice', invoice.id, user.id));
+    res.status(201).json({ decision: 'ACCEPTED', invoice });
+  } catch (err) {
+    await EmailMessage.updateOne({ _id: message._id }, { $unset: { invoiceReview: '' } });
+    throw err;
+  }
 });
 
 /** POs whose three documents are in and Finance has not verified, oldest first (and the last few verified). */

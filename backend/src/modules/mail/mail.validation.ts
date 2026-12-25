@@ -16,3 +16,17 @@ export const documentSchema = z
   .object({ type: z.enum([...DOCUMENT_TYPES, 'NONE']).nullable(), number: z.string().trim().min(4).max(40).optional() })
   .refine((b) => b.type === null || b.type === 'NONE' || !!b.number, { message: 'Give the PO, PR or RFQ number it belongs to' });
 export const verifyDocumentsSchema = z.object({ remarks: z.string().trim().max(500).optional() });
+
+const objectIdText = z.string().regex(/^[a-f0-9]{24}$/i, 'Invalid id');
+
+/** The buyer's review of an emailed invoice: accept with the reviewed fields (creating the portal invoice), or reject with a reason */
+export const invoiceReviewSchema = z.discriminatedUnion('decision', [
+  z.object({
+    decision: z.literal('ACCEPT'),
+    invoiceNumber: z.string().trim().min(1).max(32),
+    invoiceDate: z.coerce.date().refine((d) => d <= new Date(), 'Invoice date cannot be in the future'),
+    claimedTotal: z.number().nonnegative(),
+    items: z.array(z.object({ poItemId: objectIdText, quantity: z.number().positive(), unitPrice: z.number().nonnegative(), taxRate: z.number().nonnegative() })).min(1, 'Bill at least one line'),
+  }),
+  z.object({ decision: z.literal('REJECT'), reason: z.string().trim().min(3, 'Give the reason for rejecting').max(500) }),
+]);

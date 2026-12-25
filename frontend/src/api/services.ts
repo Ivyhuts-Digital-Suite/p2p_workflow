@@ -157,6 +157,8 @@ export const mailApi = {
   /** The PO, GRN and invoice documents read from email for one PO (or a PR's PO) */
   documents: (ids: { po?: string; pr?: string }) => data<RecordDocuments | null>(api.get('/mail/documents', { params: ids })),
   documentsToVerify: () => data<{ waiting: DocumentReviewRow[]; verified: DocumentReviewRow[] }>(api.get('/mail/documents/review')),
+  reviewInvoice: (id: string, body: { decision: 'ACCEPT'; invoiceNumber: string; invoiceDate: string; claimedTotal: number; items: { poItemId: string; quantity: number; unitPrice: number; taxRate: number }[] } | { decision: 'REJECT'; reason: string }) =>
+    data<{ decision: string }>(api.post(`/mail/${id}/invoice-review`, body)),
   verifyDocuments: (poId: string, remarks?: string) => data<{ ok: true }>(api.post(`/mail/documents/${poId}/verify`, { remarks })),
   setDocument: (id: string, type: MailDocumentType | 'NONE' | null, number?: string) => data<MailMessage>(api.post(`/mail/${id}/document`, { type, number })),
 };

@@ -1,11 +1,12 @@
-import { FilterQuery } from 'mongoose';
+import { FilterQuery, Types } from 'mongoose';
 import { storedFileView } from '../../models/storedFile';
 import { DRIVE_SUBFOLDERS, sendStoredFile, storeUpload } from '../../services/fileUpload.service';
 import { ROLES } from '../../constants/roles';
 import { INVOICE_STATUS, OVERRIDABLE_EXCEPTIONS, PO_INVOICEABLE_STATUSES, PO_STATUS } from '../../constants/status';
 import { currentUser } from '../../middleware/auth';
 import { IInvoice, Invoice, InvoiceDocument } from '../../models/Invoice';
-import { PurchaseOrder } from '../../models/PurchaseOrder';
+import { PurchaseOrder, PurchaseOrderDocument } from '../../models/PurchaseOrder';
+import { afterResponse } from '../../services/notify.service';
 import { applyMatch, isCleared, performThreeWayMatch } from '../../services/matching.service';
 import { invoicePendingAt, loadDirectory } from '../../services/workflow.service';
 import { AuthUser } from '../../types/auth';
@@ -31,22 +32,38 @@ async function loadInvoice(id: string, user: AuthUser): Promise<InvoiceDocument>
 export const submitInvoice = asyncHandler(async (req, res) => {
   const user = currentUser(req);
   const { purchaseOrderId, items, ...header } = req.body;
-
   const po = await PurchaseOrder.findById(purchaseOrderId);
   if (!po || (user.role === ROLES.VENDOR && po.vendor.toString() !== user.vendor)) {
     throw ApiError.notFound('Purchase order');
   }
+  const invoice = await recordInvoice(po, header, items, user);
+  res.status(201).json(invoice);
+});
+
+export interface InvoiceLineInput {
+  poItemId: string;
+  quantity: number;
+  unitPrice: number;
+  taxRate: number;
+}
+
+/** Stores an invoice against a PO and runs the 3-way match: from the portal form, or an emailed invoice accepted. */
+export async function recordInvoice(
+  po: PurchaseOrderDocument,
+  header: { invoiceNumber: string; invoiceDate: Date; dueDate?: Date; claimedTotal: number; boxesOnPaperwork?: number },
+  items: InvoiceLineInput[],
+  user: AuthUser,
+  extra: { sourceEmail?: Types.ObjectId } = {},
+): Promise<InvoiceDocument> {
   if (!PO_INVOICEABLE_STATUSES.includes(po.status)) throw ApiError.unprocessable(`Cannot invoice a PO that is ${po.status}`);
   if (await Invoice.exists({ vendor: po.vendor, invoiceNumber: header.invoiceNumber.trim().toUpperCase() })) {
     throw ApiError.conflict('Duplicate invoice blocked: this vendor has already submitted this invoice number');
   }
-
-  const lines = items.map((line: { poItemId: string; quantity: number; unitPrice: number; taxRate: number }) => {
+  const lines = items.map((line) => {
     const poItem = po.items.find((i) => i._id.equals(line.poItemId));
     if (!poItem) throw ApiError.unprocessable(`PO line ${line.poItemId} not found`);
     return { poItem: poItem._id, title: poItem.title, description: poItem.description, quantity: line.quantity, unitPrice: line.unitPrice, taxRate: line.taxRate };
   });
-
   const invoice = await Invoice.create({
     ...header,
     internalRef: await nextDocNumber('INV'),
@@ -54,12 +71,14 @@ export const submitInvoice = asyncHandler(async (req, res) => {
     purchaseOrder: po._id,
     items: lines,
     submittedBy: user.id,
+    sourceEmail: extra.sourceEmail ?? null,
   });
-
   applyMatch(invoice, await performThreeWayMatch(invoice), user.id);
   await invoice.save();
-  res.status(201).json(invoice);
-});
+  // PO, GRN and invoice may now all be in: Finance is told whichever way each arrived
+  afterResponse(import('../../services/mailWorkflow.service').then((m) => m.refreshDocumentSet(po._id)).catch(() => false));
+  return invoice;
+}
 
 export const listInvoices = asyncHandler(async (req, res) => {
   const user = currentUser(req);
@@ -138,6 +157,7 @@ export const rejectInvoice = asyncHandler(async (req, res) => {
   invoice.status = INVOICE_STATUS.REJECTED;
   invoice.rejectionReason = req.body.reason;
   await invoice.save();
+  afterResponse(import('../../services/mailWorkflow.service').then((m) => m.refreshDocumentSet(invoice.purchaseOrder)).catch(() => false));
   res.json(invoice);
 });
 

@@ -1,6 +1,8 @@
 import { Types } from 'mongoose';
 import { ROLES, Role } from '../constants/roles';
-import { APPROVAL_STATUS, PO_STATUS, PR_STATUS } from '../constants/status';
+import { APPROVAL_STATUS, INVOICE_STATUS, PO_STATUS, PR_STATUS } from '../constants/status';
+import { GoodsReceipt } from '../models/GoodsReceipt';
+import { Invoice } from '../models/Invoice';
 import { DOCUMENT_TYPES, DocumentType, EmailMessage, EmailMessageDocument, IEmailMessage } from '../models/EmailMessage';
 import { PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
 import { EMAIL_APPROVAL_REMARK, PurchaseRequisition } from '../models/PurchaseRequisition';
@@ -419,6 +421,7 @@ export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: 
       referenceIds: result.referenceIds.map((r) => r.value),
       vendorName: result.vendorName.value,
       grandTotal: result.grandTotal.value,
+      documentDate: result.documentDate.value,
       filename: file.filename,
       at: new Date(),
     },
@@ -541,8 +544,11 @@ export async function documentSet(poId: Types.ObjectId): Promise<DocumentSet> {
  * clears the flag if one was taken off before Finance verified it.
  */
 export async function refreshDocumentSet(poId: Types.ObjectId): Promise<boolean> {
-  const types = new Set((await EmailMessage.find({ 'document.purchaseOrder': poId, 'document.type': { $in: DOCUMENT_TYPES } }).distinct('document.type')).map(String));
-  const complete = DOCUMENT_TYPES.every((t) => types.has(t));
+  // Whichever way each arrived: the PO itself is on record; the GRN recorded or emailed in; the invoice in the
+  // portal (an emailed one counts once its buyer accepts it, which creates the portal invoice).
+  const emailed = new Set((await EmailMessage.find({ 'document.purchaseOrder': poId, 'document.type': { $in: ['GRN'] } }).distinct('document.type')).map(String));
+  const [grn, invoice] = await Promise.all([GoodsReceipt.exists({ purchaseOrder: poId }), Invoice.exists({ purchaseOrder: poId, status: { $ne: INVOICE_STATUS.REJECTED } })]);
+  const complete = (!!grn || emailed.has('GRN')) && !!invoice;
   if (complete) {
     const flagged = await PurchaseOrder.updateOne({ _id: poId, 'documentReview.readyAt': { $exists: false } }, { $set: { 'documentReview.readyAt': new Date() } });
     if (flagged.modifiedCount) await notifyRecord('purchaseOrder', poId.toString());

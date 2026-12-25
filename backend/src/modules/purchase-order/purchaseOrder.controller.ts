@@ -191,7 +191,18 @@ function viewFilter(view: unknown): FilterQuery<IPurchaseOrder> {
 }
 
 /** An emailed invoice on a PO row: when it was verified, or why it was not */
-const invoiceEmailFields = (c?: InvoiceEmailCheck) => ({ invoiceEmailAt: c?.state === 'verified' ? c.at : null, invoiceEmailNote: c && c.state !== 'verified' ? c.note : undefined });
+const invoiceEmailFields = (c: InvoiceEmailCheck | undefined, user: AuthUser) =>
+  c
+    ? {
+        invoiceEmail: {
+          at: c.at,
+          awaiting: !c.review,
+          // The buyer's checks are for staff; the vendor sees only that it is awaiting review, or the outcome
+          ...(user.role !== ROLES.VENDOR && !c.review && c.note && { note: c.note }),
+          ...(c.review && { review: c.review }),
+        },
+      }
+    : {};
 
 export const listPurchaseOrders = asyncHandler(async (req, res) => {
   const user = currentUser(req);
@@ -238,7 +249,7 @@ export const listPurchaseOrders = asyncHandler(async (req, res) => {
           ...(user.role === ROLES.STORE && { invoices: (invoicesOf.get(po._id.toString()) ?? []).map(invoiceView) }),
           invoicedAmount: billed?.invoiced ?? 0,
           paidAmount: billed?.paid ?? 0,
-          ...invoiceEmailFields(invoiceEmails.get(po._id.toString())),
+          ...invoiceEmailFields(invoiceEmails.get(po._id.toString()), user),
           pendingAt: poPendingAt({ ...po.toObject(), department: department?._id } as IPurchaseOrder, directory),
         },
         user,

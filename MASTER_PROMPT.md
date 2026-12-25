@@ -1048,3 +1048,23 @@ Implement the three recommended improvements, in order:
    Take them newest first, at most 2 per sync and up to 5 on the daily cron, within the 4-reads-a-minute cap. Never start a read without enough time left, and cap each read at the time left.
 
 Update the e2e checks for retries, attachment choice, the over-4-MB caption and the time-safe backfill. Then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 96: Unified document review, buyer accepts emailed invoices, medium-agnostic Finance gate
+
+Keep the Journey step count unchanged.
+1. **Unified review panel (PO, GRN and invoice), emailed or in the portal:**
+   - Show the attachment preview beside the OCR-filled fields, all editable.
+   - Put a match / flag banner at the top against the PO and GRN records: "Matched with PO-… (+ GRN)", or flags such as "Total ₹x ≠ remaining billable PO ₹y", "Vendor mismatch" or "PO number mismatch".
+   - Before any GRN, show the neutral note "GRN not received yet"; GRN quantities are checked in Finance's 3-way match.
+   - Check for a duplicate vendor + invoice number across emailed and portal invoices.
+2. **One reviewer:** the PO's creator (Procurement) accepts or rejects an emailed invoice on the portal.
+   - The card shows "Your action: Review emailed invoice" with Go to task, for that person only. The vendor sees "Invoice sent via email · awaiting review".
+   - Accept creates the portal invoice from the reviewed fields, linked to the email, and shows "Reviewed via platform · date".
+   - Reject needs a reason, emails the vendor (`invoice.rejected`) and returns the step to the vendor.
+   - Finance does only the 3-way match, in the portal.
+3. **Medium-agnostic Finance gate:** send `po.documents` from the connected mailbox to every active Finance user (from the database) once PO, GRN and invoice are all present, however each arrived.
+   - Attach the three documents with the OCR summary and match status.
+   - Keep the 15 MB cap; anything over it becomes a Pulse Save in-app link.
+   - It is portal-only: a "Review on Portal" button, and the line "3-way match and approval cannot be completed by replying APPROVE/REJECT to this email. Please review and verify on the platform."
+
+Update the e2e checks, then typecheck, build and e2e, and commit and push to `main`.

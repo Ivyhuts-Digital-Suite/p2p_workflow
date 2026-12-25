@@ -40,6 +40,7 @@ async function main() {
   const { createApp } = await import('../src/app');
   const { User } = await import('../src/models/User');
   const { PurchaseOrder } = await import('../src/models/PurchaseOrder');
+  const { Invoice } = await import('../src/models/Invoice');
   const { env } = await import('../src/config/env');
 
   await connectDatabase();
@@ -2181,23 +2182,18 @@ async function main() {
         const finalInvoice = deliver({ from: `TechNova <${vendor1Email}>`, cc: 'office@hospital.test', subject: 'Final invoice 890', body: `Please find our final invoice against ${docFlow.po.poNumber}.\n\nOn Mon, someone wrote:\n> PO-1999-00001`, verified: true, attachments: pdf('invoice-890.pdf') });
         await sync();
         check('documents: the vendor\u2019s final invoice, numbered in its text, is attached', (await docOf(finalInvoice))?.type === 'INVOICE' && String((await docOf(finalInvoice))?.purchaseOrder) === String(docFlow.po._id));
-        const flagged = await PurchaseOrder.findById(docFlow.po._id);
-        check('documents: with all three in, the PO is flagged for Finance', !!flagged?.documentReview?.readyAt && !flagged.documentReview.verifiedAt);
-        check('documents: Finance is emailed once', (await settled()) && (await EmailMessage.countDocuments({ event: 'po.documents', 'links.purchaseOrder': docFlow.po._id })) === 1);
+        // Phase 96: an emailed invoice waits for its buyer's review, so Finance is not flagged yet
+        check('documents: not flagged for Finance while the emailed invoice awaits review', !(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.readyAt);
+        check('documents: Finance is not emailed yet', (await settled()) && (await EmailMessage.countDocuments({ event: 'po.documents', 'links.purchaseOrder': docFlow.po._id })) === 0);
         const side = await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.finance);
-        check('documents: Finance sees the three side by side', side.status === 200 && side.body.PO.length === 1 && side.body.GRN.length === 1 && side.body.INVOICE.length === 1 && !!side.body.review.readyAt && side.body.PO[0].attachments[0].filename === 'PO_4471.pdf', side.body);
+        check('documents: Finance sees the three side by side', side.status === 200 && side.body.PO.length === 1 && side.body.GRN.length === 1 && side.body.INVOICE.length === 1 && side.body.PO[0].attachments[0].filename === 'PO_4471.pdf', side.body);
         const byPr = await call('GET', `/mail/documents?pr=${docFlow.pr._id}`, t.requester);
         check('documents: the requester sees them on their PR', byPr.status === 200 && byPr.body?.purchaseOrder.poNumber === docFlow.po.poNumber && byPr.body.INVOICE.length === 1, byPr.body);
         check('documents: a vendor cannot see them', (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.vendor1)).status === 403);
         const file = await raw(`/mail/${(await saved(grnDoc))!._id}/attachments/${(await saved(grnDoc))!.attachments[0]._id}`, t.finance);
         check('documents: Finance can download each file', file.status === 200 && file.bytes.length > 0);
         const journeyCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body;
-        check('documents: the journey card counts them', journeyCard.documents?.po === 1 && journeyCard.documents.grn === 1 && journeyCard.documents.invoice === 1 && journeyCard.documents.ready === true, journeyCard.documents);
-        const queue = (await call('GET', '/mail/documents/review', t.finance)).body;
-        check('documents: the PO is on Finance\u2019s list to verify', queue.waiting.some((r: { id: string }) => r.id === String(docFlow.po._id)));
-        check('documents: only Finance verifies', (await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.procurement, {})).status === 403);
-        const verified = await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.finance, { remarks: 'PO, GRN and invoice agree' });
-        check('documents: Finance marks them verified', verified.status === 200 && !!(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.verifiedAt && !(await call('GET', '/mail/documents/review', t.finance)).body.waiting.some((r: { id: string }) => r.id === String(docFlow.po._id)));
+        check('documents: the journey card counts them', journeyCard.documents?.po === 1 && journeyCard.documents.grn === 1 && journeyCard.documents.invoice === 1 && journeyCard.documents.ready === false, journeyCard.documents);
 
         // Phase 89: a PO emailed before the PO existed is picked up once the vendor is selected
         const earlyPr = await approvedPr('Early PO email', 'GOODS', 1, 40);
@@ -2251,41 +2247,120 @@ async function main() {
         await User.updateOne({ _id: procUser._id }, { $set: { doaLimit: ownLimit } });
         await User.deleteMany({ _id: { $in: [buyerA._id, buyerB._id] } });
 
-        // Phase 94: an emailed invoice completes the Invoice step only once OCR has verified it against the PO
+        // Phase 94/96: an emailed invoice is checked by OCR and waits on the Invoice step for its buyer's review
         const emailedInvoice = (await saved(finalInvoice))!;
         const poTotal = (await PurchaseOrder.findById(docFlow.po._id))!.grandTotal;
-        const setOcr = (ocr: object) => EmailMessage.updateOne({ _id: emailedInvoice._id }, { $set: { ocr: { confidence: 'high', filename: 'invoice-890.pdf', at: new Date(), referenceIds: [], ...ocr } } });
-        const invoiceStepNow = async () => (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body.steps.find((st: any) => st.label === 'Invoice');
-        const rowNow = async () => ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(docFlow.po._id));
+        const setOcrOn = (id: unknown, ocr: object) => EmailMessage.updateOne({ _id: id }, { $set: { ocr: { confidence: 'high', filename: 'x.pdf', at: new Date(), referenceIds: [], ...ocr } } });
+        const setOcr = (ocr: object) => setOcrOn(emailedInvoice._id, ocr);
+        const invoiceStepNow = async (who = 'requester') => (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t[who])).body.steps.find((st: any) => st.label === 'Invoice');
+        const rowNow = async (who = 'vendor1') => ((await call('GET', '/purchase-orders', t[who])).body as any[]).find((p) => p._id === String(docFlow.po._id));
         const unread = await invoiceStepNow();
-        check('invoice check: not read by OCR yet, the step waits with "Needs review"', unread?.state === 'current' && /^Needs review/.test(unread.invoiceEmailNote ?? '') && !unread.invoiceEmailAt, unread);
-        const unreadRow = await rowNow();
-        check('invoice check: the PO row says so too, and Submit Invoice stays', !unreadRow?.invoiceEmailAt && /^Needs review/.test(unreadRow?.invoiceEmailNote ?? '') && unreadRow?.canInvoice === true, unreadRow);
+        check('invoice check: not read by OCR yet, the step waits for review with "Needs review"', unread?.state === 'current' && unread.status === 'Invoice received via email · awaiting review' && /^Needs review/.test(unread.invoiceEmailNote ?? ''), unread);
+        const vendorRowNow = await rowNow();
+        check('invoice check: the vendor\u2019s PO row says only that it awaits review, and Submit Invoice stays', vendorRowNow?.invoiceEmail?.awaiting === true && !vendorRowNow.invoiceEmail.note && vendorRowNow.canInvoice === true, vendorRowNow?.invoiceEmail);
+        check('invoice check: staff see why on the PO row', /^Needs review/.test((await rowNow('procurement'))?.invoiceEmail?.note ?? ''));
         await setOcr({ documentType: 'INVOICE', referenceIds: ['PO-1999-00001'], grandTotal: poTotal });
-        const wrongPo = await invoiceStepNow();
-        check('invoice check: another PO number is an "Invoice mismatch" and the step waits', wrongPo?.state === 'current' && /^Invoice mismatch: it names PO-1999-00001/.test(wrongPo.invoiceEmailNote ?? ''), wrongPo);
+        check('invoice check: another PO number is an "Invoice mismatch"', /^Invoice mismatch: it names PO-1999-00001/.test((await invoiceStepNow())?.invoiceEmailNote ?? ''));
         await setOcr({ documentType: 'INVOICE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal + 500 });
-        const wrongTotal = await invoiceStepNow();
-        check('invoice check: a clearly different total is a mismatch', wrongTotal?.state === 'current' && /^Invoice mismatch: total/.test(wrongTotal.invoiceEmailNote ?? ''), wrongTotal);
+        check('invoice check: a total other than what is left to bill is a mismatch', /^Invoice mismatch: total .* remaining billable/.test((await invoiceStepNow())?.invoiceEmailNote ?? ''));
         await setOcr({ documentType: 'QUOTE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal });
         check('invoice check: a document that is not an invoice is a mismatch', /not an invoice/.test((await invoiceStepNow())?.invoiceEmailNote ?? ''));
-        await setOcr({ documentType: 'INVOICE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal });
         await setOcr({ documentType: 'INVOICE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal, vendorName: 'Acme Medical Supplies' });
         check('invoice check: an invoice issued by someone else is a mismatch', /issued by Acme/.test((await invoiceStepNow())?.invoiceEmailNote ?? ''));
-        await setOcr({ documentType: 'INVOICE', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal + 0.4, vendorName: 'TechNova Systems Pvt. Ltd.' });
-        const vendorRow = await rowNow();
-        check('invoice check: verified (rounding allowed), the vendor\u2019s PO row shows it, Submit Invoice stays', !!vendorRow?.invoiceEmailAt && !vendorRow.invoiceEmailNote && vendorRow.canInvoice === true, vendorRow);
-        const staffCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body;
-        const invoiceStep = staffCard.steps.find((st: any) => st.label === 'Invoice');
-        check('invoice by email: staff see the Invoice step done, "Invoice received via email", with its date', invoiceStep?.state === 'done' && invoiceStep.status === 'Invoice received via email' && !!invoiceStep.invoiceEmailAt, invoiceStep);
-        const nowStep = staffCard.steps.find((st: any) => st.state === 'current');
-        check('invoice by email: the card moves on to Goods receipt at the Store', nowStep?.label === 'Goods receipt & inspection' && /Store/i.test(nowStep?.status ?? ''), staffCard.steps.map((st: any) => [st.label, st.state, st.status]));
+        await setOcr({ documentType: 'INVOICE', documentNumber: 'TN-890', documentDate: '2026-12-20', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal + 0.4, vendorName: 'TechNova Systems Pvt. Ltd.' });
+        check('invoice check: verified (rounding allowed), there is no caption, and it still waits for review', !(await invoiceStepNow())?.invoiceEmailNote && (await invoiceStepNow())?.state === 'current');
+
+        // The review panel: PO, GRN and invoice, each with what OCR read and a match / flag banner
+        await setOcrOn((await saved(poDoc))!._id, { documentType: 'PO', referenceIds: ['PO-1999-00002'], grandTotal: poTotal });
+        await setOcrOn((await saved(grnDoc))!._id, { documentType: 'GRN', referenceIds: [docFlow.po.poNumber] });
+        const panel = (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.procurement)).body;
+        check('review panel: a matching invoice says "Matched with" its PO, with a neutral note while no GRN is recorded', panel.INVOICE[0].check.matched === `Matched with ${docFlow.po.poNumber}` && panel.INVOICE[0].check.notes.includes('GRN not received yet') && !panel.INVOICE[0].check.flags.length, panel.INVOICE[0].check);
+        check('review panel: it shows what OCR read, for the form', panel.INVOICE[0].ocr?.documentNumber === 'TN-890' && panel.INVOICE[0].ocr.documentDate === '2026-12-20', panel.INVOICE[0].ocr);
+        check('review panel: a PO naming another PO number is flagged', panel.PO[0].check.flags.includes('Flag: PO number mismatch (PO-1999-00002)') && !panel.PO[0].check.matched, panel.PO[0].check);
+        check('review panel: a GRN for this PO matches', panel.GRN[0].check.matched === `Matched with ${docFlow.po.poNumber}`, panel.GRN[0].check);
+        check('review panel: the PO\u2019s buyer may review it, with the open lines to bill', panel.INVOICE[0].canReview === true && panel.lines.length === 1 && panel.purchaseOrder.billable === poTotal, { canReview: panel.INVOICE[0].canReview, lines: panel.lines });
+        check('review panel: Finance may not review it', (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.finance)).body.INVOICE[0].canReview === false);
+        await setOcr({ documentType: 'INVOICE', documentNumber: 'TN-890', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal + 300, vendorName: 'Other Traders' });
+        const flaggedPanel = (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.procurement)).body.INVOICE[0].check;
+        check('review panel: a different total and vendor are flagged at the top', flaggedPanel.flags.some((f: string) => /^Flag: Total .* ≠ remaining billable PO/.test(f)) && flaggedPanel.flags.includes('Flag: Vendor mismatch (Other Traders)') && !flaggedPanel.matched, flaggedPanel);
+        await EmailMessage.updateOne({ _id: (await saved(vagueInvoice))!._id }, { $set: { document: { type: 'INVOICE', purchaseOrder: docFlow.po._id, source: 'manual', at: new Date(Date.now() - 60_000), by: null }, ocr: { documentType: 'INVOICE', confidence: 'high', documentNumber: 'TN-890', referenceIds: [], filename: 'invoice-889.pdf', at: new Date() } } });
+        const dupPanel = (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.procurement)).body.INVOICE.find((d: any) => d.id === String(emailedInvoice._id)).check;
+        check('review panel: the same vendor and invoice number emailed twice is flagged as a duplicate', dupPanel.flags.some((f: string) => /^Flag: Duplicate invoice number \(also emailed/.test(f)), dupPanel);
+        await EmailMessage.updateOne({ _id: (await saved(vagueInvoice))!._id }, { $unset: { document: '', ocr: '' } });
+        await setOcr({ documentType: 'INVOICE', documentNumber: 'TN-890', documentDate: '2026-12-20', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal, vendorName: 'TechNova Systems Pvt Ltd' });
+
+        // Only the PO's buyer has the action; the vendor sees a neutral status
+        const buyerCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.procurement)).body;
+        check('review: the PO\u2019s buyer is asked to "Review emailed invoice"', buyerCard.yourAction === true && buyerCard.actionLabel === 'Review emailed invoice', { yourAction: buyerCard.yourAction, label: buyerCard.actionLabel });
+        check('review: Finance has no action on it', (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.finance)).body.yourAction !== true);
         const { trackForRequisition } = await import('../src/services/journey.service');
-        const vendorCardNow = await trackForRequisition((await PurchaseRequisition.findById(docFlow.pr._id))!, { ...v1Me, id: v1Me._id, vendor: vendor1 });
-        const vendorInvoiceStep = vendorCardNow.steps.find((st) => st.label === 'Invoice');
-        check('invoice by email: the vendor sees "Invoice sent via email", done', vendorInvoiceStep?.state === 'done' && vendorInvoiceStep.status === 'Invoice sent via email' && !!vendorInvoiceStep.invoiceEmailAt, vendorInvoiceStep);
-        const css = (await import('fs')).readFileSync((await import('path')).join(process.cwd(), '../frontend/src/styles.css'), 'utf8');
-        check('invoice by email: the caption uses the card palette (dark on the active pill, muted when done)', /\.step-current \.step-invoice-email \{ color: var\(--on-primary\); \}/.test(css) && /\.step-invoice-email \{ color: var\(--muted\);/.test(css));
+        const vendorTrack = async () => trackForRequisition((await PurchaseRequisition.findById(docFlow.pr._id))!, { ...v1Me, id: v1Me._id, vendor: vendor1 });
+        const vendorWaits = (await vendorTrack()).steps.find((st) => st.label === 'Invoice');
+        check('review: the vendor sees "Invoice sent via email · awaiting review", with no action and no checks', vendorWaits?.status === 'Invoice sent via email · awaiting review' && !vendorWaits.invoiceEmailNote && !(await vendorTrack()).yourAction, vendorWaits);
+        const otherBuyer = await User.create({ name: 'Other Buyer', email: 'procurement5@p2p.local', password: PASSWORD, role: 'PROCUREMENT', doaLimit: 100_000 });
+        t.procurement5 = await login('procurement5');
+        check('review: another buyer cannot review it', (await call('POST', `/mail/${emailedInvoice._id}/invoice-review`, t.procurement5, { decision: 'REJECT', reason: 'Not mine' })).status === 403);
+        await User.deleteOne({ _id: otherBuyer._id });
+        check('review: Finance cannot review it', (await call('POST', `/mail/${emailedInvoice._id}/invoice-review`, t.finance, { decision: 'REJECT', reason: 'No' })).status === 403);
+        check('review: rejecting needs a reason', (await call('POST', `/mail/${emailedInvoice._id}/invoice-review`, t.procurement, { decision: 'REJECT', reason: '' })).status >= 400);
+
+        // Reject: the vendor is emailed why, and the step goes back to them
+        const rejectedNow = await call('POST', `/mail/${emailedInvoice._id}/invoice-review`, t.procurement, { decision: 'REJECT', reason: 'Wrong GSTIN on the invoice' });
+        await settled();
+        const rejectMail = await EmailMessage.findOne({ event: 'invoice.rejected', dedupeKey: `invoice.rejected:email:${emailedInvoice._id}` });
+        check('review: a rejection emails the vendor the reason', rejectedNow.status === 200 && !!rejectMail && rejectMail.to.some((r) => r.email === vendor1Email.toLowerCase()) && rejectMail.bodyText.includes('Wrong GSTIN on the invoice'), rejectMail?.to);
+        const backToVendor = (await vendorTrack());
+        check('review: the step goes back to waiting on the vendor, with the reason', backToVendor.steps.find((st) => st.label === 'Invoice')?.invoiceEmailNote === 'Emailed invoice rejected: Wrong GSTIN on the invoice' && backToVendor.yourAction === true, backToVendor.steps.find((st) => st.label === 'Invoice'));
+        check('review: a reviewed invoice cannot be reviewed again', (await call('POST', `/mail/${emailedInvoice._id}/invoice-review`, t.procurement, { decision: 'REJECT', reason: 'Again' })).status === 409);
+
+        // The vendor emails it again; this time it is accepted, which creates the portal invoice. Its GRN is large, so the invoice goes as a link.
+        await EmailMessage.updateOne({ _id: (await saved(grnDoc))!._id }, { $set: { 'attachments.0.size': 15 * 1024 * 1024 - 6000 } });
+        const secondInvoice = deliver({ from: `TechNova <${vendor1Email}>`, cc: 'office@hospital.test', subject: `Invoice ${docFlow.po.poNumber}`, body: 'Corrected invoice attached.', verified: true, attachments: pdf('inv-891.pdf') });
+        await sync();
+        const second = (await saved(secondInvoice))!;
+        await setOcrOn(second._id, { documentType: 'INVOICE', documentNumber: 'TN-891', referenceIds: [docFlow.po.poNumber], grandTotal: poTotal, vendorName: 'TechNova Systems Pvt Ltd' });
+        check('review: the corrected invoice is filed and waits for review again', second.document?.type === 'INVOICE' && (await invoiceStepNow('procurement'))?.status === 'Invoice received via email · awaiting review');
+        const lines = (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.procurement)).body.lines;
+        const accept = { decision: 'ACCEPT', invoiceNumber: 'TN-891', invoiceDate: new Date().toISOString(), claimedTotal: poTotal, items: lines.map((l: any) => ({ poItemId: l.id, quantity: l.open, unitPrice: l.unitPrice, taxRate: l.taxRate })) };
+        const accepted = await call('POST', `/mail/${second._id}/invoice-review`, t.procurement, accept);
+        check('review: accepting creates the portal invoice from the reviewed fields, linked to the email', accepted.status === 201 && accepted.body.invoice?.invoiceNumber === 'TN-891' && String(accepted.body.invoice.sourceEmail) === String(second._id), accepted.body);
+        check('review: accepting twice does not create a second invoice', (await call('POST', `/mail/${second._id}/invoice-review`, t.procurement, accept)).status === 409 && (await Invoice.countDocuments({ purchaseOrder: docFlow.po._id })) === 1);
+        const reviewedStep = await invoiceStepNow();
+        check('review: the Invoice step is done, "Reviewed via platform"', reviewedStep?.state === 'done' && reviewedStep.reviewed?.via === 'platform' && !!reviewedStep.reviewed.at, reviewedStep);
+        const staffCard = (await call('GET', `/requisitions/${docFlow.pr._id}/journey`, t.requester)).body;
+        const nowStep = staffCard.steps.find((st: any) => st.state === 'current');
+        check('review: the card moves on to Goods receipt at the Store', nowStep?.label === 'Goods receipt & inspection' && /Store/i.test(nowStep?.status ?? ''), staffCard.steps.map((st: any) => [st.label, st.state, st.status]));
+        check('review: Submit Invoice stays on the vendor\u2019s PO row', (await rowNow())?.canInvoice !== undefined);
+
+        // PO + GRN + invoice are in: Finance is flagged and emailed once, with the files, portal-only
+        let flaggedNow = false;
+        for (let i = 0; i < 30 && !flaggedNow; i++) { await sleep(100); flaggedNow = !!(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.readyAt; }
+        check('documents: with PO, GRN and the accepted invoice in, the PO is flagged for Finance', flaggedNow);
+        await settled();
+        const docsMail = await EmailMessage.find({ event: 'po.documents', 'links.purchaseOrder': docFlow.po._id });
+        const attached = (docsMail[0]?.outAttachments ?? []).map((a) => a.name);
+        check('documents: Finance is emailed once, from the mailbox, to the Finance users on record', docsMail.length === 1 && docsMail[0].to.map((r) => r.email).join() === (await User.find({ role: 'FINANCE', isActive: true })).map((u) => u.email).join() && docsMail[0].from.email === 'office@hospital.test', docsMail.map((m) => m.to));
+        check('documents: the PO and GRN are attached', attached.includes('PO_4471.pdf') && attached.includes('GRN-889.pdf'), attached);
+        check('documents: over 15 MB, the invoice goes as an in-app download link', !attached.includes('inv-891.pdf') && /Too large to attach: inv-891\.pdf\. Download it in Pulse Save/.test(docsMail[0]?.bodyText ?? ''), docsMail[0]?.bodyText);
+        check('documents: it is portal-only, with a Review on Portal link', /cannot be completed by replying APPROVE\/REJECT/.test(docsMail[0]?.bodyText ?? '') && /Review on Portal/.test(docsMail[0]?.bodyHtml ?? ''));
+        check('documents: it names the invoice and what OCR read', /Invoice: TN-891/.test(docsMail[0]?.bodyText ?? '') && /Read from the emailed invoice: TN-891/.test(docsMail[0]?.bodyText ?? ''), docsMail[0]?.bodyText);
+        const queue = (await call('GET', '/mail/documents/review', t.finance)).body;
+        check('documents: the PO is on Finance\u2019s list to verify', queue.waiting.some((r: { id: string }) => r.id === String(docFlow.po._id)));
+        check('documents: only Finance verifies', (await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.procurement, {})).status === 403);
+        const verified = await call('POST', `/mail/documents/${docFlow.po._id}/verify`, t.finance, { remarks: 'PO, GRN and invoice agree' });
+        check('documents: Finance marks them verified', verified.status === 200 && !!(await PurchaseOrder.findById(docFlow.po._id))?.documentReview?.verifiedAt && !(await call('GET', '/mail/documents/review', t.finance)).body.waiting.some((r: { id: string }) => r.id === String(docFlow.po._id)));
+
+        // Medium-agnostic: a PO whose GRN and invoice were both entered in the portal also reaches Finance
+        const portalFlow = await acceptedPo('Portal only gloves', 'GOODS', 1, 25);
+        const portalPo = (await PurchaseOrder.findById(portalFlow.po._id))!;
+        await call('POST', '/invoices', t.vendor1, { purchaseOrderId: portalFlow.po._id, invoiceNumber: 'PORTAL-1', invoiceDate: new Date().toISOString(), claimedTotal: portalPo.grandTotal, items: [{ poItemId: portalPo.items[0]._id, quantity: 1, unitPrice: portalPo.items[0].unitPrice, taxRate: portalPo.items[0].taxRate }] });
+        check('documents: an invoice alone is not enough', !(await PurchaseOrder.findById(portalFlow.po._id))?.documentReview?.readyAt);
+        await call('POST', '/grn', t.store, grnFor(portalFlow.po, { receivedQty: 1, acceptedQty: 1 }));
+        let portalFlagged = false;
+        for (let i = 0; i < 30 && !portalFlagged; i++) { await sleep(100); portalFlagged = !!(await PurchaseOrder.findById(portalFlow.po._id))?.documentReview?.readyAt; }
+        await settled();
+        const portalMail = await EmailMessage.findOne({ event: 'po.documents', 'links.purchaseOrder': portalFlow.po._id });
+        check('documents: with the GRN and invoice entered in the portal, Finance is flagged and emailed, the PO attached as a PDF', portalFlagged && !!portalMail && portalMail.outAttachments.some((a) => /\.pdf$/.test(a.name)), portalMail?.outAttachments);
         const otherRow = ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(flow.po._id));
         check('invoice by email: a PO with no emailed invoice shows nothing', !!otherRow && !otherRow.invoiceEmailAt, otherRow?.invoiceEmailAt);
 
@@ -2326,7 +2401,7 @@ async function main() {
         check('documents: Finance attaches it by PR number', manual.status === 200 && manual.body.document?.type === 'INVOICE' && manual.body.document.source === 'manual' && manual.body.document.purchaseOrder === String(docFlow.po._id), manual.body.document);
         check('documents: a document needs the order it belongs to', (await call('POST', `/mail/${vague._id}/document`, t.finance, { type: 'GRN' })).status === 422);
         const none = await call('POST', `/mail/${vague._id}/document`, t.procurement, { type: 'NONE' });
-        check('documents: and can say it is not a document', none.status === 200 && none.body.document?.type === 'NONE' && (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.finance)).body.INVOICE.length === 1);
+        check('documents: and can say it is not a document', none.status === 200 && none.body.document?.type === 'NONE' && (await call('GET', `/mail/documents?po=${docFlow.po._id}`, t.finance)).body.INVOICE.length === 2);
       }
 
       check('mail: the Store does not see an approval request it had no part in', !(await outIds('store')).includes(String(prApproval._id)) && !(await inIds('store')).includes(String(prApproval._id)));
@@ -2725,7 +2800,7 @@ async function main() {
         await sync();
         check('ocr mail: when the subject already says it, OCR is not needed to place it, only read once to check it', (await saved(words))?.document?.type === 'INVOICE' && !(await saved(words))?.document?.via && ocrCalls === callsBeforeWords + 1 && !!(await saved(words))?.ocr);
         const ocrCard = (await call('GET', `/requisitions/${ocrFlow.pr._id}/journey`, t.procurement)).body.steps.find((st: any) => st.label === 'Invoice');
-        check('ocr mail: the invoice read and verified completes the card\u2019s Invoice step', ocrCard?.state === 'done' && ocrCard.status === 'Invoice received via email' && !!ocrCard.invoiceEmailAt, ocrCard);
+        check('ocr mail: the invoice read and verified waits for its buyer\u2019s review, with no caption', ocrCard?.state === 'current' && ocrCard.status === 'Invoice received via email · awaiting review' && !ocrCard.invoiceEmailNote, ocrCard);
         // Phase 95: failed reads are retried (three in all), the right file is read, big files are noted, and the backfill keeps to time
         const { backfillInvoiceOcr, resetOcrRateLimit } = await import('../src/services/mailWorkflow.service');
         const backfill = (limit: number, ms: number) => {

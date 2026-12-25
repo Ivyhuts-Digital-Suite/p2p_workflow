@@ -99,6 +99,8 @@ export interface IInvoice {
   status: InvoiceStatus;
   rejectionReason?: string;
   submittedBy: Types.ObjectId;
+  /** An invoice created by accepting one that came in by email: that email, whose file is the invoice */
+  sourceEmail?: Types.ObjectId | null;
   adjustments: IAdjustmentNote[];
   exceptionDecision?: IExceptionDecision;
   /** Documents uploaded to Google Drive for this record (see models/storedFile.ts) */
@@ -171,6 +173,7 @@ const invoiceSchema = new Schema<IInvoice>(
     status: { type: String, enum: enumValues(INVOICE_STATUS), default: INVOICE_STATUS.SUBMITTED, index: true },
     rejectionReason: String,
     submittedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    sourceEmail: { type: Schema.Types.ObjectId, ref: 'EmailMessage', default: null },
     adjustments: [
       {
         type: { type: String, enum: ['DEBIT', 'CREDIT'], required: true },

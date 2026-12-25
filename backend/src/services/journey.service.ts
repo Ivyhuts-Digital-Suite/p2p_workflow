@@ -58,6 +58,12 @@ interface RawStep {
   invoiceEmailAt?: Date;
   /** An emailed invoice OCR could not verify: why the step still waits */
   invoiceEmailNote?: string;
+  /** The one person the step waits on (the PO's buyer for an emailed invoice); others in the role see it, not as theirs */
+  ownerUserId?: string;
+  /** An emailed invoice waiting for its buyer's review: the vendor sees only that */
+  invoiceAwaiting?: boolean;
+  /** When the emailed invoice was accepted on the platform */
+  reviewedAt?: Date;
 }
 
 /** An approval or sign-off Admin can take over, with a reason, from the journey card */
@@ -93,6 +99,8 @@ export interface JourneyStep {
   invoiceEmailAt?: Date;
   /** On the Invoice step: an emailed invoice OCR could not verify ("Needs review: ...", "Invoice mismatch: ...") */
   invoiceEmailNote?: string;
+  /** On the Invoice step: an emailed invoice accepted by its buyer, and where */
+  reviewed?: { via: 'platform' | 'email'; at: Date };
   /** How, by whom and when a requisition approval was given. `emailId` (the reply) is sent to Auditors only. */
   approval?: { source: 'email' | 'portal'; by: string; at: Date; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** An emailed "Approved" reply that could not be applied, and why */
@@ -208,16 +216,21 @@ function toTrack(id: string, reference: string, title: string, raw: RawStep[], u
   const current = raw[currentIndex];
   const steps = raw.map((s, index): JourneyStep => {
     const [doneText, pendingText] = stepWords(s);
-    const shown = { label: s.label, detail: s.detail, group: s.group, deadline: s.deadline, ...(s.invoiceEmailNote && { invoiceEmailNote: s.invoiceEmailNote }) };
-    if (s.done && s.invoiceEmailAt) return { ...shown, state: 'done', status: user.role === ROLES.VENDOR ? 'Invoice sent via email' : 'Invoice received via email', invoiceEmailAt: s.invoiceEmailAt };
+    const vendor = user.role === ROLES.VENDOR;
+    // The vendor never sees the buyer's checks on their emailed invoice, only that it is awaiting review
+    const note = s.invoiceEmailNote && !(vendor && s.invoiceAwaiting) ? { invoiceEmailNote: s.invoiceEmailNote } : {};
+    const shown = { label: s.label, detail: s.detail, group: s.group, deadline: s.deadline, ...note, ...(s.invoiceEmailAt && { invoiceEmailAt: s.invoiceEmailAt }), ...(s.reviewedAt && { reviewed: { via: 'platform' as const, at: s.reviewedAt } }) };
     if (s.done) return { ...shown, state: 'done', status: doneText };
+    if (index === currentIndex && s.invoiceAwaiting) {
+      return { ...shown, state: 'current', status: vendor ? 'Invoice sent via email · awaiting review' : 'Invoice received via email · awaiting review' };
+    }
     if (index === currentIndex) {
       const adminTask = user.role === ROLES.ADMIN && !s.blocked && s.override ? s.override : undefined;
       return { ...shown, state: s.blocked ? 'blocked' : 'current', status: s.blocked ?? s.note ?? pendingText, ...(adminTask && { adminTask }) };
     }
     return { ...shown, state: 'locked', status: 'Upcoming' };
   });
-  const mine = !!current && !current.blocked && current.owner?.role === user.role;
+  const mine = !!current && !current.blocked && current.owner?.role === user.role && (!current.ownerUserId || current.ownerUserId === user.id);
   // The owner of a step that is only waiting on someone else is told what it is waiting for, not given an action.
   const waiting = mine ? current.waiting : undefined;
   const message = !current
@@ -266,10 +279,35 @@ function deliveryAndPaymentSteps(po: IPurchaseOrder, records: PoRecords, at: Dir
   // The vendor invoices on dispatch, before the goods are received and inspected.
   // An invoice emailed in (filed as Document = Invoice) completes it too; the portal form stays available.
   // Only once OCR has verified it against the PO; otherwise the step waits, with why ("Needs review", "Invoice mismatch").
-  const emailed = !billedInFull && !invoices.length ? records.invoiceEmail : undefined;
-  const verified = emailed?.state === 'verified';
+  // An invoice emailed in waits for the PO's buyer to accept it (which creates the portal invoice) or reject it; the
+  // vendor sees only that it is awaiting review. A rejected one sends the step back to the vendor, with the reason.
+  const billed = billedInFull || invoices.length > 0;
+  const emailed = records.invoiceEmail;
+  const awaiting = !billed && !!emailed && !emailed.review;
+  const rejected = !billed && emailed?.review?.decision === 'REJECTED';
+  const accepted = billed && emailed?.review?.decision === 'ACCEPTED' ? emailed.review : undefined;
   const steps: RawStep[] = [
-    { label: 'Invoice', kind: 'Task', done: billedInFull || invoices.length > 0 || verified, owner: at(ROLES.VENDOR), invoiceEmailAt: verified ? emailed.at : undefined, invoiceEmailNote: verified ? undefined : emailed?.note },
+    awaiting
+      ? {
+          label: 'Invoice',
+          kind: 'Task',
+          done: false,
+          owner: at(ROLES.PROCUREMENT),
+          ownerUserId: po.createdBy?.toString(),
+          action: 'Review emailed invoice',
+          note: 'Emailed invoice awaiting review by the PO\'s buyer',
+          invoiceAwaiting: true,
+          invoiceEmailAt: emailed.at,
+          invoiceEmailNote: emailed.state === 'verified' ? undefined : emailed.note,
+        }
+      : {
+          label: 'Invoice',
+          kind: 'Task',
+          done: billed,
+          owner: at(ROLES.VENDOR),
+          invoiceEmailNote: rejected ? `Emailed invoice rejected: ${emailed?.review?.reason ?? ''}`.trim() : undefined,
+          reviewedAt: accepted?.at,
+        },
   ];
   if (goods.length) {
     const received = goods.reduce((s, i) => s + i.receivedQty, 0);

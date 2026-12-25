@@ -513,3 +513,8 @@ tr.row-focus > td { background: var(--gold-soft); }
 /* "Invoice sent / received via email": a caption in the card's own palette, dark on the active pill, muted when done */
 .step-invoice-email { color: var(--muted); font-size: 12px; }
 .step-current .step-invoice-email { color: var(--on-primary); }
+/* Document review panel: the match / flag banner, and the file beside the buyer's Accept form */
+.doc-check { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.doc-review { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); gap: 12px; margin-top: 8px; }
+.doc-preview { width: 100%; min-height: 320px; max-height: 480px; object-fit: contain; border: 1px solid var(--border-strong); border-radius: 6px; background: var(--surface-sunken); }
+@media (max-width: 720px) { .doc-review { grid-template-columns: 1fr; } }

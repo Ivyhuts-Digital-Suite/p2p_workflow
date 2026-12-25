@@ -4,7 +4,8 @@ import { Types } from 'mongoose';
 import { env } from '../config/env';
 import { ROLES, Role } from '../constants/roles';
 import { PAYMENT_STATUS, PO_STATUS, PR_STATUS, RFQ_STATUS, VENDOR_STATUS } from '../constants/status';
-import { EmailMessage, IMailAddress, IMailLinks } from '../models/EmailMessage';
+import { EmailMessage, IMailAddress, IMailLinks, IOutAttachment } from '../models/EmailMessage';
+import { purchaseOrderPdf } from './pdf.service';
 import { GoodsReceipt } from '../models/GoodsReceipt';
 import { Invoice } from '../models/Invoice';
 import { Payment } from '../models/Payment';
@@ -102,6 +103,8 @@ interface Template {
   lines: string[];
   /** A path in the app, such as /purchase-orders */
   path?: string;
+  /** The link's label; "Open in Pulse Save" by default */
+  button?: string;
 }
 
 /**
@@ -123,13 +126,13 @@ const NO_ACTION = 'Nothing. This is for your records.';
 function render(t: Template, footer: string) {
   const top = [`${WHY}: ${t.why}`, `${TODO}: ${t.todo}`];
   const url = t.path && env.publicAppUrl ? `${env.publicAppUrl}${t.path}` : undefined;
-  const text = [t.heading, '', ...top, '', ...t.lines, ...(url ? ['', `Open in Pulse Save: ${url}`] : []), '', footer].join('\n');
+  const text = [t.heading, '', ...top, '', ...t.lines, ...(url ? ['', `${t.button ?? 'Open in Pulse Save'}: ${url}`] : []), '', footer].join('\n');
   const html = `<!doctype html><html><body style="font-family:Arial,sans-serif;color:#1f1630;line-height:1.5">
 <h2 style="color:#4b2a7a;margin:0 0 12px">${escapeHtml(t.heading)}</h2>
 <p style="margin:0 0 8px"><strong>${WHY}:</strong> ${escapeHtml(t.why)}</p>
 <p style="margin:0 0 16px"><strong>${TODO}:</strong> ${escapeHtml(t.todo)}</p>
 ${t.lines.map((l) => (l ? `<p style="margin:0 0 8px">${escapeHtml(l)}</p>` : '<br>')).join('\n')}
-${url ? `<p style="margin:16px 0"><a href="${escapeHtml(url)}">Open in Pulse Save</a></p>` : ''}
+${url ? `<p style="margin:16px 0"><a href="${escapeHtml(url)}">${escapeHtml(t.button ?? 'Open in Pulse Save')}</a></p>` : ''}
 <p style="color:#777;font-size:12px;margin-top:20px">${escapeHtml(footer)}</p>
 </body></html>`;
   return { text, html };
@@ -154,6 +157,8 @@ interface Outgoing {
   template: Template;
   /** The goods receipt it reports, so its photos can be attached */
   grn?: Types.ObjectId;
+  /** Files chosen by the event itself (Finance's PO, GRN and invoice), already within the size limit */
+  files?: IOutAttachment[];
 }
 
 /**
@@ -167,8 +172,9 @@ async function enqueue(out: Outgoing, triggeredBy?: string, attachmentKeys: stri
   const recipientUserIds = out.to.flatMap((a) => (a.userId ? [a.userId] : [])).filter((id, i, all) => all.findIndex((o) => o.equals(id)) === i);
   const { text, html } = render(out.template, footerFor(out.audience, out.threadKey, out.event));
   const settings = await loadSettings();
-  const outAttachments =
-    out.audience === 'VENDOR' && attachmentKeys.length
+  const outAttachments = out.files?.length
+    ? out.files
+    : out.audience === 'VENDOR' && attachmentKeys.length
       ? await resolveAttachments(attachmentKeys, { purchaseOrder: out.links.purchaseOrder, rfq: out.links.rfq, invoice: out.links.invoice, grn: out.grn })
       : [];
   try {
@@ -355,6 +361,87 @@ export function subjectLine(reference: string, title: string, tag?: string): str
   return `${reference}: ${name}${end}`;
 }
 
+
+/**
+ * Finance's PO, GRN and invoice for the documents email: the files that came in by email for each (the PO as a PDF
+ * when it was not emailed), within the size limit. Anything that does not fit is named with an in-app download link.
+ */
+async function documentPack(poId: Types.ObjectId): Promise<{ files: IOutAttachment[]; lines: string[] }> {
+  const [docs, grns, invoices] = await Promise.all([
+    EmailMessage.find({ direction: 'IN', 'document.purchaseOrder': poId, 'document.type': { $in: ['PO', 'GRN', 'INVOICE'] }, $or: [{ 'document.type': { $ne: 'INVOICE' } }, { 'invoiceReview.decision': 'ACCEPTED' }] })
+      .sort({ receivedAt: -1 })
+      .select('document attachments ocr'),
+    GoodsReceipt.find({ purchaseOrder: poId }).select('grnNumber'),
+    Invoice.find({ purchaseOrder: poId, status: { $ne: 'REJECTED' } }).select('invoiceNumber total status'),
+  ]);
+  const candidates: IOutAttachment[] = [];
+  const add = (type: string) => {
+    const m = docs.find((d) => d.document?.type === type);
+    for (const a of m?.attachments ?? []) if (a.driveFileId || a.gmailAttachmentId) candidates.push({ key: `mail:${m!.id}:${a._id}`, name: a.filename, mimeType: a.mimeType, size: a.size });
+    return !!m;
+  };
+  if (!add('PO')) {
+    const pdf = await purchaseOrderPdf(poId.toString()).catch(() => null);
+    if (pdf) candidates.push({ key: `pdf:po:${poId}`, name: pdf.name, mimeType: 'application/pdf', size: pdf.data.length });
+  }
+  add('GRN');
+  add('INVOICE');
+  const files: IOutAttachment[] = [];
+  const tooBig: string[] = [];
+  let total = 0;
+  for (const c of candidates) {
+    if (total + c.size > MAX_EMAIL_ATTACHMENTS) tooBig.push(c.name);
+    else {
+      total += c.size;
+      files.push(c);
+    }
+  }
+  const download = env.publicAppUrl ? `${env.publicAppUrl}/purchase-orders?focus=${poId}&review=1` : 'Pulse Save, Purchase Orders, Documents';
+  const invoiceOcr = docs.find((d) => d.document?.type === 'INVOICE')?.ocr;
+  return {
+    files,
+    lines: [
+      grns.length ? `Goods receipt: ${grns.map((g) => g.grnNumber).join(', ')}` : 'Goods receipt: emailed by the Store',
+      ...invoices.map((i) => `Invoice: ${i.invoiceNumber} · ${formatMoney(i.total)} · 3-way match ${i.status.toLowerCase()}`),
+      ...(invoiceOcr ? [`Read from the emailed invoice: ${[invoiceOcr.documentNumber, invoiceOcr.documentDate, typeof invoiceOcr.grandTotal === 'number' ? formatMoney(invoiceOcr.grandTotal) : null].filter(Boolean).join(' · ')}`] : []),
+      ...tooBig.map((name) => `Too large to attach: ${name}. Download it in Pulse Save: ${download}`),
+    ],
+  };
+}
+
+/** The vendor hears that their emailed invoice was not accepted, and why: the same email as a rejected portal invoice. */
+export async function notifyEmailedInvoiceRejected(emailId: Types.ObjectId, triggeredBy: string): Promise<void> {
+  if (!emailEnabled()) return;
+  const message = await EmailMessage.findById(emailId).select('document invoiceReview ocr');
+  const po = message?.document?.purchaseOrder ? await PurchaseOrder.findById(message.document.purchaseOrder).select('poNumber rfq requisitions vendor') : null;
+  if (!message?.invoiceReview || !po) return;
+  const vendor = await vendorAddress(po.vendor);
+  const title = (await RFQ.findById(po.rfq).select('title'))?.title ?? po.poNumber;
+  const number = message.ocr?.documentNumber ? ` ${message.ocr.documentNumber}` : '';
+  const id = await enqueue(
+    {
+      event: 'invoice.rejected',
+      journeyStep: 'Invoice',
+      audience: 'VENDOR',
+      audienceLabel: 'the vendor',
+      to: vendor.to,
+      threadKey: `po:${po._id}:vendor`,
+      threadSubject: subjectLine(po.poNumber, title),
+      dedupeKey: `invoice.rejected:email:${message._id}`,
+      links: { purchaseOrder: po._id, vendor: po.vendor, rfq: po.rfq, purchaseRequisition: po.requisitions[0] ?? null, invoice: null },
+      template: {
+        heading: `Invoice${number} was not accepted`,
+        why: `The invoice you emailed for purchase order ${po.poNumber} could not be accepted. Reason: ${message.invoiceReview.reason ?? ''}`,
+        todo: 'Correct it and email it again, or submit it in the Vendor Portal.',
+        lines: [],
+        path: '/purchase-orders',
+      },
+    },
+    triggeredBy,
+  );
+  if (id) await drainOutbox(Date.now() + 5000, [id]);
+}
+
 // ---- Events ------------------------------------------------------------------------------------------
 
 /** Emails for a requisition's current state: its next approver, or the requester once it is decided. */
@@ -523,9 +610,9 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       },
     });
   }
-  // Its PO, GRN and invoice documents all arrived by email: Finance verifies them side by side
+  // Its PO, GRN and invoice are all in, whichever way each arrived: Finance gets them attached, to verify in the portal
   if (po.documentReview?.readyAt && !po.documentReview.verifiedAt) {
-    const portalInvoices = await Invoice.find({ purchaseOrder: po._id, status: { $in: ['SUBMITTED', 'MATCHED', 'EXCEPTION'] } }).select('invoiceNumber').limit(5);
+    const pack = await documentPack(po._id);
     out.push({
       event: 'po.documents',
       journeyStep: 'Invoice',
@@ -536,12 +623,14 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       threadSubject: subjectLine(po.poNumber, title, 'documents'),
       dedupeKey: `po.documents:${po._id}`,
       links,
+      files: pack.files,
       template: {
-        heading: `${po.poNumber}: documents ready for you to verify`,
-        why: `The purchase order, goods receipt and invoice for "${title}" have all arrived${portalInvoices.length ? `, including invoice ${portalInvoices.map((i) => i.invoiceNumber).join(', ')} submitted in the portal` : ' by email'}.`,
-        todo: 'Open Pulse Save, compare the documents side by side, then mark them verified and match the invoice.',
-        lines: [`Purchase order: ${po.poNumber}`],
-        path: '/invoices',
+        heading: `${po.poNumber}: PO, GRN and invoice ready for your 3-way match`,
+        why: `The purchase order, goods receipt and invoice for "${title}" are all in Pulse Save. They are attached so you can read them here.`,
+        todo: '3-way match and approval cannot be completed by replying APPROVE/REJECT to this email. Please review and verify on the platform.',
+        lines: [`Purchase order: ${po.poNumber} · ${formatMoney(po.grandTotal)}`, ...pack.lines],
+        path: `/invoices`,
+        button: 'Review on Portal',
       },
     });
   }

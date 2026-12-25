@@ -198,7 +198,7 @@ function AdminOverride({ step }: { step: JourneyStep }) {
 /** A finished step on a compact card: one line, with how and by whom it was approved when it was */
 function stepPill(step: JourneyStep) {
   const a = step.approval;
-  if (step.invoiceEmailAt) return `${step.status} · ${formatDate(step.invoiceEmailAt)}`;
+  if (step.reviewed) return `${step.status} · Reviewed via ${step.reviewed.via} · ${formatDate(step.reviewed.at)}`;
   if (!a) return step.status;
   const how = a.source === 'email' ? 'via email' : 'in portal';
   return `${step.label} · ${a.decision === 'rejected' ? 'rejected ' : ''}${how} · ${a.by}${a.override ? ' (Admin override)' : ''}`;
@@ -237,6 +237,7 @@ function Step({ step, prId, details = true }: { step: JourneyStep; prId?: string
         {step.replyNotice && <span className="step-detail step-warning">{step.replyNotice}</span>}
         {step.invoiceEmailAt && <span className="step-detail step-invoice-email">✉ {formatDate(step.invoiceEmailAt)}</span>}
         {step.invoiceEmailNote && <span className="step-detail step-invoice-email" title="An invoice came in by email but could not be checked against this PO">✉ {step.invoiceEmailNote}</span>}
+        {step.reviewed && <span className="step-detail step-invoice-email">Reviewed via {step.reviewed.via} · {formatDate(step.reviewed.at)}</span>}
         {step.state === 'current' && <FollowUp step={step} prId={prId} />}
         {step.state === 'current' && isAdmin && (
           <span className="step-detail step-admin">
@@ -282,9 +283,10 @@ function taskPage(step: string, isVendor: boolean): string | null {
   return null;
 }
 
-function GoToTask({ step, label = 'Go to task' }: { step?: string; label?: string }) {
+function GoToTask({ step, label = 'Go to task', reviewPo }: { step?: string; label?: string; reviewPo?: string }) {
   const { user } = useAuth();
-  const page = step ? taskPage(step, user?.role === 'VENDOR') : null;
+  // An emailed invoice to review opens that PO's review panel on Purchase Orders
+  const page = reviewPo ? '/purchase-orders' : step ? taskPage(step, user?.role === 'VENDOR') : null;
   // Only ever link to a page the user's role can open.
   if (!page || !user || (!page.startsWith('#') && !navItemsFor(user.role).some((item) => item.path === page))) return null;
   if (page.startsWith('#')) {
@@ -295,7 +297,7 @@ function GoToTask({ step, label = 'Go to task' }: { step?: string; label?: strin
     );
   }
   return (
-    <Link className="btn btn-sm btn-primary" to={page}>
+    <Link className="btn btn-sm btn-primary" to={reviewPo ? `${page}?focus=${reviewPo}&review=1` : page}>
       {label}
     </Link>
   );
@@ -444,7 +446,7 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
             {track.yourAction && track.actionLabel ? `Your action: ${track.actionLabel}` : track.message}
           </span>
           <span className="journey-actions">
-            {track.yourAction && <GoToTask step={track.steps.find((s) => s.state === 'current')?.label} />}
+            {track.yourAction && <GoToTask step={track.steps.find((s) => s.state === 'current')?.label} reviewPo={track.actionLabel === 'Review emailed invoice' ? track.poId : undefined} />}
             {hasDetails && (
               <button type="button" className="btn btn-sm btn-ghost" onClick={toggleDetails} aria-expanded={details}>
                 {details ? 'Hide details' : 'Show details'}

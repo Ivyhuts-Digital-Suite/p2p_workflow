@@ -3,7 +3,7 @@ import { INTERNAL_ROLES, ROLES } from '../../constants/roles';
 import { authenticate, authorize } from '../../middleware/auth';
 import { validate } from '../../middleware/validate';
 import * as ctrl from './mail.controller';
-import { categorySchema, documentSchema, linkSchema, readAllSchema, statusSchema, unlinkSchema, verifyDocumentsSchema } from './mail.validation';
+import { categorySchema, documentSchema, linkSchema, readAllSchema, statusSchema, unlinkSchema, verifyDocumentsSchema, invoiceReviewSchema } from './mail.validation';
 
 /**
  * The Mailbox. The Admin, the Auditor (reads only: the shared guard blocks its writes) and Procurement see all of it;
@@ -43,5 +43,7 @@ router.post('/:id/status', managers, validate(statusSchema), ctrl.setStatus);
 router.post('/:id/category', managers, validate(categorySchema), ctrl.setCategory);
 router.post('/:id/reclassify', managers, ctrl.reclassifyMail);
 router.post('/:id/document', managers, validate(documentSchema), ctrl.setMailDocument);
+// The PO's buyer (checked in the handler) accepts or rejects an emailed invoice
+router.post('/:id/invoice-review', authorize(ROLES.PROCUREMENT), validate(invoiceReviewSchema), ctrl.reviewEmailedInvoice);
 
 export default router;

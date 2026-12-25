@@ -1,5 +1,7 @@
 import { EmailInstead } from '../../components/EmailInstead';
 import { Fragment, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import { DocumentsPanel } from '../../components/MailViews';
 import { RecordFiles } from '../../components/Files';
 import { poApi } from '../../api/services';
 import { confirmVendorEmail, emailLabel, reportSentEmails, useOutboundEmail } from '../../components/outboundEmail';
@@ -15,6 +17,13 @@ import { formatDate, formatDateTime, formatMoney, productName } from '../../util
 import { ReceiveGoodsForm } from '../grn/ReceiveGoodsForm';
 import { SubmitInvoiceForm } from '../invoices/SubmitInvoiceForm';
 import { InvoicePreview } from './InvoicePreview';
+
+/** The PO row's line about an invoice emailed in: awaiting review (with the check, for staff), accepted or rejected */
+function invoiceEmailCaption(e: NonNullable<PurchaseOrder['invoiceEmail']>, vendor: boolean) {
+  if (e.review?.decision === 'ACCEPTED') return `Reviewed via platform · ${formatDate(e.review.at)}`;
+  if (e.review?.decision === 'REJECTED') return `Emailed invoice rejected${e.review.reason ? `: ${e.review.reason}` : ''}`;
+  return `${vendor ? 'Invoice sent via email' : 'Invoice received via email'} · awaiting review · ${formatDate(e.at)}${e.note ? ` · ${e.note}` : ''}`;
+}
 
 export function PurchaseOrdersPage() {
   const { user, hasRole } = useAuth();
@@ -32,6 +41,13 @@ export function PurchaseOrdersPage() {
   );
   const summary = useApi(() => poApi.summary());
   useFocusRow(data);
+  // "Go to task" on an emailed invoice opens that PO's review panel
+  const [params, setParams] = useSearchParams();
+  const reviewing = params.get('review') ? params.get('focus') : null;
+  const closeReview = () => {
+    params.delete('review');
+    setParams(params, { replace: true });
+  };
   const email = useOutboundEmail();
   const action = useAction(async () => {
     await Promise.all([reload(), summary.reload()]);
@@ -145,6 +161,12 @@ export function PurchaseOrdersPage() {
   };
 
   return (
+    <>
+    {reviewing && (
+      <Modal title="Review documents" onClose={closeReview} wide>
+        <DocumentsPanel ids={{ po: reviewing }} canVerify={hasRole('FINANCE')} onVerified={() => void reload()} onReviewed={() => void reload()} />
+      </Modal>
+    )}
     <Page
       title="Purchase Orders"
       actions={
@@ -225,8 +247,7 @@ export function PurchaseOrdersPage() {
                       {po.poNumber}
                     </button>
                     {po.isEmergency && <div><span className="badge badge-red">EMERGENCY</span></div>}
-                    {!po.invoiceEmailAt && po.invoiceEmailNote && <div><span className="step-invoice-email muted small">✉ {po.invoiceEmailNote}</span></div>}
-                    {po.invoiceEmailAt && <div><span className="step-invoice-email muted small" title={`Filed from the mailbox ${formatDate(po.invoiceEmailAt)}`}>✉ {user?.role === 'VENDOR' ? 'Invoice sent via email' : 'Invoice received via email'} · {formatDate(po.invoiceEmailAt)}</span></div>}
+                    {po.invoiceEmail && <div><span className="step-invoice-email muted small">✉ {invoiceEmailCaption(po.invoiceEmail, user?.role === 'VENDOR')}</span></div>}
                   </td>
                   <td>
                     {po.vendor?.companyName}
@@ -322,5 +343,6 @@ export function PurchaseOrdersPage() {
         </table>
       )}
     </Page>
+    </>
   );
 }

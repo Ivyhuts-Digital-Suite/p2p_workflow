@@ -136,6 +136,8 @@ export interface JourneyStep {
   invoiceEmailAt?: string;
   /** An emailed invoice OCR could not verify against the PO, and why */
   invoiceEmailNote?: string;
+  /** On the Invoice step: an emailed invoice accepted by its buyer, and where */
+  reviewed?: { via: 'platform' | 'email'; at: string };
   /** How, by whom and when a requisition approval was given; `emailId` (the reply) only for Auditors */
   approval?: { source: 'email' | 'portal'; by: string; at: string; emailId?: string; decision?: 'approved' | 'rejected'; reason?: string; override?: boolean };
   /** Admin only, on the current approval or sign-off: what "Do it myself" acts on */
@@ -477,8 +479,8 @@ export interface PurchaseOrder {
   /** Total of booked and paid invoices */
   invoicedAmount: number;
   /** When the vendor's final invoice came in by email (filed as Document = Invoice) */
-  invoiceEmailAt?: string | null;
-  invoiceEmailNote?: string;
+  /** An invoice emailed in: awaiting its buyer's review (with the check, for staff), or the outcome */
+  invoiceEmail?: { at: string; awaiting: boolean; note?: string; review?: { decision: 'ACCEPTED' | 'REJECTED'; at: string; reason?: string } };
   paidAmount: number;
   /** The vendor can still invoice part of this PO */
   canInvoice?: boolean;
@@ -733,11 +735,21 @@ export interface RecordDocument {
   subject: string;
   receivedAt: string;
   attachments: { id: string; filename: string; mimeType: string; size: number }[];
+  /** What OCR read from its attachment */
+  ocr: { documentType: string; confidence: string; documentNumber: string | null; documentDate: string | null; referenceIds: string[]; vendorName: string | null; grandTotal: number | null } | null;
+  /** The match / flag banner against the PO and GRN records */
+  check: { matched?: string; flags: string[]; notes: string[] };
+  /** An emailed invoice: its buyer's review, and whether this user may give it */
+  review?: { decision: 'ACCEPTED' | 'REJECTED'; at: string; reason: string | null } | null;
+  canReview?: boolean;
 }
 
-/** One PO's documents read from email, side by side, and Finance's review */
+/** One PO's documents, emailed or in the portal, side by side, with checks, Finance's review and the buyer's Accept form */
 export interface RecordDocuments {
-  purchaseOrder: { id: string; poNumber: string };
+  purchaseOrder: { id: string; poNumber: string; vendor: string; grandTotal: number; billable: number };
+  /** Lines still open to invoice, for accepting an emailed invoice */
+  lines: { id: string; title: string; open: number; uom: string; unitPrice: number; taxRate: number }[];
+  portal: { grns: string[]; invoices: { number: string; total: number; status: string; fromEmail: boolean }[] };
   PO: RecordDocument[];
   GRN: RecordDocument[];
   INVOICE: RecordDocument[];

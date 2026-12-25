@@ -1,6 +1,8 @@
 import { Types } from 'mongoose';
 import { ROLES } from '../constants/roles';
 import { EmailMessage } from '../models/EmailMessage';
+import { INVOICE_STATUS } from '../constants/status';
+import { Invoice } from '../models/Invoice';
 import { PurchaseOrder } from '../models/PurchaseOrder';
 import { User } from '../models/User';
 import { Vendor } from '../models/Vendor';
@@ -46,21 +48,22 @@ export function guideLine(what: string, g: EmailGuide, extra = ''): string | nul
   return `How to send by email: ${what} To: ${g.to.join(', ')} · CC: ${g.cc} · Subject: ${g.subject}.${extra ? ` ${extra}` : ''}`;
 }
 
-/** An emailed invoice checked against its PO: only a verified one completes the card's Invoice step */
+/** An emailed invoice checked against its PO by OCR, and its buyer's review once there is one */
 export interface InvoiceEmailCheck {
   at: Date;
+  emailId: string;
   state: 'verified' | 'review' | 'mismatch';
   /** Why it was not verified, in plain words */
   note?: string;
+  review?: { decision: 'ACCEPTED' | 'REJECTED'; at: Date; reason?: string };
 }
 
 const squash = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/g, '');
 const money = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
+/** Within ₹1 or 0.5%, for rounding */
+const sameAmount = (a: number, b: number) => Math.abs(a - b) <= Math.max(1, b * 0.005);
+const vendorWord = (name?: string) => (name ? squash(name.split(/\s+/).find((w) => w.length >= 3) ?? name) : '');
 
-/**
- * Checks what Gemini read from the attachment against the PO: an invoice, naming this PO's number, for its total
- * (within ₹1 or 0.5% for rounding), from its vendor when a name was read. Unread or unclear stays "Needs review".
- */
 const UNREAD: Record<string, string> = {
   too_large: 'Needs review: file too large to read (over 4 MB)',
   download_failed: 'Needs review: the attachment could not be downloaded',
@@ -68,51 +71,106 @@ const UNREAD: Record<string, string> = {
   ocr_failed: 'Needs review: the invoice could not be read',
 };
 
-export function checkInvoiceEmail(
-  ocr: { documentType: string; referenceIds: string[]; vendorName?: string | null; grandTotal?: number | null } | undefined,
-  po: { poNumber: string; grandTotal: number; vendorName?: string },
-  at: Date,
-  failed?: { error?: string; attempts?: number },
-): InvoiceEmailCheck {
-  if (!ocr) {
-    const why = failed?.error ? UNREAD[failed.error] : undefined;
-    // A failed read is tried again (three times in all); a file too large is not
-    const retrying = why && failed?.error !== 'too_large' && (failed?.attempts ?? 0) < 3 ? ', trying again' : '';
-    return { at, state: 'review', note: why ? `${why}${retrying}` : 'Needs review: the attachment has not been read yet' };
-  }
+type OcrRead = { documentType: string; referenceIds: string[]; vendorName?: string | null; grandTotal?: number | null };
+type Failed = { error?: string; attempts?: number };
+
+function unreadNote(failed?: Failed) {
+  const why = failed?.error ? UNREAD[failed.error] : undefined;
+  // A failed read is tried again (three times in all); a file too large is not
+  const retrying = why && failed?.error !== 'too_large' && (failed?.attempts ?? 0) < 3 ? ', trying again' : '';
+  return why ? `${why}${retrying}` : 'Needs review: the attachment has not been read yet';
+}
+
+/**
+ * Checks what Gemini read from the attachment against the PO: an invoice, naming this PO's number, for what is left
+ * to bill on it (within ₹1 or 0.5%), from its vendor when a name was read. Unread or unclear stays "Needs review".
+ */
+export function checkInvoiceEmail(ocr: OcrRead | undefined, po: { poNumber: string; billable: number; vendorName?: string }, at: Date, failed?: Failed): Omit<InvoiceEmailCheck, 'emailId'> {
+  if (!ocr) return { at, state: 'review', note: unreadNote(failed) };
   if (ocr.documentType !== 'INVOICE') return { at, state: 'mismatch', note: 'Invoice mismatch: the attachment is not an invoice' };
   const orders = ocr.referenceIds.filter((r) => r.startsWith('PO-'));
   if (orders.length && !orders.includes(po.poNumber)) return { at, state: 'mismatch', note: `Invoice mismatch: it names ${orders[0]}, not ${po.poNumber}` };
   if (!orders.length) return { at, state: 'review', note: `Needs review: ${po.poNumber} was not found on the invoice` };
   if (typeof ocr.grandTotal !== 'number') return { at, state: 'review', note: 'Needs review: the invoice total could not be read' };
-  if (Math.abs(ocr.grandTotal - po.grandTotal) > Math.max(1, po.grandTotal * 0.005)) {
-    return { at, state: 'mismatch', note: `Invoice mismatch: total ${money(ocr.grandTotal)}, PO ${money(po.grandTotal)}` };
-  }
-  const word = po.vendorName ? squash(po.vendorName.split(/\s+/).find((w) => w.length >= 3) ?? po.vendorName) : '';
+  if (!sameAmount(ocr.grandTotal, po.billable)) return { at, state: 'mismatch', note: `Invoice mismatch: total ${money(ocr.grandTotal)}, remaining billable ${money(po.billable)}` };
+  const word = vendorWord(po.vendorName);
   if (ocr.vendorName && word && !squash(ocr.vendorName).includes(word)) return { at, state: 'mismatch', note: `Invoice mismatch: issued by ${ocr.vendorName}` };
   return { at, state: 'verified' };
 }
 
+/** The review panel's banner for one PO, GRN or invoice document: matched, or what differs */
+export interface DocumentCheck {
+  matched?: string;
+  flags: string[];
+  notes: string[];
+}
+
 /**
- * POs whose final invoice came in by email (an incoming email filed as Document = Invoice), each checked against
- * its PO by OCR: a verified one if any, else the latest. Submit Invoice stays available for the structured entry.
+ * Compares a document as OCR read it with the records: its PO number, vendor, and total (a PO against the PO's total,
+ * an invoice against what is left to bill). An invoice before any GRN gets a neutral note: quantities are Finance's
+ * 3-way match. A duplicate vendor + invoice number is flagged.
+ */
+export function documentCheck(
+  type: 'PO' | 'GRN' | 'INVOICE',
+  ocr: (OcrRead & { documentNumber?: string | null }) | undefined,
+  ctx: { poNumber: string; poTotal: number; billable: number; vendorName?: string; grnNumbers: string[]; duplicateOf?: string; failed?: Failed },
+): DocumentCheck {
+  const flags: string[] = [];
+  const notes: string[] = [];
+  if (type === 'INVOICE' && !ctx.grnNumbers.length) notes.push('GRN not received yet');
+  if (ctx.duplicateOf) flags.push(`Flag: Duplicate invoice number (${ctx.duplicateOf})`);
+  if (!ocr) return { flags, notes: [unreadNote(ctx.failed).replace(/^Needs review: /, 'Not read by OCR: '), ...notes] };
+  if (ocr.documentType !== type) flags.push(`Flag: Reads as ${ocr.documentType.toLowerCase()}, not ${type === 'INVOICE' ? 'an invoice' : `a ${type}`}`);
+  const orders = ocr.referenceIds.filter((r) => r.startsWith('PO-'));
+  if (orders.length && !orders.includes(ctx.poNumber)) flags.push(`Flag: PO number mismatch (${orders[0]})`);
+  else if (!orders.length) notes.push(`${ctx.poNumber} not found on the document`);
+  const word = vendorWord(ctx.vendorName);
+  if (type !== 'GRN' && ocr.vendorName && word && !squash(ocr.vendorName).includes(word)) flags.push(`Flag: Vendor mismatch (${ocr.vendorName})`);
+  if (typeof ocr.grandTotal === 'number') {
+    if (type === 'INVOICE' && !sameAmount(ocr.grandTotal, ctx.billable)) flags.push(`Flag: Total ${money(ocr.grandTotal)} ≠ remaining billable PO ${money(ctx.billable)}`);
+    if (type === 'PO' && !sameAmount(ocr.grandTotal, ctx.poTotal)) flags.push(`Flag: Total ${money(ocr.grandTotal)} ≠ PO ${money(ctx.poTotal)}`);
+  } else if (type === 'INVOICE') notes.push('The total could not be read');
+  const matched = !flags.length && orders.includes(ctx.poNumber) ? `Matched with ${ctx.poNumber}${ctx.grnNumbers.length ? ` · ${ctx.grnNumbers.join(', ')}` : ''}` : undefined;
+  return { matched, flags, notes };
+}
+
+/** What is left to bill on each PO: its total less the portal invoices not rejected */
+export async function billableByPo(pos: { _id: Types.ObjectId; grandTotal: number }[]): Promise<Map<string, number>> {
+  const billed = await Invoice.aggregate<{ _id: Types.ObjectId; total: number }>([
+    { $match: { purchaseOrder: { $in: pos.map((p) => p._id) }, status: { $ne: INVOICE_STATUS.REJECTED } } },
+    { $group: { _id: '$purchaseOrder', total: { $sum: '$total' } } },
+  ]);
+  const byPo = new Map(billed.map((b) => [b._id.toString(), b.total]));
+  return new Map(pos.map((p) => [p._id.toString(), Math.max(0, Math.round((p.grandTotal - (byPo.get(p._id.toString()) ?? 0)) * 100) / 100)]));
+}
+
+/**
+ * POs whose invoice came in by email (an incoming email filed as Document = Invoice): the newest one still waiting
+ * for its buyer's review, checked against the PO by OCR; else the newest one reviewed.
  */
 export async function invoiceEmailsByPo(poIds: Types.ObjectId[]): Promise<Map<string, InvoiceEmailCheck>> {
   if (!poIds.length) return new Map();
   const found = await EmailMessage.find({ direction: 'IN', 'document.type': 'INVOICE', 'document.purchaseOrder': { $in: poIds } })
-    .select('document ocr ocrError ocrAttempts')
+    .select('document ocr ocrError ocrAttempts invoiceReview')
     .sort({ 'document.at': 1 })
     .limit(500);
   if (!found.length) return new Map();
   const pos = await PurchaseOrder.find({ _id: { $in: found.map((m) => m.document!.purchaseOrder) } }).select('poNumber grandTotal vendor').populate('vendor', 'companyName');
   const byId = new Map(pos.map((po) => [po._id.toString(), po]));
-  const byPo = new Map<string, InvoiceEmailCheck>();
+  const billable = await billableByPo(pos);
+  const pending = new Map<string, InvoiceEmailCheck>();
+  const reviewed = new Map<string, InvoiceEmailCheck>();
   for (const m of found) {
     const po = byId.get(m.document?.purchaseOrder?.toString() ?? '');
     if (!po) continue;
+    const id = po._id.toString();
     const vendorName = (po.vendor as unknown as { companyName?: string } | null)?.companyName;
-    const check = checkInvoiceEmail(m.ocr, { poNumber: po.poNumber, grandTotal: po.grandTotal, vendorName }, m.document!.at, { error: m.ocrError, attempts: m.ocrAttempts });
-    if (byPo.get(po._id.toString())?.state !== 'verified') byPo.set(po._id.toString(), check);
+    const check = { ...checkInvoiceEmail(m.ocr, { poNumber: po.poNumber, billable: billable.get(id) ?? po.grandTotal, vendorName }, m.document!.at, { error: m.ocrError, attempts: m.ocrAttempts }), emailId: m.id as string };
+    if (m.invoiceReview) reviewed.set(id, { ...check, review: { decision: m.invoiceReview.decision, at: m.invoiceReview.at, reason: m.invoiceReview.reason } });
+    else pending.set(id, check);
   }
-  return byPo;
+  return new Map(poIds.flatMap((p) => {
+    const c = pending.get(p.toString()) ?? reviewed.get(p.toString());
+    return c ? [[p.toString(), c] as [string, InvoiceEmailCheck]] : [];
+  }));
 }

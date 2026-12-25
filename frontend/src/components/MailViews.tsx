@@ -1,9 +1,9 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/client';
 import { mailApi } from '../api/services';
 import { useApi } from '../hooks/useApi';
 import type { MailCategory, MailDocumentType, MailMessage, MailSummary, RecordDocument, RecordDocuments } from '../types';
-import { formatDateTime } from '../utils/format';
+import { formatDateTime, formatMoney } from '../utils/format';
 import { toast } from './overlays';
 import { Empty, ErrorBanner } from './ui';
 
@@ -250,9 +250,151 @@ const COLUMNS: { type: MailDocumentType; title: string }[] = [
   { type: 'INVOICE', title: 'Final invoice' },
 ];
 
-function DocumentCard({ doc }: { doc: RecordDocument }) {
+/** The match / flag banner at the top of a document: matched, or each thing that differs */
+function CheckBanner({ check }: { check: RecordDocument['check'] }) {
+  return (
+    <span className="doc-check">
+      {check.matched && <span className="mail-chip mail-chip-doc">✓ {check.matched}</span>}
+      {check.flags.map((f) => (
+        <span key={f} className="mail-chip mail-chip-warn">
+          {f}
+        </span>
+      ))}
+      {check.notes.map((n) => (
+        <span key={n} className="muted small">
+          {n}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+function ocrLine(ocr: NonNullable<RecordDocument['ocr']>) {
+  return [
+    `${ocr.documentType} (${ocr.confidence})`,
+    ocr.documentNumber && `No. ${ocr.documentNumber}`,
+    ocr.documentDate,
+    ocr.vendorName,
+    typeof ocr.grandTotal === 'number' && formatMoney(ocr.grandTotal),
+    ...ocr.referenceIds,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+/** The file shown beside the review form: an image or PDF, fetched with the user's session */
+function InlinePreview({ doc }: { doc: RecordDocument }) {
+  const file = doc.attachments.find((a) => canPreview(a.mimeType));
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!file) return;
+    let live = true;
+    let made: string | null = null;
+    mailApi.download(doc.id, file.id).then(
+      (blob) => {
+        made = URL.createObjectURL(blob);
+        if (live) setUrl(made);
+      },
+      () => undefined,
+    );
+    return () => {
+      live = false;
+      if (made) URL.revokeObjectURL(made);
+    };
+  }, [doc.id, file]);
+  if (!file) return <p className="muted small">No preview for this file type: download it above.</p>;
+  if (!url) return <p className="muted small">Loading preview…</p>;
+  return file.mimeType === 'application/pdf' ? <iframe className="doc-preview" src={url} title={file.filename} /> : <img className="doc-preview" src={url} alt={file.filename} />;
+}
+
+/**
+ * The PO's buyer reviews an emailed invoice: the file beside the fields OCR read (all editable) and the PO's open
+ * lines. Accept creates the portal invoice from them; Reject needs a reason, which the vendor is emailed.
+ */
+function InvoiceReview({ doc, docs, onDone }: { doc: RecordDocument; docs: RecordDocuments; onDone: () => void }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const [number, setNumber] = useState(doc.ocr?.documentNumber ?? '');
+  const [date, setDate] = useState(doc.ocr?.documentDate && doc.ocr.documentDate <= today ? doc.ocr.documentDate : today);
+  const [total, setTotal] = useState(String(doc.ocr?.grandTotal ?? docs.purchaseOrder.billable));
+  const [qty, setQty] = useState<Record<string, string>>(() => Object.fromEntries(docs.lines.map((l) => [l.id, String(l.open)])));
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const run = async (body: Parameters<typeof mailApi.reviewInvoice>[1], done: string) => {
+    setBusy(true);
+    try {
+      await mailApi.reviewInvoice(doc.id, body);
+      toast(done);
+      onDone();
+    } catch (err) {
+      toast(errorMessage(err), 'info');
+    } finally {
+      setBusy(false);
+    }
+  };
+  const items = docs.lines.filter((l) => Number(qty[l.id]) > 0).map((l) => ({ poItemId: l.id, quantity: Number(qty[l.id]), unitPrice: l.unitPrice, taxRate: l.taxRate }));
+  return (
+    <div className="doc-review">
+      <InlinePreview doc={doc} />
+      <div className="form">
+        <div className="grid-3">
+          <label>
+            Invoice number
+            <input value={number} onChange={(e) => setNumber(e.target.value)} required />
+          </label>
+          <label>
+            Invoice date
+            <input type="date" value={date} max={today} onChange={(e) => setDate(e.target.value)} required />
+          </label>
+          <label>
+            Total as printed
+            <input type="number" min="0" step="0.01" value={total} onChange={(e) => setTotal(e.target.value)} required />
+          </label>
+        </div>
+        <table className="table table-compact">
+          <thead>
+            <tr>
+              <th>Line</th>
+              <th className="num">Qty billed</th>
+              <th className="num">Rate</th>
+              <th className="num">GST %</th>
+            </tr>
+          </thead>
+          <tbody>
+            {docs.lines.map((l) => (
+              <tr key={l.id}>
+                <td>{l.title}</td>
+                <td className="num">
+                  <input className="narrow" type="number" min="0" max={l.open} value={qty[l.id] ?? ''} onChange={(e) => setQty({ ...qty, [l.id]: e.target.value })} aria-label={`Quantity billed for ${l.title}`} /> / {l.open} {l.uom}
+                </td>
+                <td className="num">{formatMoney(l.unitPrice)}</td>
+                <td className="num">{l.taxRate}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="mail-action-row">
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            disabled={busy || !number.trim() || !items.length}
+            onClick={() => void run({ decision: 'ACCEPT', invoiceNumber: number.trim(), invoiceDate: new Date(date).toISOString(), claimedTotal: Number(total) || 0, items }, `${number}: accepted, the invoice is in the portal for the 3-way match`)}
+          >
+            Accept invoice
+          </button>
+          <input className="input input-sm" placeholder="Reason, to reject" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Reason for rejecting" />
+          <button type="button" className="btn btn-sm btn-danger" disabled={busy || reason.trim().length < 3} onClick={() => void run({ decision: 'REJECT', reason: reason.trim() }, 'Rejected: the vendor is emailed the reason')}>
+            Reject
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DocumentCard({ doc, docs, onReviewed }: { doc: RecordDocument; docs: RecordDocuments; onReviewed: () => void }) {
   return (
     <li className="doc-card">
+      <CheckBanner check={doc.check} />
       <span className="small">
         <strong>{decodeEntities(doc.subject) || '(no subject)'}</strong>
       </span>
@@ -260,6 +402,7 @@ function DocumentCard({ doc }: { doc: RecordDocument }) {
         From {doc.from.name ? decodeEntities(doc.from.name) : doc.from.email} · {formatDateTime(doc.receivedAt)}
         {doc.source === 'manual' && ' · attached by hand'}
       </span>
+      {doc.ocr && <span className="muted small">Read by OCR: {ocrLine(doc.ocr)}</span>}
       {doc.attachments.map((a) => (
         <span key={a.id} className="doc-file">
           <button type="button" className="btn btn-sm" onClick={() => void (canPreview(a.mimeType) ? previewAttachment(doc.id, a) : downloadAttachment(doc.id, a))}>
@@ -268,6 +411,11 @@ function DocumentCard({ doc }: { doc: RecordDocument }) {
           <span className="muted small">{sizeText(a.size)}</span>
         </span>
       ))}
+      {doc.review && (
+        <span className="small">{doc.review.decision === 'ACCEPTED' ? `✓ Reviewed via platform · ${formatDateTime(doc.review.at)}` : `Rejected${doc.review.reason ? `: ${doc.review.reason}` : ''} · ${formatDateTime(doc.review.at)}`}</span>
+      )}
+      {doc.type === 'INVOICE' && !doc.review && !doc.canReview && <span className="muted small">Awaiting review by the PO&apos;s buyer</span>}
+      {doc.canReview && <InvoiceReview doc={doc} docs={docs} onDone={onReviewed} />}
     </li>
   );
 }
@@ -276,7 +424,7 @@ function DocumentCard({ doc }: { doc: RecordDocument }) {
  * The PO, GRN and final invoice documents read from email for one order, side by side, with Finance's flag. Finance
  * marks them verified here once they agree.
  */
-export function DocumentsPanel({ ids, canVerify, onVerified }: { ids: { po?: string; pr?: string }; canVerify?: boolean; onVerified?: () => void }) {
+export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids: { po?: string; pr?: string }; canVerify?: boolean; onVerified?: () => void; onReviewed?: () => void }) {
   const { data, error, loading, reload } = useApi(() => mailApi.documents(ids), [ids.po, ids.pr]);
   const [remarks, setRemarks] = useState('');
   const [busy, setBusy] = useState(false);
@@ -297,6 +445,14 @@ export function DocumentsPanel({ ids, canVerify, onVerified }: { ids: { po?: str
       setBusy(false);
     }
   };
+  // The records themselves, whichever way they arrived: the PO, its GRNs and its portal invoices
+  const portalLine = (type: MailDocumentType) =>
+    type === 'PO'
+      ? `${docs.purchaseOrder.poNumber} · ${docs.purchaseOrder.vendor} · ${formatMoney(docs.purchaseOrder.grandTotal)}`
+      : type === 'GRN'
+        ? docs.portal.grns.join(', ')
+        : docs.portal.invoices.map((i) => `${i.number} · ${formatMoney(i.total)} · ${i.status.toLowerCase()}${i.fromEmail ? ' (from email)' : ''}`).join('; ');
+  const portalHas = (type: MailDocumentType) => (type === 'PO' ? true : type === 'GRN' ? docs.portal.grns.length > 0 : docs.portal.invoices.length > 0);
   return (
     <div className="doc-panel">
       <p className="small">
@@ -305,7 +461,7 @@ export function DocumentsPanel({ ids, canVerify, onVerified }: { ids: { po?: str
         ) : docs.review.readyAt ? (
           <span className="mail-chip mail-chip-warn">Flagged for Finance to verify · {formatDateTime(docs.review.readyAt)}</span>
         ) : (
-          <span className="muted">Waiting for {COLUMNS.filter((c) => !docs[c.type].length).map((c) => c.title.toLowerCase()).join(', ')}. Email it with the system address in CC.</span>
+          <span className="muted">Waiting for {COLUMNS.filter((c) => !docs[c.type].length && !portalHas(c.type)).map((c) => c.title.toLowerCase()).join(', ')}. Email it with the system address in CC.</span>
         )}
         {docs.review.remarks && <span className="muted"> · {docs.review.remarks}</span>}
       </p>
@@ -313,15 +469,24 @@ export function DocumentsPanel({ ids, canVerify, onVerified }: { ids: { po?: str
         {COLUMNS.map((c) => (
           <section key={c.type} className="doc-column">
             <h4>
-              {c.title} {docs[c.type].length > 0 ? '✓' : ''}
+              {c.title} {docs[c.type].length > 0 || portalHas(c.type) ? '✓' : ''}
             </h4>
+            {portalLine(c.type) && <p className="muted small">In the portal: {portalLine(c.type)}</p>}
             {docs[c.type].length ? (
               <ul className="doc-list">
                 {docs[c.type].map((d) => (
-                  <DocumentCard key={d.id} doc={d} />
+                  <DocumentCard
+                    key={d.id}
+                    doc={d}
+                    docs={docs}
+                    onReviewed={() => {
+                      void reload();
+                      onReviewed?.();
+                    }}
+                  />
                 ))}
               </ul>
-            ) : (
+            ) : portalHas(c.type) ? null : (
               <p className="muted small">Not received yet.</p>
             )}
           </section>
