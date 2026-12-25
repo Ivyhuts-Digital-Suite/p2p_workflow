@@ -163,6 +163,8 @@ export async function loadAttachment(a: IOutAttachment): Promise<LoadedFile[]> {
     for (const f of grn.photoFiles) files.push({ name: f.name, mimeType: f.mimeType, data: (await readDriveFile(f.driveFileId)).data });
     return files;
   }
+  // A file saved with a portal GRN or invoice (only ever named by the server, for Finance's documents email)
+  if (kind === 'drive') return [{ name: a.name, mimeType: a.mimeType, data: (await readDriveFile(x)).data }];
   if (kind === 'mail') {
     const message = await EmailMessage.findById(x).select('gmailId attachments');
     const att = message?.attachments.find((m) => m._id.equals(y));

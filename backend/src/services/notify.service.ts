@@ -400,8 +400,8 @@ async function documentPack(poId: Types.ObjectId): Promise<{ files: IOutAttachme
     EmailMessage.find({ direction: 'IN', 'document.purchaseOrder': poId, 'document.type': { $in: ['PO', 'GRN', 'INVOICE'] }, $or: [{ 'document.type': { $ne: 'INVOICE' } }, { 'invoiceReview.decision': 'ACCEPTED' }] })
       .sort({ receivedAt: -1 })
       .select('document attachments ocr'),
-    GoodsReceipt.find({ purchaseOrder: poId }).select('grnNumber'),
-    Invoice.find({ purchaseOrder: poId, status: { $ne: 'REJECTED' } }).select('invoiceNumber total status'),
+    GoodsReceipt.find({ purchaseOrder: poId }).select('grnNumber files'),
+    Invoice.find({ purchaseOrder: poId, status: { $ne: 'REJECTED' } }).select('invoiceNumber total status files'),
   ]);
   const candidates: IOutAttachment[] = [];
   const add = (type: string) => {
@@ -413,8 +413,12 @@ async function documentPack(poId: Types.ObjectId): Promise<{ files: IOutAttachme
     const pdf = await purchaseOrderPdf(poId.toString()).catch(() => null);
     if (pdf) candidates.push({ key: `pdf:po:${poId}`, name: pdf.name, mimeType: 'application/pdf', size: pdf.data.length });
   }
-  add('GRN');
-  add('INVOICE');
+  // A GRN or invoice entered in the portal: the files saved with it
+  const saved = (records: { files: { driveFileId: string; name: string; mimeType: string; size: number }[] }[]) => {
+    for (const f of records.flatMap((r) => r.files)) candidates.push({ key: `drive:${f.driveFileId}`, name: f.name, mimeType: f.mimeType, size: f.size });
+  };
+  if (!add('GRN')) saved(grns);
+  if (!add('INVOICE')) saved(invoices);
   const files: IOutAttachment[] = [];
   const tooBig: string[] = [];
   let total = 0;
@@ -665,7 +669,7 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       files: pack.files,
       template: {
         heading: `${po.poNumber}: PO, GRN and invoice ready for your 3-way match`,
-        why: `The purchase order, goods receipt and invoice for "${title}" are all in Pulse Save. They are attached so you can read them here.`,
+        why: `The purchase order, goods receipt and invoice for "${title}" (${formatMoney(po.grandTotal)}) are all in Pulse Save. They are attached for reference.`,
         todo: '3-way match and approval cannot be completed by replying APPROVE/REJECT to this email. Please review and verify on the platform.',
         next: 'Once you verify the match, the invoice moves on to booking and payment.',
         lines: [`Purchase order: ${po.poNumber} · ${formatMoney(po.grandTotal)}`, ...pack.lines],
@@ -786,7 +790,8 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
     const out: Outgoing[] = [];
     // With the invoice in, the PO waits for the Store to receive and inspect the goods: asked once per PO
     const goods = po.items.some((i) => i.itemType !== ITEM_TYPE.SERVICE);
-    if (goods && !(await GoodsReceipt.exists({ purchaseOrder: po._id }))) {
+    const hasGrn = !!(await GoodsReceipt.exists({ purchaseOrder: po._id })) || !!(await EmailMessage.exists({ direction: 'IN', 'document.purchaseOrder': po._id, 'document.type': 'GRN' }));
+    if (goods && !hasGrn) {
       const mailbox = (await loadSettings()).gmailEmail;
       out.push({
         event: 'grn.request',
@@ -808,8 +813,9 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
         },
       });
     }
-    // Finance already has the PO's documents email, which covers this invoice: one email, not two
-    if (po.documentReview?.readyAt && !po.documentReview.verifiedAt) return out;
+    // Finance is emailed once, with the PO, GRN and invoice together (po.documents): never before the GRN arrives,
+    // and not beside that email. A services-only PO has no GRN, so its invoice is sent on its own.
+    if ((goods && !hasGrn) || (po.documentReview?.readyAt && !po.documentReview.verifiedAt)) return out;
     return [
       ...out,
       {

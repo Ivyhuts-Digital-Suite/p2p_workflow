@@ -2381,6 +2381,9 @@ async function main() {
         check('grn request: the subject keeps the PO code and asks for the GRN, under 90 characters', /^PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(grnAsk?.subject ?? '') && (grnAsk?.subject.length ?? 99) <= 90, grnAsk?.subject);
         check('grn request: the body says why (item and amount), the action (the mailbox in CC) and what happens next', /Why: .+\((?:₹|INR).+\) are ready for goods receipt and inspection\.\nAction needed: .+office@hospital\.test in CC.+\nWhat happens next: Once the GRN is received, it moves to Finance/.test(grnAsk?.bodyText ?? ''), grnAsk?.bodyText);
         check('sent toast: the vendor\u2019s response says the hospital team was emailed, with no staff address', portalInvoiced.status === 201 && sentHeader(portalInvoiced).length > 0 && sentHeader(portalInvoiced).every((e) => e.from === 'office@hospital.test' && e.to.join() === 'the hospital team'), sentHeader(portalInvoiced));
+        // Phase 104: Finance is not emailed the invoice while the GRN is missing; the invoice's saved file goes with the documents email
+        check('finance gate: no "Invoice to verify" email before the GRN', !(await EmailMessage.exists({ event: 'invoice.received', 'links.purchaseOrder': portalFlow.po._id })));
+        await Invoice.updateOne({ purchaseOrder: portalFlow.po._id }, { $push: { files: { driveFileId: 'saved-invoice-file', name: 'PORTAL-1.pdf', mimeType: 'application/pdf', size: 2048 } } });
         const portalGrn = await call('POST', '/grn', t.store, grnFor(portalFlow.po, { receivedQty: 1, acceptedQty: 1 }));
         const financeAddress = (await User.findOne({ role: 'FINANCE' }))!.email;
         check('sent toast: the Store\u2019s GRN response names who was emailed (Finance\u2019s documents email), from the mailbox', sentHeader(portalGrn).some((e) => e.from === 'office@hospital.test' && e.to.includes(financeAddress)), sentHeader(portalGrn));
@@ -2390,6 +2393,9 @@ async function main() {
         await settled();
         const portalMail = await EmailMessage.findOne({ event: 'po.documents', 'links.purchaseOrder': portalFlow.po._id });
         check('documents: with the GRN and invoice entered in the portal, Finance is flagged and emailed, the PO attached as a PDF', portalFlagged && !!portalMail && portalMail.outAttachments.some((a) => /\.pdf$/.test(a.name)), portalMail?.outAttachments);
+        check('finance gate: once all three are in, Finance gets one email, not the invoice email too', (await EmailMessage.countDocuments({ event: 'po.documents', 'links.purchaseOrder': portalFlow.po._id })) === 1 && !(await EmailMessage.exists({ event: 'invoice.received', 'links.purchaseOrder': portalFlow.po._id })));
+        check('finance gate: the invoice\u2019s saved file is attached, with the PO', !!portalMail?.outAttachments.some((a) => a.key === 'drive:saved-invoice-file' && a.name === 'PORTAL-1.pdf') && portalMail.outAttachments.some((a) => a.key.startsWith('pdf:po:')), portalMail?.outAttachments.map((a) => a.key));
+        check('finance gate: the subject and the three lines', /^PO-\d{4}-\d{5}: .+ — Ready for 3-way match \(Finance\) \| Pulse Save$/.test(portalMail?.subject ?? '') && /Why: .+\nAction needed: .+\nWhat happens next: .+/.test(portalMail?.bodyText ?? ''), portalMail?.subject);
         const otherRow = ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(flow.po._id));
         check('invoice by email: a PO with no emailed invoice shows nothing', !!otherRow && !otherRow.invoiceEmailAt, otherRow?.invoiceEmailAt);
 

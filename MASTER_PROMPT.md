@@ -1163,3 +1163,12 @@ Add only these two items (no other changes, no refactors):
    - Return the sent email's from/to in the API responses, so the existing toast shows it without extra network calls.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 104: Finance emailed only once PO, GRN and invoice are all in, with all three attached
+
+Fix only this Finance email gating and attachments issue (no other changes, no refactors):
+
+1. **No Finance email before the GRN:** stop sending "Invoice <INV> to verify" to Finance when an invoice is accepted or created while the GRN is missing. Email Finance once, when the PO, GRN and a non-rejected invoice are all present (the existing `po.documents` trigger).
+2. **Attach all three saved documents:** that email attaches the saved PO, GRN and invoice documents from the database or storage, within the 15 MB limit (in-app download link beyond it). It uses the Phase 102 subject (`<PO-NUMBER>: <item> — Ready for 3-way match (Finance) | Pulse Save`) and the three-line body (Why / Action needed / What happens next).
+
+Run typecheck, build and e2e, and commit and push to `main`.
