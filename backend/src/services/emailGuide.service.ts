@@ -69,6 +69,22 @@ export interface InvoiceEmailCheck {
   review?: { decision: 'ACCEPTED' | 'REJECTED'; at: Date; reason?: string };
 }
 
+/** One or two characters off (a likely misread of the same number, e.g. 00001 read as 00012) */
+export function nearNumber(a: string, b: string): boolean {
+  if (a === b || Math.abs(a.length - b.length) > 2) return false;
+  const row = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return row[b.length] <= 2;
+}
+
 const money = (n: number) => `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 2 })}`;
 /** Within ₹1 or 0.5%, for rounding */
 const sameAmount = (a: number, b: number) => Math.abs(a - b) <= Math.max(1, b * 0.005);
@@ -111,6 +127,7 @@ export function checkInvoiceEmail(ocr: OcrRead | undefined, po: { poNumber: stri
   if (!ocr) return { at, state: 'review', note: unreadNote(failed) };
   if (ocr.documentType !== 'INVOICE') return { at, state: 'mismatch', note: 'Invoice mismatch: the attachment is not an invoice' };
   const orders = ocr.referenceIds.filter((r) => r.startsWith('PO-'));
+  if (orders.length && !orders.includes(po.poNumber) && orders.some((o) => nearNumber(o, po.poNumber))) return { at, state: 'review', note: `Needs review: possible misread of the PO number (reads ${orders.find((o) => nearNumber(o, po.poNumber))}, expected ${po.poNumber})` };
   if (orders.length && !orders.includes(po.poNumber)) return { at, state: 'mismatch', note: `Invoice mismatch: it names ${orders[0]}, not ${po.poNumber}` };
   if (!orders.length) return { at, state: 'review', note: `Needs review: ${po.poNumber} was not found on the invoice` };
   if (typeof ocr.grandTotal !== 'number') return { at, state: 'review', note: 'Needs review: the invoice total could not be read' };
@@ -143,7 +160,9 @@ export function documentCheck(
   if (!ocr) return { flags, notes: [unreadNote(ctx.failed).replace(/^Needs review: /, 'Not read by OCR: '), ...notes] };
   if (ocr.documentType !== type) flags.push(`Flag: Reads as ${ocr.documentType.toLowerCase()}, not ${type === 'INVOICE' ? 'an invoice' : `a ${type}`}`);
   const orders = ocr.referenceIds.filter((r) => r.startsWith('PO-'));
-  if (orders.length && !orders.includes(ctx.poNumber)) flags.push(`Flag: PO number mismatch (${orders[0]})`);
+  const misread = orders.length && !orders.includes(ctx.poNumber) ? orders.find((o) => nearNumber(o, ctx.poNumber)) : undefined;
+  if (misread) notes.push(`Possible misread: reads ${misread}, expected ${ctx.poNumber}`);
+  else if (orders.length && !orders.includes(ctx.poNumber)) flags.push(`Flag: PO number mismatch (${orders[0]})`);
   else if (!orders.length) notes.push(`${ctx.poNumber} not found on the document`);
   if (type !== 'GRN' && ocr.vendorName && otherVendor(ocr.vendorName, ctx.vendorName)) flags.push(`Flag: Vendor mismatch (${ocr.vendorName})`);
   if (typeof ocr.grandTotal === 'number') {

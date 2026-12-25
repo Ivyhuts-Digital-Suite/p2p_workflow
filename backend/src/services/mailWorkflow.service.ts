@@ -14,7 +14,7 @@ import { loadSettings } from './integrations.service';
 import { resolveDocument } from './mailMatch.service';
 import { documentNumbers } from './mailParse';
 import { notifyRecord, notifyReplyRefused } from './notify.service';
-import { OCR_MIME_TYPES, OcrResult, ocrConfigured, readDocument } from './ocr.service';
+import { OCR_MIME_TYPES, OcrContext, OcrResult, ocrConfigured, readDocument } from './ocr.service';
 import { readDriveFile } from './driveStorage.service';
 import { accessTokenFor } from './integrations.service';
 import { gateway } from './googleGateway.service';
@@ -273,7 +273,13 @@ export async function decideDocument(message: EmailMessageDocument, hint?: OcrHi
   const orders = await numberedOrders(texts);
   if (message.links?.purchaseOrder) orders.add(message.links.purchaseOrder.toString());
   // The numbers OCR read count only when the email itself names no PO: a misread never overrides or conflicts with it
-  if (!orders.size && hint?.texts.length) for (const id of await numberedOrders(hint.texts)) orders.add(id);
+  // ...and only numbers that exist (numberedOrders resolves real records only) on this vendor's own orders
+  if (!orders.size && hint?.texts.length) {
+    for (const id of await numberedOrders(hint.texts)) {
+      if (sender.vendor && !(await PurchaseOrder.exists({ _id: id, vendor: sender.vendor }))) continue;
+      orders.add(id);
+    }
+  }
   let po: PurchaseOrderDocument | null = null;
   if (orders.size > 1) return null;
   if (orders.size === 1) po = await PurchaseOrder.findOne({ _id: [...orders][0], status: { $nin: DEAD_PO } });
@@ -343,6 +349,8 @@ export async function captureDocument(message: EmailMessageDocument): Promise<Do
   const done = await EmailMessage.updateOne({ _id: message._id, $or: [{ document: { $exists: false } }, { document: null }] }, { $set: set, $pull: { suggestions: { id: po._id } } });
   if (!done.modifiedCount) return null;
   await refreshDocumentSet(po._id);
+  // A GRN placed by its words is read once now, so its quantities are on record for the Store (never read twice)
+  if (decision.type === 'GRN' && !message.ocrAt) await ocrHint(message, { expect: { type: 'GRN', purchaseOrder: po._id } }).catch(() => null);
   // Read by OCR before it was placed (OCR decided it): accepted on its own when every check is clean
   if (decision.type === 'INVOICE') await autoAccept(message._id);
   return decision;
@@ -377,7 +385,7 @@ const OCR_CATEGORY: Partial<Record<string, IEmailMessage['category']>> = { INVOI
  * (at most OCR_MAX_ATTEMPTS in all) and its reason kept; a file over the size limit is not tried, only noted.
  * With a deadline it starts only if a whole read fits, and never waits past it.
  */
-export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: number } = {}): Promise<OcrHint | null> {
+export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: number; expect?: { type?: DocumentType; purchaseOrder?: Types.ObjectId } } = {}): Promise<OcrHint | null> {
   if (message.direction !== 'IN' || message.category === 'SPAM' || !message.senderVerified || message.ocrAt) return null;
   if (message.senderType !== 'VENDOR' && message.senderType !== 'INTERNAL') return null;
   if ((message.ocrAttempts ?? 0) >= OCR_MAX_ATTEMPTS || !ocrConfigured()) return null;
@@ -402,7 +410,15 @@ export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: 
     const data = file.driveFileId ? (await readDriveFile(file.driveFileId)).data : await gateway().getAttachment(await accessTokenFor('gmail'), message.gmailId!, file.gmailAttachmentId!);
     stage = 'read';
     const mime = OCR_MIME_TYPES.includes(file.mimeType) ? file.mimeType : MIME_BY_EXT[file.filename.split('.').pop()!.toLowerCase()];
-    result = await readDocument(data, mime, timeoutMs);
+    // The PO the email is linked to (and its items), to help match the lines; what is printed still wins
+    const poId = opts.expect?.purchaseOrder ?? message.document?.purchaseOrder ?? message.links?.purchaseOrder;
+    const expected = poId ? await PurchaseOrder.findById(poId).select('poNumber items.title items.description') : null;
+    const context: OcrContext = {
+      expectedType: opts.expect?.type ?? message.document?.type,
+      poNumber: expected?.poNumber,
+      items: expected?.items.map((i) => i.title || i.description).filter(Boolean),
+    };
+    result = await readDocument(data, mime, timeoutMs, context);
   } catch (err) {
     const e = err as { message?: string; code?: string; name?: string };
     const reason = stage === 'download_failed' ? 'download_failed' : e.code === 'ECONNABORTED' || /timeout/i.test(e.message ?? '') ? 'timeout' : 'ocr_failed';
@@ -427,6 +443,7 @@ export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: 
       vendorName: result.vendorName.value,
       grandTotal: result.grandTotal.value,
       documentDate: result.documentDate.value,
+      lines: result.lineItems.filter((l) => l.quantity.value !== null).slice(0, 100).map((l) => ({ name: l.name.value, quantity: l.quantity.value, confidence: l.quantity.confidence })),
       filename: file.filename,
       at: new Date(),
     },

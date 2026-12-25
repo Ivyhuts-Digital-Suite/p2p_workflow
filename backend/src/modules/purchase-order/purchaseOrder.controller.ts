@@ -120,27 +120,31 @@ function invoiceView(invoice: InvoiceLines) {
   };
 }
 
-type EmailedFile = { emailId: string; attachmentId: string; filename: string; mimeType: string };
+type EmailedFile = { emailId: string; attachmentId: string; filename: string; mimeType: string; lines?: { name: string; quantity: number; confidence: string }[] };
 const DOC_MIME = /^(application\/pdf|image\/)/i;
 /**
- * Per PO, the newest GRN and invoice emailed in (an incoming email filed as that document) with its first PDF or image:
- * the GRN only while no GRN is recorded in the portal (its quantities are still to be recorded).
+ * Per PO, the newest GRN and invoice emailed in (an incoming email filed as that document) with its first PDF or image
+ * (and, for a GRN, the quantities OCR read). The GRN while goods are still to receive and it came in after the last
+ * portal GRN, so a later partial delivery is offered too and one already recorded is not.
  */
-async function emailedDocumentsByPo(poIds: Types.ObjectId[]) {
+async function emailedDocumentsByPo(pos: PurchaseOrderDocument[]) {
+  const poIds = pos.map((p) => p._id);
   const grn = new Map<string, EmailedFile>();
   const invoice = new Map<string, EmailedFile>();
   if (!poIds.length) return { grn, invoice };
   const [rows, recorded] = await Promise.all([
-    EmailMessage.find({ direction: 'IN', 'document.type': { $in: ['GRN', 'INVOICE'] }, 'document.purchaseOrder': { $in: poIds } }).select('document attachments').sort({ 'document.at': -1 }).limit(500),
-    GoodsReceipt.distinct('purchaseOrder', { purchaseOrder: { $in: poIds } }),
+    EmailMessage.find({ direction: 'IN', 'document.type': { $in: ['GRN', 'INVOICE'] }, 'document.purchaseOrder': { $in: poIds } }).select('document attachments ocr.lines').sort({ 'document.at': -1 }).limit(500),
+    GoodsReceipt.aggregate<{ _id: Types.ObjectId; last: Date }>([{ $match: { purchaseOrder: { $in: poIds } } }, { $group: { _id: '$purchaseOrder', last: { $max: '$createdAt' } } }]),
   ]);
-  const hasGrn = new Set(recorded.map(String));
+  const lastGrn = new Map(recorded.map((r) => [String(r._id), r.last]));
+  const toReceive = new Set(pos.filter((p) => p.items.some((i) => i.itemType !== ITEM_TYPE.SERVICE && i.receivedQty < i.quantity)).map((p) => p._id.toString()));
   for (const m of rows) {
     const id = m.document!.purchaseOrder!.toString();
     const file = m.attachments.find((a) => DOC_MIME.test(a.mimeType)) ?? m.attachments[0];
     if (!file) continue;
     const view = { emailId: m.id as string, attachmentId: file._id.toString(), filename: file.filename, mimeType: file.mimeType };
-    if (m.document!.type === 'GRN' && !hasGrn.has(id) && !grn.has(id)) grn.set(id, view);
+    const last = lastGrn.get(id);
+    if (m.document!.type === 'GRN' && toReceive.has(id) && (!last || m.document!.at > last) && !grn.has(id)) grn.set(id, { ...view, ...(m.ocr?.lines?.length && { lines: m.ocr.lines }) });
     if (m.document!.type === 'INVOICE' && !invoice.has(id)) invoice.set(id, view);
   }
   return { grn, invoice };
@@ -264,7 +268,7 @@ export const listPurchaseOrders = asyncHandler(async (req, res) => {
   const directory = await loadDirectory(user);
   const invoicesOf = await liveInvoicesByPo(pos);
   const invoiceEmails = await invoiceEmailsByPo(pos.map((po) => po._id)).catch(() => new Map<string, InvoiceEmailCheck>());
-  const emailed = user.role === ROLES.VENDOR ? { grn: new Map<string, EmailedFile>(), invoice: new Map<string, EmailedFile>() } : await emailedDocumentsByPo(pos.map((po) => po._id));
+  const emailed = user.role === ROLES.VENDOR ? { grn: new Map<string, EmailedFile>(), invoice: new Map<string, EmailedFile>() } : await emailedDocumentsByPo(pos);
   res.json(
     pos.map((po) => {
       const billed = billingByPo.get(po._id.toString());

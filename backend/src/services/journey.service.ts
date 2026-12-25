@@ -17,6 +17,7 @@ import { Bid } from '../models/Bid';
 import { EmailMessage, IEmailMessage } from '../models/EmailMessage';
 import { InvoiceEmailCheck, invoiceEmailsByPo } from './emailGuide.service';
 import { Invoice, InvoiceDocument } from '../models/Invoice';
+import { GoodsReceipt } from '../models/GoodsReceipt';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../models/PurchaseOrder';
 import { EMAIL_APPROVAL_REMARK, FOLLOW_UP_COOLDOWN_MS, IPurchaseRequisition, PurchaseRequisition, PurchaseRequisitionDocument } from '../models/PurchaseRequisition';
 import { User } from '../models/User';
@@ -848,10 +849,16 @@ export async function attachEmailCounts(tracks: JourneyTrack[], user: AuthUser):
   const or = tracks.flatMap(trackRecordFilter);
   if (!or.length) return tracks;
   const rows = await EmailMessage.find({ $and: [{ $or: or }, await mailScope(user)] })
-    .select('links readBy document')
+    .select('links readBy document invoiceReview')
     .limit(2000)
     .lean();
   const poIds = tracks.flatMap((t) => (t.poId ? [t.poId] : []));
+  // As the document set counts them (refreshDocumentSet): the PO itself, a GRN recorded or emailed, an invoice not rejected
+  const [recordedGrns, liveInvoices] = poIds.length
+    ? await Promise.all([GoodsReceipt.distinct('purchaseOrder', { purchaseOrder: { $in: poIds } }), Invoice.distinct('purchaseOrder', { purchaseOrder: { $in: poIds }, status: { $ne: INVOICE_STATUS.REJECTED } })])
+    : [[], []];
+  const grnOn = new Set(recordedGrns.map(String));
+  const invoiceOn = new Set(liveInvoices.map(String));
   const reviews = new Map((poIds.length ? await PurchaseOrder.find({ _id: { $in: poIds } }).select('documentReview').lean() : []).map((po) => [String(po._id), po.documentReview]));
   return tracks.map((track) => {
     const has = (id: unknown, want?: string) => !!want && !!id && String(id) === want;
@@ -860,9 +867,9 @@ export async function attachEmailCounts(tracks: JourneyTrack[], user: AuthUser):
     if (!track.poId) return { ...track, emailCount: mine.length, emailUnread };
     // The PO, GRN and invoice documents read from email, for the card's Documents button
     const docs = rows.filter((m) => has(m.document?.purchaseOrder, track.poId));
-    const count = (type: string) => docs.filter((m) => m.document?.type === type).length;
+    const count = (type: string) => docs.filter((m) => m.document?.type === type && !(type === 'INVOICE' && m.invoiceReview?.decision === 'REJECTED')).length;
     const review = reviews.get(track.poId);
-    const documents = { po: count('PO'), grn: count('GRN'), invoice: count('INVOICE'), ready: !!review?.readyAt, verified: !!review?.verifiedAt };
+    const documents = { po: Math.max(1, count('PO')), grn: count('GRN') + (grnOn.has(track.poId) ? 1 : 0), invoice: count('INVOICE') + (invoiceOn.has(track.poId) ? 1 : 0), ready: !!review?.readyAt, verified: !!review?.verifiedAt };
     return { ...track, emailCount: mine.length, emailUnread, documents };
   });
 }

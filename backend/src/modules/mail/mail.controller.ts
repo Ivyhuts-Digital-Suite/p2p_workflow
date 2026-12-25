@@ -21,6 +21,7 @@ import { InvoiceLineInput } from '../invoice/invoice.controller';
 import { acceptEmailedInvoice } from '../../services/invoiceReview.service';
 import { oid } from '../../utils/objectId';
 import { GoodsReceipt } from '../../models/GoodsReceipt';
+import { storedFileView } from '../../models/storedFile';
 import { afterResponse, COMPOSE_KINDS, notifyEmailedInvoiceRejected, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
@@ -465,7 +466,7 @@ export const recordDocuments = asyncHandler(async (req, res) => {
   const set = await documentSet(order._id);
   const review = order.documentReview;
   const [grns, invoices, billable] = await Promise.all([
-    GoodsReceipt.find({ purchaseOrder: order._id }).select('grnNumber createdAt').sort({ createdAt: 1 }),
+    GoodsReceipt.find({ purchaseOrder: order._id }).select('grnNumber createdAt files').sort({ createdAt: 1 }),
     Invoice.find({ purchaseOrder: order._id }).select('invoiceNumber internalRef total status sourceEmail vendor'),
     billableByPo([order]),
   ]);
@@ -514,6 +515,8 @@ export const recordDocuments = asyncHandler(async (req, res) => {
     lines: canReview ? order.items.filter((i) => i.quantity > (i.invoicedQty ?? 0)).map((i) => ({ id: i._id.toString(), title: i.title || i.description, open: i.quantity - (i.invoicedQty ?? 0), uom: i.uom, unitPrice: i.unitPrice, taxRate: i.taxRate })) : [],
     portal: {
       grns: grnNumbers,
+      // Each portal GRN's attached files (signed GRN, delivery challan), opened at /grn/:id/files/:fileId
+      grnFiles: grns.filter((g) => g.files?.length).map((g) => ({ grnId: g.id as string, grnNumber: g.grnNumber, files: g.files.map(storedFileView) })),
       invoices: invoices.filter((i) => i.status !== 'REJECTED').map((i) => ({ number: i.invoiceNumber, total: i.total, status: i.status, fromEmail: !!i.sourceEmail })),
     },
     PO: set.PO.map(view),

@@ -64,8 +64,8 @@ export const filesApi = {
 
 /** Reads a PDF or image (nothing is stored) to pre-fill a form */
 export const ocrApi = {
-  scan: (file: File) =>
-    data<OcrResult>(api.post('/ocr/scan', file, { headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }, timeout: 45_000 })),
+  scan: (file: File, ctx?: { expect?: 'GRN'; po?: string }) =>
+    data<OcrResult>(api.post('/ocr/scan', file, { params: ctx, headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.name) }, timeout: 45_000 })),
 };
 
 /** Files chosen in the send dialog, for a vendor-facing action's email. The server checks each belongs to the record. */

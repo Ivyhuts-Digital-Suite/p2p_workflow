@@ -2362,7 +2362,7 @@ async function main() {
         check('documents: Finance is emailed once, from the mailbox, to the Finance users on record', docsMail.length === 1 && docsMail[0].to.map((r) => r.email).join() === (await User.find({ role: 'FINANCE', isActive: true })).map((u) => u.email).join() && docsMail[0].from.email === 'office@hospital.test', docsMail.map((m) => m.to));
         check('documents: the PO and GRN are attached', attached.includes('PO_4471.pdf') && attached.includes('GRN-889.pdf'), attached);
         check('documents: over 15 MB, the invoice goes as an in-app download link', !attached.includes('inv-891.pdf') && /Too large to attach: inv-891\.pdf\. Download it in Pulse Save/.test(docsMail[0]?.bodyText ?? ''), docsMail[0]?.bodyText);
-        check('documents: it is portal-only, with a Review on Portal link', /cannot be completed by replying APPROVE\/REJECT/.test(docsMail[0]?.bodyText ?? '') && /Review on Portal/.test(docsMail[0]?.bodyHtml ?? ''));
+        check('documents: it is portal-only, with a Review in Portal link', /cannot be done by replying to this email/.test(docsMail[0]?.bodyText ?? '') && /Review in Portal/.test(docsMail[0]?.bodyHtml ?? ''));
         check('documents: it names the invoice and what OCR read', /Invoice: TN-891/.test(docsMail[0]?.bodyText ?? '') && /Read from the emailed invoice: TN-891/.test(docsMail[0]?.bodyText ?? ''), docsMail[0]?.bodyText);
         const queue = (await call('GET', '/mail/documents/review', t.finance)).body;
         check('documents: the PO is on Finance\u2019s list to verify', queue.waiting.some((r: { id: string }) => r.id === String(docFlow.po._id)));
@@ -2435,6 +2435,46 @@ async function main() {
         // Phase 112: an emailed invoice under review is not offered again as a portal invoice
         const underReview = await poRow('vendor1', replyFlow.po._id);
         check('vendor: no Submit Invoice while the emailed invoice is under review', underReview?.invoiceEmail?.awaiting === true && underReview?.canInvoice === false && !underReview?.grnEmail, { canInvoice: underReview?.canInvoice, invoiceEmail: underReview?.invoiceEmail });
+        // Phase 113: an emailed GRN is read once when filed (as a GRN of its PO), its quantities kept for the Store
+        {
+          const { setOcrClient, schemaFor, contextText } = await import('../src/services/ocr.service');
+          const { resetOcrRateLimit } = await import('../src/services/mailWorkflow.service');
+          const { nearNumber, documentCheck } = await import('../src/services/emailGuide.service');
+          const grnSchema = schemaFor('GRN') as any;
+          const anySchema = schemaFor() as any;
+          check('ocr schema: a GRN’s lines require only name and quantity; other documents keep rate, tax and amount', JSON.stringify(grnSchema.properties.lineItems.items.required) === '["name","quantity"]' && anySchema.properties.lineItems.items.required.includes('rate'), grnSchema.properties.lineItems.items.required);
+          const prompt = contextText({ expectedType: 'GRN', poNumber: 'PO-2026-00001', items: ['Gloves'] });
+          check('ocr prompt: names the expected PO and items, and says to report what is printed', prompt.includes('Expected purchase order: PO-2026-00001.') && prompt.includes('Expected items: Gloves.') && prompt.includes('Report only what is actually printed'), prompt);
+          const misread = documentCheck('GRN', { documentType: 'GRN', referenceIds: ['PO-2026-00012'] }, { poNumber: 'PO-2026-00001', poTotal: 0, billable: 0, grnNumbers: [] });
+          check('ocr cross-check: a number one or two characters off is a possible misread, not a PO mismatch', nearNumber('PO-2026-00012', 'PO-2026-00001') && !nearNumber('PO-2026-00345', 'PO-2026-00001') && !misread.flags.some((f) => /mismatch/.test(f)) && misread.notes.some((n) => n === 'Possible misread: reads PO-2026-00012, expected PO-2026-00001'), misread);
+          const otherVendorPo = await PurchaseOrder.findOne({ vendor: { $ne: vendor1 } }).select('poNumber');
+          const vendorMail = deliver({ from: `Vendor <${vendor1Email}>`, subject: 'Invoice attached', body: 'Please find attached.', verified: true, attachments: [{ filename: 'invoice.pdf', mimeType: 'application/pdf', size: 3000 }] });
+          await sync();
+          const vendorMsg = (await saved(vendorMail))!;
+          const crossed = otherVendorPo ? await decideDocument(vendorMsg, { type: 'INVOICE', texts: [otherVendorPo.poNumber, 'PO-2026-99999'] }) : null;
+          check('ocr cross-check: a number OCR read on another vendor’s PO, or one that does not exist, is ignored', !!otherVendorPo && String(crossed?.purchaseOrder ?? '') !== String(otherVendorPo._id), { crossed, other: otherVendorPo?.poNumber });
+          let calls = 0;
+          let seen: any;
+          const storedFlow = await acceptedPo('Stored qty gloves', 'GOODS', 5, 20);
+          setOcrClient({ isConfigured: () => true, read: async (_d: Buffer, _m: string, _t: number, ctx?: any) => { if (ctx?.poNumber === storedFlow.po.poNumber) { calls += 1; seen = ctx; } return { documentType: { value: 'GRN', confidence: 'high' }, referenceIds: [{ value: storedFlow.po.poNumber, confidence: 'high' }], lineItems: [{ name: { value: 'Stored qty gloves', confidence: 'high' }, quantity: { value: '3', confidence: 'high' } }] }; } });
+          resetOcrRateLimit();
+          const storedMail = deliver({ from: 'Store <store@p2p.local>', subject: storedFlow.po.poNumber, body: 'Attached.', verified: true, attachments: [{ filename: 'GRN scan.png', mimeType: 'image/png', size: 3000 }] });
+          await sync();
+          setOcrClient({ isConfigured: () => false, read: async () => ({}) });
+          resetOcrRateLimit();
+          const storedMsg = await saved(storedMail);
+          check('emailed GRN: read once on filing, as a GRN of its PO, and its line quantities kept', storedMsg?.document?.type === 'GRN' && calls === 1 && seen?.expectedType === 'GRN' && seen?.poNumber === storedFlow.po.poNumber && storedMsg?.ocr?.lines?.[0]?.quantity === 3 && storedMsg.ocr.lines[0].name === 'Stored qty gloves', { calls, seen, lines: storedMsg?.ocr?.lines });
+          const storedRow = ((await call('GET', '/purchase-orders', t.store)).body as any[]).find((p: any) => p._id === String(storedFlow.po._id));
+          check('emailed GRN: the PO list hands the Store those quantities, so the form fills without reading the file again', storedRow?.grnEmail?.lines?.[0]?.quantity === 3, storedRow?.grnEmail);
+          // Partial delivery: after a portal GRN for part of it, a newer emailed GRN for the rest is offered again; the old one is not
+          const partGrn = await call('POST', '/grn', t.store, grnFor(storedFlow.po, { receivedQty: 3, acceptedQty: 3, shortageReason: 'Balance to follow' }));
+          check('partial delivery: the first 3 of 5 are recorded in the portal', partGrn.status === 201, partGrn.body);
+          const afterPart = ((await call('GET', '/purchase-orders', t.store)).body as any[]).find((p: any) => p._id === String(storedFlow.po._id));
+          const restMail = deliver({ from: 'Store <store@p2p.local>', subject: storedFlow.po.poNumber, body: 'Rest attached.', verified: true, attachments: [{ filename: 'GRN rest.png', mimeType: 'image/png', size: 3000 }] });
+          await sync();
+          const restRow = ((await call('GET', '/purchase-orders', t.store)).body as any[]).find((p: any) => p._id === String(storedFlow.po._id));
+          check('partial delivery: the recorded emailed GRN is not offered again, the later one for the rest is', !afterPart?.grnEmail && restRow?.grnEmail?.emailId === String((await saved(restMail))!._id), { after: afterPart?.grnEmail, rest: restRow?.grnEmail });
+        }
         // Already read, so the OCR backfill checks further on are not handed this test invoice
         await EmailMessage.updateOne({ _id: invFiled!._id }, { $set: { ocr: { documentType: 'INVOICE', confidence: 'low', referenceIds: [], filename: 'corrected.pdf', at: new Date() }, ocrAt: new Date() } });
         // Phase 104: Finance is not emailed the invoice while the GRN is missing; the invoice's saved file goes with the documents email
@@ -2457,6 +2497,14 @@ async function main() {
         check('documents: with the GRN and invoice entered in the portal, Finance is flagged and emailed, the PO attached as a PDF', portalFlagged && !!portalMail && portalMail.outAttachments.some((a) => /\.pdf$/.test(a.name)), portalMail?.outAttachments);
         check('finance gate: once all three are in, Finance gets one email, not the invoice email too', (await EmailMessage.countDocuments({ event: 'po.documents', 'links.purchaseOrder': portalFlow.po._id })) === 1 && !(await EmailMessage.exists({ event: 'invoice.received', 'links.purchaseOrder': portalFlow.po._id })));
         check('finance gate: the invoice\u2019s saved file is attached, with the PO', !!portalMail?.outAttachments.some((a) => a.key === 'drive:saved-invoice-file' && a.name === 'PORTAL-1.pdf') && portalMail.outAttachments.some((a) => a.key.startsWith('pdf:po:')), portalMail?.outAttachments.map((a) => a.key));
+        // Phase 113: the attachments are for reference; the work is done in the portal, with a direct link to the PO
+        check('finance email: attachments for reference only, verification in the portal, a "Review in Portal" link to the PO', (portalMail?.bodyText ?? '').includes('The attached documents are for reference only.') && (portalMail?.bodyText ?? '').includes('3-way match and payment release in the Pulse Save portal') && (portalMail?.bodyText ?? '').includes(`Review in Portal: `) && (portalMail?.bodyText ?? '').includes(`/purchase-orders?focus=${portalFlow.po._id}`), portalMail?.bodyText);
+        const portalCard = (await call('GET', `/requisitions/${portalFlow.pr._id}/journey`, t.procurement)).body;
+        check('documents badge: a portal GRN and invoice (nothing emailed) count, with the PO itself: 3/3', portalCard.documents?.po === 1 && portalCard.documents.grn >= 1 && portalCard.documents.invoice >= 1, portalCard.documents);
+        const { GoodsReceipt } = await import('../src/models/GoodsReceipt');
+        await GoodsReceipt.updateOne({ purchaseOrder: portalFlow.po._id }, { $push: { files: { driveFileId: 'signed-grn-file', name: 'signed-grn.pdf', mimeType: 'application/pdf', size: 1024 } } });
+        const portalDocs = (await call('GET', `/mail/documents?po=${portalFlow.po._id}`, t.finance)).body;
+        check('documents modal: lists the portal GRN’s attached files, for /grn/:id/files/:fileId', portalDocs?.portal?.grnFiles?.[0]?.files?.[0]?.name === 'signed-grn.pdf' && !!portalDocs.portal.grnFiles[0].grnId && !('driveFileId' in portalDocs.portal.grnFiles[0].files[0]), portalDocs?.portal?.grnFiles);
         check('finance gate: the subject and the three lines', /^PO-\d{4}-\d{5}: .+ — Ready for 3-way match \(Finance\) \| Pulse Save$/.test(portalMail?.subject ?? '') && /Why: .+\nAction needed: .+\nWhat happens next: .+/.test(portalMail?.bodyText ?? ''), portalMail?.subject);
         const otherRow = ((await call('GET', '/purchase-orders', t.vendor1)).body as any[]).find((p) => p._id === String(flow.po._id));
         check('invoice by email: a PO with no emailed invoice shows nothing', !!otherRow && !otherRow.invoiceEmailAt, otherRow?.invoiceEmailAt);

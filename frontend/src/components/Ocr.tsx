@@ -33,12 +33,12 @@ export function useOcrAutofill() {
   }, []);
 
   /** Reads a newly chosen file (the same file again is not re-read). Any failure just leaves the form as it is. */
-  const scan = useCallback(async (file: File | undefined): Promise<OcrResult | null> => {
+  const scan = useCallback(async (file: File | undefined, ctx?: { expect?: 'GRN'; po?: string }): Promise<OcrResult | null> => {
     if (!file || file === lastFile.current) return null;
     lastFile.current = file;
     setState({ scanning: true, result: null, error: null });
     try {
-      const result = await ocrApi.scan(file);
+      const result = await ocrApi.scan(file, ctx);
       setState({ scanning: false, result, error: null });
       return result;
     } catch (err) {

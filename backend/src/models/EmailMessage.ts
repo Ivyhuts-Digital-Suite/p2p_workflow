@@ -42,6 +42,8 @@ export interface IOcrSummary {
   vendorName?: string | null;
   grandTotal?: number | null;
   documentDate?: string | null;
+  /** The lines' quantities as read (a GRN's, for recording it without reading it again) */
+  lines?: { name: string; quantity: number; confidence: 'high' | 'medium' | 'low' }[];
   filename: string;
   at: Date;
 }
@@ -276,6 +278,7 @@ const emailMessageSchema = new Schema<IEmailMessage>(
           vendorName: String,
           grandTotal: Number,
           documentDate: String,
+          lines: { type: [{ _id: false, name: String, quantity: Number, confidence: String }], default: undefined },
           filename: String,
           at: Date,
         },

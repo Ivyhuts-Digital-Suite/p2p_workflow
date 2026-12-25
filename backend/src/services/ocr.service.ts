@@ -86,6 +86,37 @@ const SCHEMA = {
   required: ['documentType', 'documentNumber', 'referenceIds', 'vendorName', 'documentDate', 'lineItems', 'subtotal', 'tax', 'grandTotal'],
 };
 
+/**
+ * The schema for one kind of document: a GRN or challan prints quantities, usually no prices, so only the name and
+ * quantity are required on its lines (rate, tax and amount stay null rather than being invented, and no row is dropped).
+ */
+export function schemaFor(expectedType?: string) {
+  if (expectedType !== 'GRN') return SCHEMA;
+  const lines = SCHEMA.properties.lineItems;
+  return { ...SCHEMA, properties: { ...SCHEMA.properties, lineItems: { ...lines, items: { ...lines.items, required: ['name', 'quantity'] } } } };
+}
+
+/** What the record leads us to expect, to help match the lines; what is printed always wins */
+export interface OcrContext {
+  expectedType?: string;
+  poNumber?: string;
+  items?: string[];
+}
+
+/** The user message: the expected PO and items, when known, with the rule that the printed text is reported */
+export function contextText(c?: OcrContext): string {
+  if (!c || (!c.expectedType && !c.poNumber && !c.items?.length)) return 'Read this document.';
+  return [
+    'Read this document.',
+    c.expectedType && `Expected document type: ${c.expectedType}${c.expectedType === 'GRN' ? ' (list every received row with its quantity; rate, tax and amount may be absent: give null, never guess)' : ''}.`,
+    c.poNumber && `Expected purchase order: ${c.poNumber}.`,
+    c.items?.length && `Expected items: ${c.items.slice(0, 30).map((i) => i.slice(0, 80)).join('; ')}.`,
+    'Report only what is actually printed: where a number or name differs from what is expected, give the printed one, with its true confidence.',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
 // ---- Checking Gemini's answer --------------------------------------------------------------------------------
 
 const CONFIDENCES: OcrConfidence[] = ['high', 'medium', 'low'];
@@ -214,19 +245,19 @@ export function sanitiseOcr(input: unknown): OcrResult {
 export interface OcrClient {
   isConfigured(): boolean;
   /** Gemini's raw JSON answer, checked by sanitiseOcr before use */
-  read(data: Buffer, mimeType: string, timeoutMs: number): Promise<unknown>;
+  read(data: Buffer, mimeType: string, timeoutMs: number, context?: OcrContext): Promise<unknown>;
 }
 
 const geminiOcr: OcrClient = {
   isConfigured: () => !!env.geminiApiKey,
-  async read(data, mimeType, timeoutMs) {
+  async read(data, mimeType, timeoutMs, context) {
     try {
       const { data: answer } = await axios.post<{ candidates?: { content?: { parts?: { text?: string }[] } }[] }>(
         `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(env.geminiModel)}:generateContent`,
         {
           systemInstruction: { parts: [{ text: PROMPT }] },
-          contents: [{ role: 'user', parts: [{ inlineData: { mimeType, data: data.toString('base64') } }, { text: 'Read this document.' }] }],
-          generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: SCHEMA },
+          contents: [{ role: 'user', parts: [{ inlineData: { mimeType, data: data.toString('base64') } }, { text: contextText(context) }] }],
+          generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schemaFor(context?.expectedType) },
         },
         // The key goes in a header, so it never appears in a URL or an access log.
         { headers: { 'x-goog-api-key': env.geminiApiKey ?? '' }, timeout: timeoutMs, maxBodyLength: 12 * 1024 * 1024 },
@@ -248,8 +279,8 @@ export const setOcrClient = (replacement?: OcrClient) => {
 };
 
 /** Reads one document. Throws `ocr_…` errors (not configured, failed, timed out); the answer is always well-formed. */
-export async function readDocument(data: Buffer, mimeType: string, timeoutMs = 20_000): Promise<OcrResult> {
+export async function readDocument(data: Buffer, mimeType: string, timeoutMs = 20_000, context?: OcrContext): Promise<OcrResult> {
   if (!client.isConfigured()) throw new Error('ocr_not_configured');
   if (!OCR_MIME_TYPES.includes(mimeType)) throw new Error('ocr_unsupported');
-  return sanitiseOcr(await client.read(data, mimeType, timeoutMs));
+  return sanitiseOcr(await client.read(data, mimeType, timeoutMs, context));
 }

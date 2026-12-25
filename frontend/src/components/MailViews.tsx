@@ -1,3 +1,4 @@
+import { openStoredFile } from './Files';
 import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/client';
 import { mailApi } from '../api/services';
@@ -488,6 +489,18 @@ export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids
               {c.title} {docs[c.type].length > 0 || portalHas(c.type) ? '✓' : ''}
             </h4>
             {portalLine(c.type) && <p className="muted small">In the portal: {portalLine(c.type)}</p>}
+            {/* A portal GRN's own files (signed GRN, delivery challan), for Finance to open or download */}
+            {c.type === 'GRN' &&
+              docs.portal.grnFiles?.map((g) =>
+                g.files.map((f) => (
+                  <p key={f._id} className="small">
+                    <button type="button" className="btn btn-sm" onClick={() => void openStoredFile(`/grn/${g.grnId}/files/${f._id}`, f)} title="Open or download">
+                      ⬇ {f.name}
+                    </button>{' '}
+                    <span className="muted">{g.grnNumber}</span>
+                  </p>
+                )),
+              )}
             {docs[c.type].length ? (
               <ul className="doc-list">
                 {docs[c.type].map((d) => (

@@ -467,6 +467,8 @@ export interface EmailedFile {
   attachmentId: string;
   filename: string;
   mimeType: string;
+  /** A GRN's line quantities as OCR read them when it came in */
+  lines?: { name: string; quantity: number; confidence: OcrConfidence }[];
 }
 
 export interface PurchaseOrder {
@@ -769,7 +771,7 @@ export interface RecordDocuments {
   purchaseOrder: { id: string; poNumber: string; vendor: string; grandTotal: number; billable: number };
   /** Lines still open to invoice, for accepting an emailed invoice */
   lines: { id: string; title: string; open: number; uom: string; unitPrice: number; taxRate: number }[];
-  portal: { grns: string[]; invoices: { number: string; total: number; status: string; fromEmail: boolean }[] };
+  portal: { grns: string[]; grnFiles?: { grnId: string; grnNumber: string; files: StoredFile[] }[]; invoices: { number: string; total: number; status: string; fromEmail: boolean }[] };
   PO: RecordDocument[];
   GRN: RecordDocument[];
   INVOICE: RecordDocument[];

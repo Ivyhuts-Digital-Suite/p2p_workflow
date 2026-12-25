@@ -8,7 +8,7 @@ import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../componen
 import { ErrorBanner } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction } from '../../hooks/useApi';
-import type { EmailedFile, InvoiceToReceive, PurchaseOrder } from '../../types';
+import type { EmailedFile, InvoiceToReceive, OcrLine, PurchaseOrder } from '../../types';
 import { BATCH_TRACKED, ITEM_TYPE_LABELS, SERIAL_TRACKED } from '../../types';
 import { formatDate, productName } from '../../utils/format';
 
@@ -83,18 +83,20 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
   const setLine = (id: string, patch: Partial<LineInput>) => setLines((l) => ({ ...l, [id]: { ...lineFor(id), ...patch } }));
   const ocr = useOcrAutofill();
   /** The challan is read on choosing it: the quantities it shows fill the lines nobody has edited (all stay editable) */
-  const chooseDocs = async (files: File[]) => {
-    setGrnDocs(files);
-    const added = files.find((f) => !grnDocs.includes(f));
-    const r = await ocr.scan(added);
-    if (!r) return;
-    matchLines(goodsLines, (i) => productName(i), r.lineItems).forEach((l, n) => {
+  const fillQuantities = (read: OcrLine[]) =>
+    matchLines(goodsLines, (i) => productName(i), read).forEach((l, n) => {
       const id = goodsLines[n]._id;
       if (l) ocr.fill(`line:${id}:receivedQty`, l.quantity, (qty) => setLines((all) => {
         const cur = all[id] ?? EMPTY_LINE;
         return { ...all, [id]: { ...cur, receivedQty: qty, acceptedQty: cur.qualityStatus === 'PASSED' ? qty : Math.min(cur.acceptedQty, qty) } };
       }));
     });
+  const chooseDocs = async (files: File[]) => {
+    setGrnDocs(files);
+    const added = files.find((f) => !grnDocs.includes(f));
+    // Read as a GRN of this PO: its number and items help match the lines
+    const r = await ocr.scan(added, { expect: 'GRN', po: po._id });
+    if (r) fillQuantities(r.lineItems);
   };
   // The emailed GRN's file is read and attached (uploaded with the GRN once it is posted)
   const [emailFileError, setEmailFileError] = useState<string | null>(null);
@@ -104,11 +106,15 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
     filesApi
       .fetch(`/mail/${fromEmail.emailId}/attachments/${fromEmail.attachmentId}`)
       .then((blob) => {
-        if (live) void chooseDocs([new File([blob], fromEmail.filename, { type: fromEmail.mimeType })]);
+        // Attached as is: the quantities come from the read already on record, so the file is not read again
+        if (live) setGrnDocs([new File([blob], fromEmail.filename, { type: fromEmail.mimeType })]);
       })
       .catch(() => {
         if (live) setEmailFileError(`The emailed GRN (${fromEmail.filename}) could not be fetched: attach it below if needed.`);
       });
+    const none = { value: null, confidence: 'low' as const };
+    if (fromEmail.lines?.length)
+      fillQuantities(fromEmail.lines.map((l) => ({ name: { value: l.name, confidence: l.confidence }, quantity: { value: l.quantity, confidence: l.confidence }, hsn: none, rate: none, taxPercent: none, amount: none })));
     return () => {
       live = false;
     };

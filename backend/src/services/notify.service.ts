@@ -672,12 +672,12 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
       files: pack.files,
       template: {
         heading: `${po.poNumber}: PO, GRN and invoice ready for your 3-way match`,
-        why: `The purchase order, goods receipt and invoice for "${title}" (${formatMoney(po.grandTotal)}) are all in Pulse Save. They are attached for reference.`,
-        todo: '3-way match and approval cannot be completed by replying APPROVE/REJECT to this email. Please review and verify on the platform.',
+        why: `The purchase order, goods receipt and invoice for "${title}" (${formatMoney(po.grandTotal)}) are all in Pulse Save. The attached documents are for reference only.`,
+        todo: 'Complete the verification, 3-way match and payment release in the Pulse Save portal: they cannot be done by replying to this email (APPROVE/REJECT replies are not applied here).',
         next: 'Once you verify the match, the invoice moves on to booking and payment.',
         lines: [`Purchase order: ${po.poNumber} · ${formatMoney(po.grandTotal)}`, ...pack.lines],
-        path: `/invoices`,
-        button: 'Review on Portal',
+        path: `/purchase-orders?focus=${po._id}`,
+        button: 'Review in Portal',
       },
     });
   }
