@@ -119,6 +119,8 @@ export interface OcrResult {
   subtotal: OcrField<number | null>;
   tax: OcrField<number | null>;
   grandTotal: OcrField<number | null>;
+  /** Boxes or cartons printed on the document */
+  boxes?: OcrField<number | null>;
 }
 
 export interface JourneyStep {
@@ -469,6 +471,8 @@ export interface EmailedFile {
   mimeType: string;
   /** A GRN's line quantities as OCR read them when it came in */
   lines?: { name: string; quantity: number; confidence: OcrConfidence }[];
+  /** Boxes or cartons printed on it */
+  boxes?: number;
 }
 
 export interface PurchaseOrder {

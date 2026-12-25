@@ -1254,3 +1254,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 STRICT SCOPE. (1) Keep showing where each task is pending. For Admin, every current Journey stage (HOD approval, Procurement RFQ/bidding, Store GRN / record quantities, Finance 3-way match / tax / payment) gets a "Do it myself" button that opens the exact screen where that step is done, at its record where the page supports it, with no backend or permission changes. (2) Apply the same compact, balanced padding and single-row button layout across all roles and portals: Journey cards, the Finance group box, dashboard cards and action rows; remove leftover min-height and uneven gaps. CSS and layout only.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 115: Preview in Receive Goods; OCR boxes; hide "Email instead?" once filed by email
+
+STRICT SCOPE. (1) In the Receive Goods / Create GRN form, each attached document (the emailed GRN or a newly chosen file) gets a Preview button that opens it in a new tab before saving. (2) OCR reads the boxes or cartons printed on a GRN, both when an emailed GRN is filed and on manual upload, and pre-fills the form's box fields; both stay editable. (3) Hide the "Email instead?" banner on Receive Goods and the other forms once a verified email document for that step is filed on the PO.
+
+Run typecheck, build and e2e, and commit and push to `main`.

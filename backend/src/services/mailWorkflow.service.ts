@@ -443,6 +443,7 @@ export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: 
       vendorName: result.vendorName.value,
       grandTotal: result.grandTotal.value,
       documentDate: result.documentDate.value,
+      boxes: result.boxes.confidence !== 'low' ? result.boxes.value : null,
       lines: result.lineItems.filter((l) => l.quantity.value !== null).slice(0, 100).map((l) => ({ name: l.name.value, quantity: l.quantity.value, confidence: l.quantity.confidence })),
       filename: file.filename,
       at: new Date(),

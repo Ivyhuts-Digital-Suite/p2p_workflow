@@ -2456,7 +2456,7 @@ async function main() {
           let calls = 0;
           let seen: any;
           const storedFlow = await acceptedPo('Stored qty gloves', 'GOODS', 5, 20);
-          setOcrClient({ isConfigured: () => true, read: async (_d: Buffer, _m: string, _t: number, ctx?: any) => { if (ctx?.poNumber === storedFlow.po.poNumber) { calls += 1; seen = ctx; } return { documentType: { value: 'GRN', confidence: 'high' }, referenceIds: [{ value: storedFlow.po.poNumber, confidence: 'high' }], lineItems: [{ name: { value: 'Stored qty gloves', confidence: 'high' }, quantity: { value: '3', confidence: 'high' } }] }; } });
+          setOcrClient({ isConfigured: () => true, read: async (_d: Buffer, _m: string, _t: number, ctx?: any) => { if (ctx?.poNumber === storedFlow.po.poNumber) { calls += 1; seen = ctx; } return { documentType: { value: 'GRN', confidence: 'high' }, referenceIds: [{ value: storedFlow.po.poNumber, confidence: 'high' }], lineItems: [{ name: { value: 'Stored qty gloves', confidence: 'high' }, quantity: { value: '3', confidence: 'high' } }], boxes: { value: '4', confidence: 'high' } }; } });
           resetOcrRateLimit();
           const storedMail = deliver({ from: 'Store <store@p2p.local>', subject: storedFlow.po.poNumber, body: 'Attached.', verified: true, attachments: [{ filename: 'GRN scan.png', mimeType: 'image/png', size: 3000 }] });
           await sync();
@@ -2466,6 +2466,13 @@ async function main() {
           check('emailed GRN: read once on filing, as a GRN of its PO, and its line quantities kept', storedMsg?.document?.type === 'GRN' && calls === 1 && seen?.expectedType === 'GRN' && seen?.poNumber === storedFlow.po.poNumber && storedMsg?.ocr?.lines?.[0]?.quantity === 3 && storedMsg.ocr.lines[0].name === 'Stored qty gloves', { calls, seen, lines: storedMsg?.ocr?.lines });
           const storedRow = ((await call('GET', '/purchase-orders', t.store)).body as any[]).find((p: any) => p._id === String(storedFlow.po._id));
           check('emailed GRN: the PO list hands the Store those quantities, so the form fills without reading the file again', storedRow?.grnEmail?.lines?.[0]?.quantity === 3, storedRow?.grnEmail);
+          // Phase 115: the boxes printed on it are read and kept too, for the form's box fields; a fraction is not trusted
+          const { sanitiseOcr } = await import('../src/services/ocr.service');
+          check('ocr boxes: the boxes printed on the emailed GRN are kept and handed to the form; a non-whole count is dropped', storedMsg?.ocr?.boxes === 4 && storedRow?.grnEmail?.boxes === 4 && sanitiseOcr({ boxes: { value: '2.5', confidence: 'high' } }).boxes.value === null, { boxes: storedMsg?.ocr?.boxes, row: storedRow?.grnEmail?.boxes });
+          // Phase 115: "Email instead?" is not offered once the GRN is filed from a verified email
+          const guideFiled = await call('GET', `/purchase-orders/${storedFlow.po._id}/email-guide?kind=grn`, t.store);
+          const guideFresh = await call('GET', `/purchase-orders/${storedFlow.po._id}/email-guide?kind=invoice`, t.vendor1);
+          check('email instead: the guide says the GRN is already filed from email (banner hidden), not the invoice', guideFiled.body?.filed === true && guideFresh.body?.filed === false, { grn: guideFiled.body?.filed, invoice: guideFresh.body?.filed, status: guideFresh.status });
           // Partial delivery: after a portal GRN for part of it, a newer emailed GRN for the rest is offered again; the old one is not
           const partGrn = await call('POST', '/grn', t.store, grnFor(storedFlow.po, { receivedQty: 3, acceptedQty: 3, shortageReason: 'Balance to follow' }));
           check('partial delivery: the first 3 of 5 are recorded in the portal', partGrn.status === 201, partGrn.body);

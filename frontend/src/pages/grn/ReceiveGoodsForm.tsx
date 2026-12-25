@@ -96,7 +96,21 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
     const added = files.find((f) => !grnDocs.includes(f));
     // Read as a GRN of this PO: its number and items help match the lines
     const r = await ocr.scan(added, { expect: 'GRN', po: po._id });
-    if (r) fillQuantities(r.lineItems);
+    if (r) {
+      fillQuantities(r.lineItems);
+      fillBoxes(r.boxes);
+    }
+  };
+  /** Boxes printed on the GRN or challan: the count received, and the paperwork's when the invoice gave none (both editable) */
+  const fillBoxes = (boxes?: OcrLine['quantity']) => {
+    ocr.fill('boxesCounted', boxes, setBoxesCounted);
+    if (!invoice.boxesOnPaperwork) ocr.fill('boxesExpected', boxes, setBoxesExpected);
+  };
+  /** Opens a chosen or emailed file in a new tab, to check it before saving */
+  const previewFile = (file: File) => {
+    const url = URL.createObjectURL(file);
+    window.open(url, '_blank', 'noopener');
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   };
   // The emailed GRN's file is read and attached (uploaded with the GRN once it is posted)
   const [emailFileError, setEmailFileError] = useState<string | null>(null);
@@ -113,6 +127,7 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
         if (live) setEmailFileError(`The emailed GRN (${fromEmail.filename}) could not be fetched: attach it below if needed.`);
       });
     const none = { value: null, confidence: 'low' as const };
+    if (typeof fromEmail.boxes === 'number') fillBoxes({ value: fromEmail.boxes, confidence: 'medium' });
     if (fromEmail.lines?.length)
       fillQuantities(fromEmail.lines.map((l) => ({ name: { value: l.name, confidence: l.confidence }, quantity: { value: l.quantity, confidence: l.confidence }, hsn: none, rate: none, taxPercent: none, amount: none })));
     return () => {
@@ -337,6 +352,14 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
         <FilePicker files={grnDocs} onChange={(f) => void chooseDocs(f)} multiple disabled={action.busy} label="Choose files" />
         <OcrStatus ocr={ocr} />
         {fromEmail && !emailFileError && <span className="muted small">From the emailed GRN: {fromEmail.filename}</span>}
+        {grnDocs.map((f) => (
+          <span key={`${f.name}-${f.size}`} className="small">
+            <button type="button" className="btn btn-sm" onClick={() => previewFile(f)} title="Open it in a new tab to check before saving">
+              Preview
+            </button>{' '}
+            <span className="muted">{f.name}</span>
+          </span>
+        ))}
         {emailFileError && <span className="alert alert-error">{emailFileError}</span>}
       </label>
       {photos.length > 0 && (

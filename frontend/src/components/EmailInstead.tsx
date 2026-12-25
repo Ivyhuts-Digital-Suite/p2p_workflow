@@ -26,7 +26,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
  * only when the mailbox is connected and the role may send that document; otherwise nothing is shown.
  */
 export function EmailInstead({ poId, kind }: { poId?: string; kind: Kind }) {
-  const [guide, setGuide] = useState<{ to: string[]; cc: string | null; subject: string } | null>(null);
+  const [guide, setGuide] = useState<{ to: string[]; cc: string | null; subject: string; filed?: boolean } | null>(null);
   useEffect(() => {
     setGuide(null);
     if (!poId) return;
@@ -36,7 +36,8 @@ export function EmailInstead({ poId, kind }: { poId?: string; kind: Kind }) {
       live = false;
     };
   }, [poId, kind]);
-  if (!guide?.cc || !guide.to.length) return null;
+  // Hidden once that document is already filed from a verified email
+  if (!guide?.cc || !guide.to.length || guide.filed) return null;
   return (
     <div className="email-hint" role="note">
       <strong>Email instead?</strong> Send {WHAT[kind]} with the file attached:

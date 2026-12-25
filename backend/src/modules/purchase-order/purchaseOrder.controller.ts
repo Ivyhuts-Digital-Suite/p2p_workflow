@@ -120,7 +120,7 @@ function invoiceView(invoice: InvoiceLines) {
   };
 }
 
-type EmailedFile = { emailId: string; attachmentId: string; filename: string; mimeType: string; lines?: { name: string; quantity: number; confidence: string }[] };
+type EmailedFile = { emailId: string; attachmentId: string; filename: string; mimeType: string; lines?: { name: string; quantity: number; confidence: string }[]; boxes?: number };
 const DOC_MIME = /^(application\/pdf|image\/)/i;
 /**
  * Per PO, the newest GRN and invoice emailed in (an incoming email filed as that document) with its first PDF or image
@@ -133,7 +133,7 @@ async function emailedDocumentsByPo(pos: PurchaseOrderDocument[]) {
   const invoice = new Map<string, EmailedFile>();
   if (!poIds.length) return { grn, invoice };
   const [rows, recorded] = await Promise.all([
-    EmailMessage.find({ direction: 'IN', 'document.type': { $in: ['GRN', 'INVOICE'] }, 'document.purchaseOrder': { $in: poIds } }).select('document attachments ocr.lines').sort({ 'document.at': -1 }).limit(500),
+    EmailMessage.find({ direction: 'IN', 'document.type': { $in: ['GRN', 'INVOICE'] }, 'document.purchaseOrder': { $in: poIds } }).select('document attachments ocr.lines ocr.boxes').sort({ 'document.at': -1 }).limit(500),
     GoodsReceipt.aggregate<{ _id: Types.ObjectId; last: Date }>([{ $match: { purchaseOrder: { $in: poIds } } }, { $group: { _id: '$purchaseOrder', last: { $max: '$createdAt' } } }]),
   ]);
   const lastGrn = new Map(recorded.map((r) => [String(r._id), r.last]));
@@ -144,7 +144,7 @@ async function emailedDocumentsByPo(pos: PurchaseOrderDocument[]) {
     if (!file) continue;
     const view = { emailId: m.id as string, attachmentId: file._id.toString(), filename: file.filename, mimeType: file.mimeType };
     const last = lastGrn.get(id);
-    if (m.document!.type === 'GRN' && toReceive.has(id) && (!last || m.document!.at > last) && !grn.has(id)) grn.set(id, { ...view, ...(m.ocr?.lines?.length && { lines: m.ocr.lines }) });
+    if (m.document!.type === 'GRN' && toReceive.has(id) && (!last || m.document!.at > last) && !grn.has(id)) grn.set(id, { ...view, ...(m.ocr?.lines?.length && { lines: m.ocr.lines }), ...(typeof m.ocr?.boxes === 'number' && { boxes: m.ocr.boxes }) });
     if (m.document!.type === 'INVOICE' && !invoice.has(id)) invoice.set(id, view);
   }
   return { grn, invoice };
@@ -447,7 +447,9 @@ export const getEmailGuide = asyncHandler(async (req, res) => {
   if (!GUIDE_ROLES[kind]) throw ApiError.badRequest('kind must be po, grn or invoice');
   if (!GUIDE_ROLES[kind].includes(user.role)) throw ApiError.forbidden('This guide is not for your role');
   const po = await loadPo(req.params.id, user);
-  res.json(await emailGuide(kind, po));
+  // Already filed from a verified email: the form need not suggest emailing it
+  const filed = !!(await EmailMessage.exists({ direction: 'IN', senderVerified: true, 'document.purchaseOrder': po._id, 'document.type': kind.toUpperCase() }));
+  res.json({ ...(await emailGuide(kind, po)), filed });
 });
 
 /** The PO's buyer, or Admin, reminds the Store to receive the goods once the invoice is in and no GRN has come */
