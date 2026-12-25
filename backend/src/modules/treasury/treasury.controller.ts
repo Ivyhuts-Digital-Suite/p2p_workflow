@@ -20,10 +20,13 @@ import { asyncHandler } from '../../utils/asyncHandler';
 import { round2 } from '../../utils/money';
 import { oid } from '../../utils/objectId';
 import { nextDocNumber } from '../../utils/sequence';
+import { storedFileView } from '../../models/storedFile';
+import { DRIVE_SUBFOLDERS, sendStoredFile, storeUpload } from '../../services/fileUpload.service';
 
 const paymentPopulate = [
   { path: 'vendor', select: 'companyName vendorCode contactPerson' },
-  { path: 'invoice', select: 'invoiceNumber internalRef dueDate subtotal gstAmount total items.description' },
+  // With the PO's RFQ title: a line named only by a code (e.g. "1226") is shown with what was bought
+  { path: 'invoice', select: 'invoiceNumber internalRef dueDate subtotal gstAmount total items.description items.title purchaseOrder', populate: { path: 'purchaseOrder', select: 'poNumber rfq', populate: { path: 'rfq', select: 'title' } } },
   { path: 'verifiedBy', select: 'name' },
 ];
 
@@ -33,7 +36,7 @@ export const treasuryQueue = asyncHandler(async (req, res) => {
   const [awaitingTax, awaitingApproval, awaitingRelease, processing, failed, exceptions, escalations, ratifications] = await Promise.all([
     Invoice.find({ status: INVOICE_STATUS.BOOKED })
       .populate('vendor', 'companyName vendorCode gstin pan tdsSection contactPerson')
-      .populate('purchaseOrder', 'poNumber')
+      .populate({ path: 'purchaseOrder', select: 'poNumber rfq', populate: { path: 'rfq', select: 'title' } })
       .sort({ dueDate: 1, createdAt: 1 }),
     Payment.find({ status: PAYMENT_STATUS.PENDING_APPROVAL }).populate(paymentPopulate).sort({ createdAt: 1 }),
     Payment.find({ status: PAYMENT_STATUS.PENDING_RELEASE }).populate(paymentPopulate).sort({ createdAt: 1 }),
@@ -41,7 +44,7 @@ export const treasuryQueue = asyncHandler(async (req, res) => {
     Payment.find({ status: PAYMENT_STATUS.FAILED }).populate(paymentPopulate).sort({ updatedAt: -1 }),
     Invoice.find({ status: INVOICE_STATUS.EXCEPTION })
       .populate('vendor', 'companyName contactPerson')
-      .populate('purchaseOrder', 'poNumber')
+      .populate({ path: 'purchaseOrder', select: 'poNumber rfq', populate: { path: 'rfq', select: 'title' } })
       .sort({ createdAt: 1 }),
     RFQ.find({ 'budgetEscalation.status': ESCALATION_STATUS.PENDING })
       .select('rfqNumber title department budgetEscalation')
@@ -313,4 +316,20 @@ export const myPaymentApprovals = asyncHandler(async (req, res) => {
       return step?.role === user.role && (user.role !== ROLES.HOD || p.department?.toString() === user.department);
     }),
   );
+});
+
+/** Finance attaches payment proof (UTR slip, bank advice) to a payment, to send with the vendor's release email */
+export const uploadPaymentFile = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const payment = await Payment.findById(req.params.id).select('paymentRef files');
+  if (!payment) throw ApiError.notFound('Payment');
+  const file = await storeUpload(req, DRIVE_SUBFOLDERS.poGrnInvoices, user.id, payment.paymentRef);
+  await Payment.updateOne({ _id: payment._id }, { $push: { files: file } });
+  res.status(201).json({ files: [...(payment.files ?? []), file].map(storedFileView) });
+});
+
+export const downloadPaymentFile = asyncHandler(async (req, res) => {
+  const payment = await Payment.findById(req.params.id).select('files');
+  if (!payment) throw ApiError.notFound('Payment');
+  await sendStoredFile(res, payment.files ?? [], req.params.fileId);
 });

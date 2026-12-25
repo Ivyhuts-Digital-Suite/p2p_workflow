@@ -1,4 +1,4 @@
-import { openStoredFile } from './Files';
+import { openPreview } from './DocumentPreview';
 import { useEffect, useState } from 'react';
 import { errorMessage } from '../api/client';
 import { mailApi } from '../api/services';
@@ -58,6 +58,12 @@ export async function downloadAttachment(messageId: string, attachment: { id: st
   } catch (err) {
     toast(`Download failed: ${errorMessage(err)}`, 'info');
   }
+}
+
+/** An email's previewable attachments in the in-app preview, opened at one of them */
+function openMailFiles(messageId: string, attachments: { id: string; filename: string; mimeType: string }[], at: string) {
+  const shown = attachments.filter((a) => canPreview(a.mimeType));
+  openPreview(shown.map((a) => ({ name: a.filename, mimeType: a.mimeType, path: `/mail/${messageId}/attachments/${a.id}` })), shown.findIndex((a) => a.id === at));
 }
 
 /** Types the browser may show itself: images and PDFs. Anything else (Word, Excel, archives…) is only ever downloaded. */
@@ -166,7 +172,7 @@ export function MessageBody({ message, children }: { message: MailMessage; child
                 ⬇ {a.filename}
               </button>
               {canPreview(a.mimeType) && (
-                <button type="button" className="btn btn-sm btn-ghost" onClick={() => void previewAttachment(message.id, a)}>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => openMailFiles(message.id, message.attachments, a.id)}>
                   Preview
                 </button>
               )}
@@ -408,7 +414,7 @@ function DocumentCard({ doc, docs, onReviewed, open, onToggle }: { doc: RecordDo
       {doc.ocr && <span className="muted small">Read by OCR: {ocrLine(doc.ocr)}</span>}
       {doc.attachments.map((a) => (
         <span key={a.id} className="doc-file">
-          <button type="button" className="btn btn-sm" onClick={() => void (canPreview(a.mimeType) ? previewAttachment(doc.id, a) : downloadAttachment(doc.id, a))}>
+          <button type="button" className="btn btn-sm" onClick={() => void (canPreview(a.mimeType) ? openMailFiles(doc.id, doc.attachments, a.id) : downloadAttachment(doc.id, a))}>
             {canPreview(a.mimeType) ? '👁' : '⬇'} {a.filename}
           </button>
           {/* A previewable file can also be saved straight away */}
@@ -494,7 +500,7 @@ export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids
               docs.portal.grnFiles?.map((g) =>
                 g.files.map((f) => (
                   <p key={f._id} className="small">
-                    <button type="button" className="btn btn-sm" onClick={() => void openStoredFile(`/grn/${g.grnId}/files/${f._id}`, f)} title="Open or download">
+                    <button type="button" className="btn btn-sm" onClick={() => openPreview(docs.portal.grnFiles!.flatMap((x) => x.files.map((y) => ({ name: y.name, mimeType: y.mimeType, path: `/grn/${x.grnId}/files/${y._id}` }))), docs.portal.grnFiles!.flatMap((x) => x.files).findIndex((y) => y._id === f._id))} title="Preview">
                       ⬇ {f.name}
                     </button>{' '}
                     <span className="muted">{g.grnNumber}</span>

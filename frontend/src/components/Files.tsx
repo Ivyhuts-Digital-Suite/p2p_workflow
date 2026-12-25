@@ -1,3 +1,4 @@
+import { openPreview } from './DocumentPreview';
 import { useRef, useState } from 'react';
 import { errorMessage } from '../api/client';
 import { filesApi } from '../api/services';
@@ -100,7 +101,7 @@ export function FileLinks({ files, basePath }: { files?: StoredFile[]; basePath:
   return (
     <span className="file-links">
       {files.map((f) => (
-        <button key={f._id} type="button" className="btn btn-sm btn-ghost" title={`${f.name} · ${fileSize(f.size)}`} onClick={() => void openStoredFile(`${basePath}/${f._id}`, f)}>
+        <button key={f._id} type="button" className="btn btn-sm btn-ghost" title={`${f.name} · ${fileSize(f.size)}`} onClick={() => openPreview(files.map((x) => ({ name: x.name, mimeType: x.mimeType, path: `${basePath}/${x._id}` })), files.indexOf(f))}>
           📄 {f.name}
         </button>
       ))}

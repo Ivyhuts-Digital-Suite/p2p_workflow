@@ -9,7 +9,14 @@ import { useAction, useApi } from '../../hooks/useApi';
 import type { Payment } from '../../types';
 import { formatDate, formatDateTime, formatMoney, productName } from '../../utils/format';
 
-const itemsOf = (p: Payment) => p.invoice?.items?.map(productName).join(', ') || '-';
+/** A line named only by a code (e.g. "1226") reads as what was bought, from its PO's RFQ title: "keyBoards (1226)" */
+const itemNames = (items: { title?: string; description: string }[] | undefined, title?: string) =>
+  (items ?? []).map((i) => {
+    const name = productName(i);
+    return title && !/[a-z]/i.test(name) ? `${title} (${name})` : name;
+  }).join(', ');
+const rfqTitle = (record: unknown) => (record as { purchaseOrder?: { rfq?: { title?: string } } } | undefined)?.purchaseOrder?.rfq?.title;
+const itemsOf = (p: Payment) => itemNames(p.invoice?.items, rfqTitle(p.invoice)) || '-';
 const OVERRIDABLE = ['PRICE_VARIANCE', 'TAX_RATE_MISMATCH', 'TOTAL_MISMATCH'];
 
 export function TreasuryPage() {
@@ -69,7 +76,7 @@ export function TreasuryPage() {
                     </td>
                     <td>{inv.vendor?.companyName}</td>
                     <td className="mono">{inv.purchaseOrder?.poNumber}</td>
-                    <td>{inv.items.map(productName).join(', ')}</td>
+                    <td>{itemNames(inv.items, rfqTitle(inv))}</td>
                     <td className="num">
                       <PriceBreakdown compact actual={inv.subtotal} tax={inv.gstAmount} total={inv.total} />
                     </td>
@@ -182,7 +189,7 @@ export function TreasuryPage() {
                       {pr.department?.code} · {pr.requester?.name}
                     </div>
                   </td>
-                  <td>{pr.items.map(productName).join(', ')}</td>
+                  <td>{itemNames(pr.items, pr.title)}</td>
                   <td>{pr.emergencyReason}</td>
                   <td className="mono">{pr.purchaseOrder?.poNumber ?? '-'}</td>
                   <td className="num">
@@ -242,7 +249,7 @@ export function TreasuryPage() {
                     )}
                   </td>
                   <td>{inv.vendor?.companyName}</td>
-                  <td>{inv.items.map(productName).join(', ')}</td>
+                  <td>{itemNames(inv.items, rfqTitle(inv))}</td>
                   <td className="mono small">
                     {inv.vendor?.gstin ?? '-'}
                     <br />
@@ -324,7 +331,7 @@ export function TreasuryPage() {
                           disabled={action.busy || locked}
                           onClick={async () => {
                             if (!user) return;
-                            const files = await confirmVendorEmail({ kind: 'payment', id: p._id, title: `Release ${p.paymentRef} and email the vendor`, confirmLabel: 'Release & Email Vendor', user, status: email });
+                            const files = await confirmVendorEmail({ kind: 'payment', id: p._id, title: `Release ${p.paymentRef} and email the vendor`, confirmLabel: 'Release & Email Vendor', receiptUpload: `/treasury/payments/${p._id}/files`, user, status: email });
                             if (files) await action.run(() => treasuryApi.release(p._id, modeFor(p._id), files), `${p.paymentRef} sent to the bank`);
                           }}
                         >

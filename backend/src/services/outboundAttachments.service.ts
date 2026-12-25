@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import { EmailMessage, IOutAttachment } from '../models/EmailMessage';
 import { GoodsReceipt } from '../models/GoodsReceipt';
+import { Payment } from '../models/Payment';
 import { ApiError } from '../utils/ApiError';
 import { MAX_DRIVE_ATTACHMENT, readDriveFile } from './driveStorage.service';
 import { gateway } from './googleGateway.service';
@@ -117,6 +118,12 @@ export async function resolveAttachments(keys: string[], ctx: AttachContext): Pr
           const size = grn.photos.reduce((n, p) => n + dataUrlSize(p), 0) + grn.photoFiles.reduce((n, f) => n + (f.size ?? 0), 0);
           add({ key: `grn:${grn._id}`, name: `${grn.grnNumber} photos (${count})`, mimeType: 'image/jpeg', size });
         }
+      } else if (key.startsWith('payfile:') && ctx.invoice) {
+        // Payment proof Finance attached to this invoice's payment (sent as its Drive file)
+        const [, paymentId, fileId] = key.split(':');
+        const payment = await Payment.findOne({ _id: paymentId, invoice: ctx.invoice }).select('files');
+        const f = payment?.files?.find((x) => x._id.equals(fileId));
+        if (f && f.size <= MAX_DRIVE_ATTACHMENT) add({ key: `drive:${f.driveFileId}`, name: f.name, mimeType: f.mimeType, size: f.size });
       } else if (key.startsWith('mail:')) {
         const [, messageId, attachmentId] = key.split(':');
         const or = ownMail(ctx);

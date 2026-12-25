@@ -3,6 +3,7 @@ import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { toast } from '../../components/overlays';
 import { FilePicker, uploadFiles } from '../../components/Files';
 import { OcrStatus, matchLines, useOcrAutofill } from '../../components/Ocr';
+import { openPreview } from '../../components/DocumentPreview';
 import { filesApi, grnApi } from '../../api/services';
 import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
@@ -106,12 +107,8 @@ export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: {
     ocr.fill('boxesCounted', boxes, setBoxesCounted);
     if (!invoice.boxesOnPaperwork) ocr.fill('boxesExpected', boxes, setBoxesExpected);
   };
-  /** Opens a chosen or emailed file in a new tab, to check it before saving */
-  const previewFile = (file: File) => {
-    const url = URL.createObjectURL(file);
-    window.open(url, '_blank', 'noopener');
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  };
+  /** Shows a chosen or emailed file in the preview (Previous/Next through the others), to check it before saving */
+  const previewFile = (file: File) => openPreview(grnDocs.map((f) => ({ name: f.name, mimeType: f.type, file: f })), grnDocs.indexOf(file));
   // The emailed GRN's file is read and attached (uploaded with the GRN once it is posted)
   const [emailFileError, setEmailFileError] = useState<string | null>(null);
   useEffect(() => {

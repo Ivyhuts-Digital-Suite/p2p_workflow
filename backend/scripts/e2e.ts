@@ -2490,6 +2490,10 @@ async function main() {
           const restRow = ((await call('GET', '/purchase-orders', t.store)).body as any[]).find((p: any) => p._id === String(storedFlow.po._id));
           check('partial delivery: the recorded emailed GRN is not offered again, the later one for the rest is', !afterPart?.grnEmail && restRow?.grnEmail?.emailId === String((await saved(restMail))!._id), { after: afterPart?.grnEmail, rest: restRow?.grnEmail });
         }
+        // Phase 119: with a portal GRN but the emailed invoice not yet accepted by its buyer, Finance waits
+        const replyGrn = await call('POST', '/grn', t.store, grnFor(replyFlow.po, { receivedQty: 1, acceptedQty: 1 }));
+        await sleep(300);
+        check('finance gate: a portal GRN and an emailed invoice still under review are not ready for Finance, and Finance is not emailed', replyGrn.status === 201 && !(await PurchaseOrder.findById(replyFlow.po._id))?.documentReview?.readyAt && !(await EmailMessage.exists({ event: { $in: ['po.documents', 'invoice.received'] }, 'links.purchaseOrder': replyFlow.po._id })), replyGrn.status);
         // Already read, so the OCR backfill checks further on are not handed this test invoice
         await EmailMessage.updateOne({ _id: invFiled!._id }, { $set: { ocr: { documentType: 'INVOICE', confidence: 'low', referenceIds: [], filename: 'corrected.pdf', at: new Date() }, ocrAt: new Date() } });
         // Phase 104: Finance is not emailed the invoice while the GRN is missing; the invoice's saved file goes with the documents email
@@ -2830,6 +2834,16 @@ async function main() {
         const prFile = await send(`/requisitions/${prUp._id}/files`, t.requester, pdfBytes, 'application/pdf', 'Quotation (final).pdf');
         check('upload: the requester attaches a PDF to their PR, saved in Drive', prFile.status === 201 && prFile.body.files?.length === 1 && prFile.body.files[0].name === 'Quotation (final).pdf' && fake.files.size === filesBefore + 1, prFile.body);
         check('upload: the file goes in a subfolder of the app folder', fake.calls.savedFolderIds.length > 0);
+        // Phase 119: Finance attaches a payment receipt on release; it goes with the vendor's email as its own file
+        const receipt = await send(`/treasury/payments/${paymentId}/files`, t.finance, pdfBytes, 'application/pdf', 'UTR-123.pdf');
+        const receiptByStore = await send(`/treasury/payments/${paymentId}/files`, t.store, pdfBytes, 'application/pdf', 'UTR-x.pdf');
+        const { resolveAttachments } = await import('../src/services/outboundAttachments.service');
+        const { Payment } = await import('../src/models/Payment');
+        const paid = (await Payment.findById(paymentId).select('invoice'))!;
+        const receiptId = receipt.body.files?.at(-1)?._id;
+        const resolvedReceipt = await resolveAttachments([`payfile:${paymentId}:${receiptId}`], { invoice: paid.invoice });
+        const otherInvoice = await resolveAttachments([`payfile:${paymentId}:${receiptId}`], { invoice: new Types.ObjectId() });
+        check('payment receipt: Finance uploads it (Store may not), and it is attached to that payment’s email only', receipt.status === 201 && receipt.body.files?.at(-1)?.name === 'UTR-123.pdf' && receiptByStore.status === 403 && resolvedReceipt.length === 1 && resolvedReceipt[0].key.startsWith('drive:') && resolvedReceipt[0].name === 'UTR-123.pdf' && otherInvoice.length === 0, { status: receipt.status, resolvedReceipt });
         const prView = (await call('GET', `/requisitions/${prUp._id}`, t['hod.it'])).body;
         check('upload: the PR lists the file, without its Drive id', prView.files?.length === 1 && !('driveFileId' in prView.files[0]), prView.files);
         const fileId = prFile.body.files[0]._id;

@@ -2,6 +2,7 @@ import { HydratedDocument, Schema, Types, model } from 'mongoose';
 import { APPROVAL_STATUS, ApprovalStatus, PAYMENT_MODE, PAYMENT_STATUS, PaymentMode, PaymentStatus, enumValues } from '../constants/status';
 import { Role } from '../constants/roles';
 import { IBankDetails } from './Vendor';
+import { IStoredFile, storedFileSchema } from './storedFile';
 
 export interface IPaymentApproval {
   level: number;
@@ -14,6 +15,8 @@ export interface IPaymentApproval {
 
 export interface IPayment {
   paymentRef: string;
+  /** Payment proof Finance attached on release (UTR slip, bank advice), kept in Google Drive */
+  files?: IStoredFile[];
   invoice: Types.ObjectId;
   vendor: Types.ObjectId;
   /** The ordering department, for an HOD step in the approval chain */
@@ -51,6 +54,7 @@ export type PaymentDocument = HydratedDocument<IPayment>;
 const paymentSchema = new Schema<IPayment>(
   {
     paymentRef: { type: String, required: true, unique: true },
+    files: { type: [storedFileSchema], default: [] },
     invoice: { type: Schema.Types.ObjectId, ref: 'Invoice', required: true, unique: true },
     vendor: { type: Schema.Types.ObjectId, ref: 'Vendor', required: true, index: true },
     department: { type: Schema.Types.ObjectId, ref: 'Department' },

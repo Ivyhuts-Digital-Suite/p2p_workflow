@@ -508,7 +508,19 @@ input.ocr-low, select.ocr-low, textarea.ocr-low, .ocr-low { background: rgba(245
 .send-email-files legend { padding: 0 6px; color: var(--muted); font-weight: 600; }
 .send-email-file { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; cursor: pointer; font-weight: 400; }
 .send-email-file input[type='checkbox'] { width: auto; padding: 0; margin: 0; accent-color: var(--primary); }
-.send-email-file-name { overflow-wrap: break-word; }
+.send-email-file-name { overflow-wrap: anywhere; min-width: 0; }
+/* Right of each attachment row: its size, then Preview, kept together on the same line */
+.send-email-file-side { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; flex-shrink: 0; white-space: nowrap; }
+.send-email-receipt { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px dashed var(--border); }
+.send-email-receipt .send-email-file-side { justify-content: space-between; }
+/* In-app document preview: above every other dialog */
+.preview-layer { z-index: 70; }
+.preview-modal { max-width: min(960px, 96vw); width: 100%; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.preview-head, .preview-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.preview-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.preview-body { display: grid; place-items: center; min-height: 200px; max-height: 76vh; overflow: auto; background: var(--surface-sunken); border-radius: 8px; }
+.preview-image { max-width: 100%; max-height: 74vh; object-fit: contain; }
+.preview-frame { width: 100%; height: 74vh; border: 0; background: #fff; }
 .send-email-tag { margin-left: 8px; font-size: 11.5px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--gold-line); color: var(--muted); }
 .send-email-over { color: var(--danger); }
 .email-dialog-layer .modal-backdrop { z-index: 55; }

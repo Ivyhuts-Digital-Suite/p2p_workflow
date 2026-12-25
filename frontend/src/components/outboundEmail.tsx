@@ -4,7 +4,9 @@ import { mailApi } from '../api/services';
 import { useAuth } from '../context/AuthContext';
 import type { ComposeKind, ComposePreview, OutboundStatus, RecentSentEmail, Role, User } from '../types';
 import { Modal, toast } from './overlays';
-import { openStoredFile } from './Files';
+import { FilePicker } from './Files';
+import { openPreview } from './DocumentPreview';
+import { filesApi } from '../api/services';
 
 /**
  * Workflow email in the browser: whether actions send it (so buttons can say "& Email Vendor"), the send
@@ -64,6 +66,8 @@ interface DialogRequest {
   confirmLabel: string;
   /** Goods receipt only: the photos about to be uploaded with it */
   photos?: { count: number; bytes: number };
+  /** Payment release: where an optional payment receipt (UTR slip, bank advice) is uploaded before it is attached */
+  receiptUpload?: string;
   user: Pick<User, 'name' | 'role'>;
   status: OutboundStatus;
   resolve: (keys: string[] | null) => void;
@@ -115,6 +119,8 @@ function SendDialog({ request: current }: { request: DialogRequest }) {
   const [preview, setPreview] = useState<ComposePreview | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const [receipts, setReceipts] = useState<File[]>([]);
+  const [uploading, setUploading] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -139,7 +145,32 @@ function SendDialog({ request: current }: { request: DialogRequest }) {
   };
 
   const sizeOf = (key: string, size: number) => (key === 'grn:photos' ? current.photos?.bytes ?? 0 : size);
-  const total = preview?.attachables.filter((a) => chosen.has(a.key)).reduce((n, a) => n + sizeOf(a.key, a.size), 0) ?? 0;
+  const total = (preview?.attachables.filter((a) => chosen.has(a.key)).reduce((n, a) => n + sizeOf(a.key, a.size), 0) ?? 0) + receipts.reduce((n, f) => n + f.size, 0);
+  // The receipts are uploaded to the payment first, then sent with the email as its own files
+  const confirm = async () => {
+    const keys = preview ? [...chosen] : [];
+    if (receipts.length && current.receiptUpload) {
+      setUploading(true);
+      try {
+        for (const file of receipts) {
+          const saved = await filesApi.upload<{ files: { _id: string }[] }>(current.receiptUpload, file);
+          const stored = saved.files.at(-1);
+          if (stored) keys.push(`payfile:${current.id}:${stored._id}`);
+        }
+      } catch (err) {
+        setUploading(false);
+        setError(`The receipt could not be uploaded: ${errorMessage(err)}`);
+        return;
+      }
+    }
+    close(keys);
+  };
+  const previewables = (preview?.attachables ?? []).filter((a) => previewPath(a.key, current));
+  const showAttachment = (key: string) =>
+    openPreview(
+      previewables.map((a) => ({ name: a.name, mimeType: a.mimeType, path: previewPath(a.key, current)! })),
+      previewables.findIndex((a) => a.key === key),
+    );
   const tooBig = !!preview && total > preview.maxBytes;
   const recipients = preview?.recipients ?? [];
   const from = current.status.from;
@@ -184,7 +215,7 @@ function SendDialog({ request: current }: { request: DialogRequest }) {
         </dl>
         {current.kind === 'rfq' && recipients.length > 1 && <p className="muted small">Each vendor gets their own email and never sees the others.</p>}
 
-        {!!preview?.attachables.length && (
+        {!!preview && (preview.attachables.length > 0 || !!current.receiptUpload) && (
           <fieldset className="send-email-files">
             <legend>Attachments</legend>
             {preview.attachables.map((a) => (
@@ -195,24 +226,40 @@ function SendDialog({ request: current }: { request: DialogRequest }) {
                   {a.source === 'generated' && <span className="send-email-tag">PDF made from the record</span>}
                   {a.detail && <span className="muted small"> · from “{a.detail}”</span>}
                 </span>
-                <span className="muted small">{sizeText(sizeOf(a.key, a.size))}</span>
-                {previewPath(a.key, current) && (
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    title="Open it in a new tab before sending"
-                    onClick={(e) => {
-                      // Inside the label: opening it must not tick or untick the file
-                      e.preventDefault();
-                      e.stopPropagation();
-                      void openStoredFile(previewPath(a.key, current)!, { name: a.name, mimeType: a.mimeType });
-                    }}
-                  >
-                    Preview
-                  </button>
-                )}
+                <span className="send-email-file-side">
+                  <span className="muted small">{sizeText(sizeOf(a.key, a.size))}</span>
+                  {previewPath(a.key, current) && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      title="Preview it before sending"
+                      onClick={(e) => {
+                        // Inside the label: opening it must not tick or untick the file
+                        e.preventDefault();
+                        e.stopPropagation();
+                        showAttachment(a.key);
+                      }}
+                    >
+                      Preview
+                    </button>
+                  )}
+                </span>
               </label>
             ))}
+            {current.receiptUpload && (
+              <div className="send-email-receipt">
+                <span className="small">Payment receipt (optional): UTR slip or bank advice, PDF or image</span>
+                <FilePicker files={receipts} onChange={setReceipts} multiple disabled={uploading} label="Browse / Attach payment receipt" />
+                {receipts.map((f, i) => (
+                  <span key={`${f.name}-${f.size}`} className="send-email-file-side">
+                    <span className="muted small">{f.name} · {sizeText(f.size)}</span>
+                    <button type="button" className="btn btn-sm" onClick={() => openPreview(receipts.map((r) => ({ name: r.name, mimeType: r.type, file: r })), i)}>
+                      Preview
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <p className={`small ${tooBig ? 'send-email-over' : 'muted'}`}>
               {sizeText(total)} of {sizeText(preview.maxBytes)} allowed{tooBig ? ': untick some files to send' : ''}
             </p>
@@ -224,7 +271,7 @@ function SendDialog({ request: current }: { request: DialogRequest }) {
           <button type="button" className="btn btn-ghost" onClick={() => close(null)}>
             Cancel
           </button>
-          <button type="button" className="btn btn-primary" disabled={(!preview && !error) || tooBig} onClick={() => close(preview ? [...chosen] : [])}>
+          <button type="button" className="btn btn-primary" disabled={(!preview && !error) || tooBig || uploading} onClick={() => void confirm()}>
             {current.confirmLabel}
           </button>
         </div>

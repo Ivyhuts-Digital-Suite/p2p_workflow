@@ -2,6 +2,7 @@ import { ReactNode } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { Layout } from './components/Layout';
 import { EmailDialogHost } from './components/outboundEmail';
+import { PreviewHost } from './components/DocumentPreview';
 import { OverlayHost } from './components/overlays';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { AuthProvider } from './context/AuthContext';
@@ -32,6 +33,7 @@ export default function App() {
     <AuthProvider>
       <OverlayHost />
       <EmailDialogHost />
+      <PreviewHost />
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<LoginPage />} />

@@ -1,6 +1,6 @@
 import { PriceBreakdown } from '../../components/Workflow';
 import { StatusBadge } from '../../components/ui';
-import { openStoredFile } from '../../components/Files';
+import { openPreview } from '../../components/DocumentPreview';
 import type { PoInvoice, PurchaseOrder } from '../../types';
 import { formatDate, formatMoney, productName } from '../../utils/format';
 
@@ -38,9 +38,9 @@ export function InvoicePreview({ po, onClose }: { po: PurchaseOrder; onClose: ()
             const emailed = !file ? po.invoiceOriginal : undefined;
             if (!file && !emailed) return <p className="muted small">No original file was uploaded with this invoice.</p>;
             const open = () =>
-              void (file
-                ? openStoredFile(`/invoices/${inv._id}/files/${file._id}`, file)
-                : openStoredFile(`/mail/${emailed!.emailId}/attachments/${emailed!.attachmentId}`, { name: emailed!.filename, mimeType: emailed!.mimeType }));
+              file
+                ? openPreview(inv.files!.map((f) => ({ name: f.name, mimeType: f.mimeType, path: `/invoices/${inv._id}/files/${f._id}` })), 0)
+                : openPreview([{ name: emailed!.filename, mimeType: emailed!.mimeType, path: `/mail/${emailed!.emailId}/attachments/${emailed!.attachmentId}` }]);
             return (
               <p>
                 <button type="button" className="btn btn-sm" onClick={open}>

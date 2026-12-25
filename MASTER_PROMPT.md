@@ -1278,3 +1278,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 STRICT SCOPE. An emailed GRN is a raw, uninspected file. The Finance "documents ready" email (and the PO's ready-for-Finance flag) fires only when the PO exists, a GRN has been posted in the portal by Store or Admin, and a non-rejected invoice exists (portal or emailed). The "Invoice to verify" Finance email also waits for the portal GRN. "Documents X/3" counts only a portal GRN; an emailed-only GRN shows as "GRN emailed, not recorded". The emailed-GRN "Record quantities" flag stays as it is.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 119: Readable Treasury item names; payment receipt on release; in-app document preview; Finance waits for an accepted invoice
+
+STRICT SCOPE. (1) On `/treasury`, a line named only by a code (e.g. "1226") reads with its PO's RFQ title, e.g. "keyBoards (1226)", in the Items columns of every Finance table. (2) The "Release PAY-… and email the vendor" dialog has an optional "Browse / Attach payment receipt" (PDF or image) that is uploaded to the payment and sent with the vendor's email; attachment rows are one clean line (checkbox and name left; size and Preview right). (3) Every document Preview (Receive Goods, Documents modal, email threads, the vendor/payment email dialogs, record files, View Invoice) opens one in-app preview modal: images inline, PDFs in a frame, "Open in new tab" fallback, Previous/Next with "2 / 3", ← → and Esc (arrows ignored while typing). (4) Finance's "documents ready" and "Invoice to verify" emails need the PO, a portal GRN and a portal invoice (an emailed one only once its buyer accepts it).
+
+Run typecheck, build and e2e, and commit and push to `main`.
