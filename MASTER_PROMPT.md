@@ -1123,3 +1123,13 @@ Fix only these two UI issues in the PO / Invoice / GRN documents review panel (n
    - Clicking **Review details** widens the Final invoice column inside the panel, or spans it cleanly without overflowing. The invoice number, date, total, the line-items table (Line, Qty billed, Rate, GST %) and Accept / Reject must render properly, with no squished text or horizontal overflow.
 
 Run typecheck and build, then commit and push to `main`.
+
+## Phase 101: Journey card header: buttons pinned top right, status line below
+
+Fix only the Journey card header layout across all roles (no other changes, no refactors):
+
+- Pin the action buttons (Show details, View Email Thread, Documents and the chat icon) in the top-right corner, on one fixed row that never wraps (`shrink-0`, `whitespace-nowrap`).
+- Keep the card title (PO/PR number + item + category) top left.
+- Put the status summary line (e.g. "Emailed invoice awaiting review at Procurement (...)", "Task pending at Procurement") below the header row, so a long status can wrap freely without pushing or misaligning the buttons.
+
+Run typecheck and build, then commit and push to `main`.

@@ -267,7 +267,7 @@ legend { font-weight: 600; padding: 0 6px; }
 .journey { border: 1px solid rgba(245, 197, 66, 0.25); border-radius: var(--radius); padding: 11px 13px; background: linear-gradient(90deg, rgba(245, 197, 66, 0.04), rgba(245, 197, 66, 0) 60%), var(--surface-sunken); box-shadow: 0 0 12px rgba(245, 197, 66, 0.05); transition: border-color 0.15s, box-shadow 0.15s; }
 .journey:hover { border-color: rgba(245, 197, 66, 0.34); box-shadow: 0 0 12px rgba(245, 197, 66, 0.07); }
 /* A card that is waiting on this user */
-.journey-head { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.journey-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: nowrap; margin-bottom: 4px; }
 .journey-message { color: #d9bd71; font-size: 12.5px; }
 .journey-identity { display: grid; gap: 4px; min-width: 0; flex: 1 1 260px; }
 .journey-title-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
@@ -316,8 +316,10 @@ legend { font-weight: 600; padding: 0 6px; }
 .quick-message { border: 1px solid var(--border-strong); background: rgba(255, 255, 255, 0.04); color: var(--text); border-radius: 999px; padding: 4px 12px; font: inherit; font-size: 12.5px; cursor: pointer; }
 .quick-message:hover { border-color: var(--gold-line); }
 .quick-message-on { border-color: var(--primary); background: var(--gold-soft); color: var(--primary); }
-.journey-message-wrap { display: flex; gap: 8px; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end; }
-.journey-actions { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; justify-content: flex-end; }
+/* The status line, below the header row: free to wrap */
+.journey-message-wrap { margin: 0 0 8px; overflow-wrap: anywhere; }
+/* The card's buttons, pinned top right on one row that never wraps */
+.journey-actions { display: flex; flex-wrap: nowrap; flex-shrink: 0; white-space: nowrap; gap: 4px; align-items: center; justify-content: flex-end; }
 .journey-actions .btn-sm { padding: 3px 8px; min-height: 0; line-height: 1.3; }
 .journey-actions:empty { display: none; }
 .message-unread { font-weight: 600; }

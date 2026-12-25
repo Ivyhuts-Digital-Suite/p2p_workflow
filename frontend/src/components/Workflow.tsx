@@ -450,24 +450,25 @@ export function TrackView({ track, withChat = false, unread = 0, onChatClosed }:
           </div>
           {track.description && <p className="journey-description">{track.description}</p>}
         </div>
-        <span className="journey-message-wrap">
-          <span className={`journey-message${track.yourAction ? ' journey-message-mine' : ''}`}>
-            {/* Only ever an instruction from the server, never a bare step name; without one, say what the card is waiting on. */}
-            {track.yourAction && track.actionLabel ? `Your action: ${track.actionLabel}` : track.message}
-          </span>
-          <span className="journey-actions">
-            {track.yourAction && <GoToTask step={track.steps.find((s) => s.state === 'current')?.label} reviewPo={track.actionLabel === 'Review emailed invoice' ? track.poId : undefined} />}
-            {hasDetails && (
-              <button type="button" className="btn btn-sm btn-ghost" onClick={toggleDetails} aria-expanded={details}>
-                {details ? 'Hide details' : 'Show details'}
-              </button>
-            )}
-            <EmailThreadButton track={track} />
-            <DocumentsButton track={track} />
-            {canChat && <ChatButton count={unread} subject={track.reference} onClick={() => setChatting(true)} />}
-          </span>
+        {/* Pinned top right on one row; the status line sits below, so a long one never moves them */}
+        <span className="journey-actions">
+          {track.yourAction && <GoToTask step={track.steps.find((s) => s.state === 'current')?.label} reviewPo={track.actionLabel === 'Review emailed invoice' ? track.poId : undefined} />}
+          {hasDetails && (
+            <button type="button" className="btn btn-sm btn-ghost" onClick={toggleDetails} aria-expanded={details}>
+              {details ? 'Hide details' : 'Show details'}
+            </button>
+          )}
+          <EmailThreadButton track={track} />
+          <DocumentsButton track={track} />
+          {canChat && <ChatButton count={unread} subject={track.reference} onClick={() => setChatting(true)} />}
         </span>
       </header>
+      <p className="journey-message-wrap">
+        <span className={`journey-message${track.yourAction ? ' journey-message-mine' : ''}`}>
+          {/* Only ever an instruction from the server, never a bare step name; without one, say what the card is waiting on. */}
+          {track.yourAction && track.actionLabel ? `Your action: ${track.actionLabel}` : track.message}
+        </span>
+      </p>
       {chatting && (
         <Modal
           title={`Conversation: ${track.reference} ${track.title}`}
