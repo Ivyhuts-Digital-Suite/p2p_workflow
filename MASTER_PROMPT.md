@@ -1205,3 +1205,16 @@ Change only the sort order inside the Email Thread modal (`Email thread: PO-...`
 - Change the subtitle from "oldest first" to "newest first".
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 108: Store recipients and email replies checked; GRN request and emailed-invoice rejection say where to send, and that a reply works
+
+Do only these items, in order:
+
+- **Part A, read-only first:**
+  1. Confirm where Follow up Store (and the automatic Store GRN email) gets its recipients: fresh from the database on each click, or cached? An Admin's change to a Store user's email should apply to the very next click.
+  2. Confirm that a direct reply to the Pulse Save mailbox with a GRN (to `grn.request`) or a corrected emailed invoice (to `invoice.rejected`) is ingested and stored, linked to the PO and its Email Thread. If not, fix the ingestion so direct replies work end to end.
+- **Part B, two templates (and their footers if they contradict):**
+  1. **`grn.request` and its Reminder:** Action needed says to send the GRN to the buyer (Procurement) and Finance with the connected mailbox in CC, or reply directly with the GRN attached, or record it in Pulse Save. The footer must not contradict that a reply with the GRN works.
+  2. **`invoice.rejected` (emailed invoice only):** Action needed says to resend the corrected invoice to Finance with the connected mailbox in CC, or reply directly with it attached. Keep the portal-resubmit wording for portal invoices.
+
+Run typecheck, build and e2e, and commit and push to `main`.

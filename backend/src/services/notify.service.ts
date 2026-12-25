@@ -116,6 +116,8 @@ interface Template {
  */
 export function footerFor(audience: 'VENDOR' | 'INTERNAL', threadKey: string, event?: string): string {
   // The one email a reply can act on: an approver's "Approved" approves the requisition (mailWorkflow.service.ts)
+  // The Store's GRN request: a reply with the GRN attached is filed on the PO (mailWorkflow.service.ts)
+  if (event === 'grn.request') return 'This is an automatic message from Pulse Save. Reply to this email with the GRN attached to send it in, or record it in Pulse Save. Any other reply doesn\'t change the purchase order.';
   if (event === 'pr.approval') return 'This is an automatic message from Pulse Save. To approve, reply "Approved" from this email address; to send it back, reply "Reject: <your reason>". You can also approve or reject in Pulse Save. Any other reply doesn\'t change the requisition.';
   if (audience === 'VENDOR') return 'This is an automatic message from Pulse Save. Submit quotes through the Vendor Portal: emailed quotes are not counted as bids. Replies reach the procurement team.';
   const record = threadKey.startsWith('pr:') ? 'requisition' : threadKey.startsWith('po:') ? 'purchase order' : 'record';
@@ -451,6 +453,7 @@ export async function notifyEmailedInvoiceRejected(emailId: Types.ObjectId, trig
   const vendor = await vendorAddress(po.vendor);
   const title = (await RFQ.findById(po.rfq).select('title'))?.title ?? po.poNumber;
   const number = message.ocr?.documentNumber ? ` ${message.ocr.documentNumber}` : '';
+  const guide = await emailGuide('invoice', po);
   const id = await enqueue(
     {
       event: 'invoice.rejected',
@@ -465,7 +468,7 @@ export async function notifyEmailedInvoiceRejected(emailId: Types.ObjectId, trig
       template: {
         heading: `Invoice${number} was not accepted`,
         why: `The invoice you emailed for purchase order ${po.poNumber} could not be accepted. Reason: ${message.invoiceReview.reason ?? ''}`,
-        todo: 'Correct it and email it again, or submit it in the Vendor Portal.',
+        todo: `Send the corrected invoice to Finance${guide.to.length ? ` (${guide.to.join(', ')})` : ''} with ${guide.cc ?? 'the Pulse Save mailbox'} in CC, or reply directly to this email with the corrected invoice attached. You can also submit it in the Vendor Portal.`,
         next: 'Once a corrected invoice comes in, the buyer reviews it again.',
         lines: [],
         path: '/purchase-orders',
@@ -756,7 +759,7 @@ async function goodsReceiptEmails(id: string): Promise<Outgoing[]> {
 async function invoiceEmails(id: string): Promise<Outgoing[]> {
   const invoice = await Invoice.findById(id);
   if (!invoice) return [];
-  const po = await PurchaseOrder.findById(invoice.purchaseOrder).select('poNumber rfq requisitions vendor documentReview items grandTotal');
+  const po = await PurchaseOrder.findById(invoice.purchaseOrder).select('poNumber rfq requisitions vendor documentReview items grandTotal createdBy');
   if (!po) return [];
   const rfq = await RFQ.findById(po.rfq).select('title');
   const title = rfq?.title ?? po.poNumber;
@@ -792,7 +795,7 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
     const goods = po.items.some((i) => i.itemType !== ITEM_TYPE.SERVICE);
     const hasGrn = !!(await GoodsReceipt.exists({ purchaseOrder: po._id })) || !!(await EmailMessage.exists({ direction: 'IN', 'document.purchaseOrder': po._id, 'document.type': 'GRN' }));
     if (goods && !hasGrn) {
-      const mailbox = (await loadSettings()).gmailEmail;
+      const guide = await emailGuide('grn', po);
       out.push({
         event: 'grn.request',
         journeyStep: 'Goods receipt & inspection',
@@ -806,7 +809,7 @@ async function invoiceEmails(id: string): Promise<Outgoing[]> {
         template: {
           heading: `${po.poNumber}: ready for goods receipt`,
           why: `The invoice and PO for "${title}" (${formatMoney(total ?? po.grandTotal)}) are ready for goods receipt and inspection.`,
-          todo: `Once the goods arrive, create and send the GRN by email with ${mailbox ?? 'the Pulse Save mailbox'} in CC, or record it directly in Pulse Save.`,
+          todo: `Once the goods arrive, send the GRN to the buyer and Finance${guide.to.length ? ` (${guide.to.join(', ')})` : ''} with ${guide.cc ?? 'the Pulse Save mailbox'} in CC, or reply directly to this email with the GRN attached, or record it directly in Pulse Save.`,
           next: 'Once the GRN is received, it moves to Finance for the 3-way match.',
           lines: [`Purchase order: ${po.poNumber} · ${formatMoney(po.grandTotal)}`],
           path: '/purchase-orders',

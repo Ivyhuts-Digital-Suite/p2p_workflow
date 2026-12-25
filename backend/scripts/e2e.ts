@@ -2391,7 +2391,25 @@ async function main() {
         const storeNudge = await call('POST', `/purchase-orders/${portalFlow.po._id}/follow-up-store`, t.procurement);
         const storeReminder = await EmailMessage.findOne({ event: 'grn.request', 'links.purchaseOrder': portalFlow.po._id, subject: /^Reminder: / });
         check('follow up Store: the reminder goes to the Store in the PO\u2019s thread, with the "Email sent" details', storeNudge.status === 200 && !!storeReminder && storeReminder.to.some((a) => a.email === 'store@p2p.local') && storeReminder.threadKey === `po:${portalFlow.po._id}:internal` && sentHeader(storeNudge).some((e) => e.to.includes('store@p2p.local')), { status: storeNudge.status, body: storeNudge.body });
-        check('follow up Store: subject "Reminder: PO-…: … — Goods received? Send GRN | Pulse Save", under 90 characters, three lines', /^Reminder: PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(storeReminder?.subject ?? '') && (storeReminder?.subject.length ?? 99) <= 90 && /Why: This is a reminder\. .+\nAction needed: .+ in CC, or record it directly in Pulse Save\.\nWhat happens next: .+/.test(storeReminder?.bodyText ?? ''), storeReminder?.subject);
+        check('follow up Store: subject "Reminder: PO-…: … — Goods received? Send GRN | Pulse Save", under 90 characters, three lines', /^Reminder: PO-\d{4}-\d{5}: .+ — Goods received\? Send GRN \| Pulse Save$/.test(storeReminder?.subject ?? '') && (storeReminder?.subject.length ?? 99) <= 90 && /Why: This is a reminder\. .+\nAction needed: .+ in CC, or reply directly to this email with the GRN attached, or record it directly in Pulse Save\.\nWhat happens next: .+/.test(storeReminder?.bodyText ?? ''), storeReminder?.subject);
+        // Phase 108: the GRN request names who to send it to, and says a reply with the GRN works; such replies are filed
+        const buyerAddress = (await User.findById(portalPo.createdBy))!.email;
+        const financeAddr = (await User.findOne({ role: 'FINANCE' }))!.email;
+        check('grn request: says to send the GRN to the buyer and Finance, the mailbox in CC, or reply with it attached', (grnAsk?.bodyText ?? '').includes(`send the GRN to the buyer and Finance (`) && (grnAsk?.bodyText ?? '').includes(buyerAddress) && (grnAsk?.bodyText ?? '').includes(financeAddr) && (grnAsk?.bodyText ?? '').includes('or reply directly to this email with the GRN attached'), grnAsk?.bodyText);
+        check('grn request: the footer does not say replies change nothing', (grnAsk?.bodyText ?? '').includes('Reply to this email with the GRN attached to send it in') && !(grnAsk?.bodyText ?? '').includes("replies don't change"), grnAsk?.bodyText.slice(-300));
+        const { subjectLine } = await import('../src/services/notify.service');
+        const replyFlow = await acceptedPo('Reply GRN masks', 'GOODS', 1, 20);
+        const grnReply = deliver({ from: 'Store <store@p2p.local>', subject: `Re: ${subjectLine(replyFlow.po.poNumber, 'Reply GRN masks RFQ', 'Goods received? Send GRN', 'Reminder: ')}`, body: 'GRN attached.', verified: true, attachments: [{ filename: 'scan.pdf', mimeType: 'application/pdf', size: 3000 }] });
+        const invReply = deliver({ from: `Vendor <${vendor1Email}>`, subject: `Re: ${subjectLine(replyFlow.po.poNumber, 'Reply GRN masks RFQ', 'Invoice rejected, resubmit')}`, body: 'Corrected invoice attached.', verified: true, attachments: [{ filename: 'corrected.pdf', mimeType: 'application/pdf', size: 3000 }] });
+        await sync();
+        const grnFiled = await saved(grnReply);
+        const invFiled = await saved(invReply);
+        check('reply: the Store\u2019s reply with the GRN attached is filed as the PO\u2019s GRN', grnFiled?.document?.type === 'GRN' && String(grnFiled.document.purchaseOrder) === String(replyFlow.po._id), grnFiled?.document);
+        check('reply: the vendor\u2019s reply with the corrected invoice is filed as the PO\u2019s emailed invoice', invFiled?.document?.type === 'INVOICE' && String(invFiled.document.purchaseOrder) === String(replyFlow.po._id), invFiled?.document);
+        const replyThread = (await call('GET', `/mail/record?po=${replyFlow.po._id}`, t.procurement)).body as any[];
+        check('reply: both show in the PO\u2019s Email Thread view', (replyThread ?? []).filter((m: any) => [grnFiled?.id, invFiled?.id].includes(m.id)).length === 2, (replyThread ?? []).map((m: any) => m.subject));
+        // Already read, so the OCR backfill checks further on are not handed this test invoice
+        await EmailMessage.updateOne({ _id: invFiled!._id }, { $set: { ocr: { documentType: 'INVOICE', confidence: 'low', referenceIds: [], filename: 'corrected.pdf', at: new Date() }, ocrAt: new Date() } });
         // Phase 104: Finance is not emailed the invoice while the GRN is missing; the invoice's saved file goes with the documents email
         check('finance gate: no "Invoice to verify" email before the GRN', !(await EmailMessage.exists({ event: 'invoice.received', 'links.purchaseOrder': portalFlow.po._id })));
         await Invoice.updateOne({ purchaseOrder: portalFlow.po._id }, { $push: { files: { driveFileId: 'saved-invoice-file', name: 'PORTAL-1.pdf', mimeType: 'application/pdf', size: 2048 } } });
