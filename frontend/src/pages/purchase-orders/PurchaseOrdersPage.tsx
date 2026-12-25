@@ -125,6 +125,10 @@ export function PurchaseOrdersPage() {
           </button>,
         );
     }
+    // An emailed invoice under review is not submitted again in the portal
+    if (user?.role === 'VENDOR' && !po.canInvoice && po.invoiceEmail?.awaiting) {
+      out.push(<span key="inv-email" className="muted small">Invoice received via email · Under review</span>);
+    }
     if (user?.role === 'VENDOR' && po.canInvoice) {
       out.push(
         <button key="inv" className="btn btn-sm btn-primary" disabled={action.busy} onClick={() => setInvoicing(po._id)}>
@@ -134,8 +138,8 @@ export function PurchaseOrdersPage() {
     }
     if (user?.role === 'STORE' && po.invoiceToReceive) {
       out.push(
-        <button key="grn" className="btn btn-sm btn-primary" disabled={action.busy} onClick={() => setReceiving(po)}>
-          Create GRN
+        <button key="grn" className="btn btn-sm btn-primary" disabled={action.busy} onClick={() => setReceiving(po)} title={po.grnEmail ? `Opens the GRN form filled from ${po.grnEmail.filename}` : undefined}>
+          {po.grnEmail ? 'GRN received via email · Record quantities' : 'Create GRN'}
         </button>,
       );
     }
@@ -206,6 +210,7 @@ export function PurchaseOrdersPage() {
           <ReceiveGoodsForm
             po={receiving}
             invoice={receiving.invoiceToReceive}
+            fromEmail={receiving.grnEmail}
             onCancel={() => setReceiving(null)}
             onDone={async () => {
               setReceiving(null);

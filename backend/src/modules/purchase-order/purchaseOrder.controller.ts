@@ -15,6 +15,8 @@ import {
 } from '../../constants/status';
 import { currentUser } from '../../middleware/auth';
 import { Bid } from '../../models/Bid';
+import { EmailMessage } from '../../models/EmailMessage';
+import { GoodsReceipt } from '../../models/GoodsReceipt';
 import { IInvoice, Invoice } from '../../models/Invoice';
 import { IPurchaseOrder, PurchaseOrder, PurchaseOrderDocument } from '../../models/PurchaseOrder';
 import { PurchaseRequisition } from '../../models/PurchaseRequisition';
@@ -40,13 +42,13 @@ const RECEIVABLE_STATUSES: string[] = [PO_STATUS.ISSUED, PO_STATUS.ACKNOWLEDGED,
 
 type InvoiceLines = Pick<
   IInvoice,
-  'purchaseOrder' | 'invoiceNumber' | 'internalRef' | 'invoiceDate' | 'items' | 'status' | 'subtotal' | 'gstAmount' | 'total' | 'boxesOnPaperwork'
+  'purchaseOrder' | 'invoiceNumber' | 'internalRef' | 'invoiceDate' | 'items' | 'status' | 'subtotal' | 'gstAmount' | 'total' | 'boxesOnPaperwork' | 'files'
 > & { _id: Types.ObjectId };
 
 /** Each PO's invoices that are still live (not rejected), oldest first. */
 async function liveInvoicesByPo(pos: PurchaseOrderDocument[]): Promise<Map<string, InvoiceLines[]>> {
   const invoices = await Invoice.find({ purchaseOrder: { $in: pos.map((po) => po._id) }, status: { $ne: INVOICE_STATUS.REJECTED } })
-    .select('purchaseOrder invoiceNumber internalRef invoiceDate items status subtotal gstAmount total boxesOnPaperwork')
+    .select('purchaseOrder invoiceNumber internalRef invoiceDate items status subtotal gstAmount total boxesOnPaperwork files')
     .sort({ createdAt: 1 })
     .lean<InvoiceLines[]>();
   const byPo = new Map<string, InvoiceLines[]>();
@@ -113,7 +115,35 @@ function invoiceView(invoice: InvoiceLines) {
     subtotal: invoice.subtotal,
     gstAmount: invoice.gstAmount,
     total: invoice.total,
+    // The vendor's own file(s), so the Store can open the original, not only the form
+    files: (invoice.files ?? []).map(storedFileView),
   };
+}
+
+type EmailedFile = { emailId: string; attachmentId: string; filename: string; mimeType: string };
+const DOC_MIME = /^(application\/pdf|image\/)/i;
+/**
+ * Per PO, the newest GRN and invoice emailed in (an incoming email filed as that document) with its first PDF or image:
+ * the GRN only while no GRN is recorded in the portal (its quantities are still to be recorded).
+ */
+async function emailedDocumentsByPo(poIds: Types.ObjectId[]) {
+  const grn = new Map<string, EmailedFile>();
+  const invoice = new Map<string, EmailedFile>();
+  if (!poIds.length) return { grn, invoice };
+  const [rows, recorded] = await Promise.all([
+    EmailMessage.find({ direction: 'IN', 'document.type': { $in: ['GRN', 'INVOICE'] }, 'document.purchaseOrder': { $in: poIds } }).select('document attachments').sort({ 'document.at': -1 }).limit(500),
+    GoodsReceipt.distinct('purchaseOrder', { purchaseOrder: { $in: poIds } }),
+  ]);
+  const hasGrn = new Set(recorded.map(String));
+  for (const m of rows) {
+    const id = m.document!.purchaseOrder!.toString();
+    const file = m.attachments.find((a) => DOC_MIME.test(a.mimeType)) ?? m.attachments[0];
+    if (!file) continue;
+    const view = { emailId: m.id as string, attachmentId: file._id.toString(), filename: file.filename, mimeType: file.mimeType };
+    if (m.document!.type === 'GRN' && !hasGrn.has(id) && !grn.has(id)) grn.set(id, view);
+    if (m.document!.type === 'INVOICE' && !invoice.has(id)) invoice.set(id, view);
+  }
+  return { grn, invoice };
 }
 
 /** The invoice and receipt state of one PO, for its row: what can be invoiced, and what the Store receives against. */
@@ -234,6 +264,7 @@ export const listPurchaseOrders = asyncHandler(async (req, res) => {
   const directory = await loadDirectory(user);
   const invoicesOf = await liveInvoicesByPo(pos);
   const invoiceEmails = await invoiceEmailsByPo(pos.map((po) => po._id)).catch(() => new Map<string, InvoiceEmailCheck>());
+  const emailed = user.role === ROLES.VENDOR ? { grn: new Map<string, EmailedFile>(), invoice: new Map<string, EmailedFile>() } : await emailedDocumentsByPo(pos.map((po) => po._id));
   res.json(
     pos.map((po) => {
       const billed = billingByPo.get(po._id.toString());
@@ -245,8 +276,12 @@ export const listPurchaseOrders = asyncHandler(async (req, res) => {
         {
           ...view,
           items: view.items.map((i) => ({ ...i, openToInvoiceQty: flow.openToInvoice.get(i._id.toString()) ?? 0 })),
-          canInvoice: flow.canInvoice,
+          // An emailed invoice waiting for its buyer's review is not offered again as a portal invoice
+          canInvoice: flow.canInvoice && !(invoiceEmails.get(po._id.toString()) && !invoiceEmails.get(po._id.toString())!.review),
           invoiceToReceive: flow.invoiceToReceive,
+          // A GRN emailed in without portal quantities yet: the Store records them from it
+          ...(emailed.grn.has(po._id.toString()) && { grnEmail: emailed.grn.get(po._id.toString()) }),
+          ...(emailed.invoice.has(po._id.toString()) && { invoiceOriginal: emailed.invoice.get(po._id.toString()) }),
           // The Store reads this PO's own submitted invoices here, without the Invoices tab.
           ...(user.role === ROLES.STORE && { invoices: (invoicesOf.get(po._id.toString()) ?? []).map(invoiceView) }),
           invoicedAmount: billed?.invoiced ?? 0,

@@ -1236,3 +1236,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 STRICT SCOPE, CSS only (`frontend/src/styles.css`). Remove extra top or bottom padding, min-height and empty space from every Journey stage card for all roles (current, done, locked, and the Finance group box), so the padding is balanced and compact and the `.step-actions` row sits tightly. Make the disabled "Follow up Store" and "Send follow-up" button text clearly readable on the yellow current card.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 112: Confirm GRN from email; no duplicate vendor invoice; View Invoice opens the original
+
+STRICT SCOPE. (1) When a PO has a filed emailed GRN and no portal GRN, the Purchase Orders list flags it (`grnEmail`). The Store's button reads "GRN received via email · Record quantities" and opens the Receive Goods form pre-filled from the emailed file's OCR (falling back to the quantities still to receive), with that file attached. Saving creates a normal portal GRN, so the journey moves to Finance on its own. (2) `canInvoice` is false while an emailed invoice waits for review; the vendor sees "Invoice received via email · Under review". (3) The PO list includes the invoice's `files`; Store and Procurement may open `GET /invoices/:id/files/:fileId`; View Invoice has "Open original file", falling back to the emailed invoice's attachment. Add focused e2e tests.
+
+Run typecheck, build and e2e, and commit and push to `main`.

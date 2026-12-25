@@ -1,14 +1,14 @@
 import { EmailInstead } from '../../components/EmailInstead';
-import { ChangeEvent, FormEvent, useState } from 'react';
+import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { toast } from '../../components/overlays';
 import { FilePicker, uploadFiles } from '../../components/Files';
 import { OcrStatus, matchLines, useOcrAutofill } from '../../components/Ocr';
-import { grnApi } from '../../api/services';
+import { filesApi, grnApi } from '../../api/services';
 import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
 import { ErrorBanner } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { useAction } from '../../hooks/useApi';
-import type { InvoiceToReceive, PurchaseOrder } from '../../types';
+import type { EmailedFile, InvoiceToReceive, PurchaseOrder } from '../../types';
 import { BATCH_TRACKED, ITEM_TYPE_LABELS, SERIAL_TRACKED } from '../../types';
 import { formatDate, productName } from '../../utils/format';
 
@@ -57,9 +57,11 @@ async function compressPhoto(file: File): Promise<string> {
  * number are fixed, and the quantities start from the invoice. The Store inspects and adjusts, and can
  * attach photos of the delivery.
  */
-export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: PurchaseOrder; invoice: InvoiceToReceive; onDone: () => unknown; onCancel: () => void }) {
+export function ReceiveGoodsForm({ po, invoice, fromEmail, onDone, onCancel }: { po: PurchaseOrder; invoice: InvoiceToReceive; fromEmail?: EmailedFile; onDone: () => unknown; onCancel: () => void }) {
   const goodsLines = po.items.filter((i) => i.itemType !== 'SERVICE');
-  const invoicedQty = (poItemId: string) => invoice.items.find((l) => l.poItem === poItemId)?.quantity ?? 0;
+  // From an emailed GRN the lines start at what is still to receive on the PO; what OCR reads from its file replaces that
+  const invoicedQty = (poItemId: string) =>
+    fromEmail ? Math.max(0, (goodsLines.find((i) => i._id === poItemId)?.quantity ?? 0) - (goodsLines.find((i) => i._id === poItemId)?.receivedQty ?? 0)) : invoice.items.find((l) => l.poItem === poItemId)?.quantity ?? 0;
   const [warehouse, setWarehouse] = useState('MAIN-WH');
   // Boxes on paperwork come from this PO's vendor invoice; the Store still counts the boxes itself.
   const [boxesExpected, setBoxesExpected] = useState(invoice.boxesOnPaperwork ?? 0);
@@ -94,6 +96,24 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
       }));
     });
   };
+  // The emailed GRN's file is read and attached (uploaded with the GRN once it is posted)
+  const [emailFileError, setEmailFileError] = useState<string | null>(null);
+  useEffect(() => {
+    if (!fromEmail) return;
+    let live = true;
+    filesApi
+      .fetch(`/mail/${fromEmail.emailId}/attachments/${fromEmail.attachmentId}`)
+      .then((blob) => {
+        if (live) void chooseDocs([new File([blob], fromEmail.filename, { type: fromEmail.mimeType })]);
+      })
+      .catch(() => {
+        if (live) setEmailFileError(`The emailed GRN (${fromEmail.filename}) could not be fetched: attach it below if needed.`);
+      });
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fromEmail?.emailId]);
   const boxMismatch = boxesExpected !== boxesCounted;
 
   const addPhotos = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -310,6 +330,8 @@ export function ReceiveGoodsForm({ po, invoice, onDone, onCancel }: { po: Purcha
         Delivery challan or signed GRN (document)
         <FilePicker files={grnDocs} onChange={(f) => void chooseDocs(f)} multiple disabled={action.busy} label="Choose files" />
         <OcrStatus ocr={ocr} />
+        {fromEmail && !emailFileError && <span className="muted small">From the emailed GRN: {fromEmail.filename}</span>}
+        {emailFileError && <span className="alert alert-error">{emailFileError}</span>}
       </label>
       {photos.length > 0 && (
         <div className="photo-thumbs">

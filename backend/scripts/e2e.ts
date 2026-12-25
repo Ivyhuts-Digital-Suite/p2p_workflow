@@ -2270,7 +2270,7 @@ async function main() {
         const pendingRows = ((await call('GET', '/purchase-orders?view=active', t.finance)).body as any[]).filter((p) => p.invoiceEmail?.awaiting);
         check('/invoices: Finance can list the emailed invoices awaiting review', pendingRows.some((p) => p._id === String(docFlow.po._id)), pendingRows.map((p) => p.poNumber));
         const vendorRowNow = await rowNow();
-        check('invoice check: the vendor\u2019s PO row says only that it awaits review, and Submit Invoice stays', vendorRowNow?.invoiceEmail?.awaiting === true && !vendorRowNow.invoiceEmail.note && vendorRowNow.canInvoice === true, vendorRowNow?.invoiceEmail);
+        check('invoice check: the vendor\u2019s PO row says only that it awaits review, and (Phase 112) no duplicate Submit Invoice', vendorRowNow?.invoiceEmail?.awaiting === true && !vendorRowNow.invoiceEmail.note && vendorRowNow.canInvoice === false, vendorRowNow?.invoiceEmail);
         check('invoice check: staff see why on the PO row', /^Needs review/.test((await rowNow('procurement'))?.invoiceEmail?.note ?? ''));
         await setOcr({ documentType: 'INVOICE', referenceIds: ['PO-1999-00001'], grandTotal: poTotal });
         check('invoice check: another PO number is an "Invoice mismatch"', /^Invoice mismatch: it names PO-1999-00001/.test((await invoiceStepNow())?.invoiceEmailNote ?? ''));
@@ -2424,11 +2424,27 @@ async function main() {
         const { decideDocument } = await import('../src/services/mailWorkflow.service');
         const ocrConflict = await decideDocument(emailedGrnFiled!, { type: 'GRN', texts: [portalPo.poNumber] });
         check('bare PO number subject: a different PO number read by OCR does not override or conflict with the subject’s', String(ocrConflict?.purchaseOrder) === String(emailedGrnFlow.po._id) && ocrConflict?.type === 'GRN', ocrConflict);
+        // Phase 112: the emailed GRN is offered to the Store to record its quantities; a portal GRN then takes over
+        const poRow = async (who: string, id: string) => ((await call('GET', '/purchase-orders', t[who])).body as any[]).find((p: any) => p._id === String(id));
+        const withEmailGrn = await poRow('store', emailedGrnFlow.po._id);
+        check('confirm GRN from email: the PO list flags the emailed GRN, with its file, for the Store', withEmailGrn?.grnEmail?.emailId === String(emailedGrnFiled!._id) && withEmailGrn?.grnEmail?.filename === 'Pulse GRN.png' && !!withEmailGrn?.grnEmail?.attachmentId, withEmailGrn?.grnEmail);
+        const confirmed = await call('POST', '/grn', t.store, grnFor(emailedGrnFlow.po, { receivedQty: 1, acceptedQty: 1 }));
+        const afterConfirm = await poRow('store', emailedGrnFlow.po._id);
+        const goodsStep = (await call('GET', `/requisitions/${emailedGrnFlow.pr._id}/journey`, t.procurement)).body?.steps?.find((st: any) => st.label === 'Goods receipt & inspection');
+        check('confirm GRN from email: saving records a normal portal GRN; the flag goes and the goods receipt step is done', confirmed.status === 201 && !afterConfirm?.grnEmail && goodsStep?.state === 'done', { status: confirmed.status, step: goodsStep });
+        // Phase 112: an emailed invoice under review is not offered again as a portal invoice
+        const underReview = await poRow('vendor1', replyFlow.po._id);
+        check('vendor: no Submit Invoice while the emailed invoice is under review', underReview?.invoiceEmail?.awaiting === true && underReview?.canInvoice === false && !underReview?.grnEmail, { canInvoice: underReview?.canInvoice, invoiceEmail: underReview?.invoiceEmail });
         // Already read, so the OCR backfill checks further on are not handed this test invoice
         await EmailMessage.updateOne({ _id: invFiled!._id }, { $set: { ocr: { documentType: 'INVOICE', confidence: 'low', referenceIds: [], filename: 'corrected.pdf', at: new Date() }, ocrAt: new Date() } });
         // Phase 104: Finance is not emailed the invoice while the GRN is missing; the invoice's saved file goes with the documents email
         check('finance gate: no "Invoice to verify" email before the GRN', !(await EmailMessage.exists({ event: 'invoice.received', 'links.purchaseOrder': portalFlow.po._id })));
         await Invoice.updateOne({ purchaseOrder: portalFlow.po._id }, { $push: { files: { driveFileId: 'saved-invoice-file', name: 'PORTAL-1.pdf', mimeType: 'application/pdf', size: 2048 } } });
+        // Phase 112: View Invoice opens the vendor's original file; the Store may download it
+        const storeInvoice = ((await call('GET', '/purchase-orders', t.store)).body as any[]).find((p: any) => p._id === String(portalFlow.po._id))?.invoices?.[0];
+        const original = storeInvoice?.files?.[0];
+        const originalDownload = original ? await call('GET', `/invoices/${storeInvoice._id}/files/${original._id}`, t.store) : null;
+        check('view invoice: the Store’s PO list carries the invoice’s original file, and the Store is let through to open it (this test file has no bytes in the test Drive)', original?.name === 'PORTAL-1.pdf' && !('driveFileId' in original) && !!originalDownload && ![401, 403, 404].includes(originalDownload.status), { original, status: originalDownload?.status });
         const portalGrn = await call('POST', '/grn', t.store, grnFor(portalFlow.po, { receivedQty: 1, acceptedQty: 1 }));
         const financeAddress = (await User.findOne({ role: 'FINANCE' }))!.email;
         check('sent toast: the Store\u2019s GRN response names who was emailed (Finance\u2019s documents email), from the mailbox', sentHeader(portalGrn).some((e) => e.from === 'office@hospital.test' && e.to.includes(financeAddress)), sentHeader(portalGrn));

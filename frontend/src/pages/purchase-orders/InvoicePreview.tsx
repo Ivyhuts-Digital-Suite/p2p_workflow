@@ -1,5 +1,6 @@
 import { PriceBreakdown } from '../../components/Workflow';
 import { StatusBadge } from '../../components/ui';
+import { openStoredFile } from '../../components/Files';
 import type { PoInvoice, PurchaseOrder } from '../../types';
 import { formatDate, formatMoney, productName } from '../../utils/format';
 
@@ -31,6 +32,24 @@ export function InvoicePreview({ po, onClose }: { po: PurchaseOrder; onClose: ()
             <dt>Boxes / cartons on paperwork</dt>
             <dd>{inv.boxesOnPaperwork}</dd>
           </dl>
+          {/* The vendor's own file: uploaded with the invoice, or else the attachment of the invoice they emailed */}
+          {(() => {
+            const file = inv.files?.[0];
+            const emailed = !file ? po.invoiceOriginal : undefined;
+            if (!file && !emailed) return <p className="muted small">No original file was uploaded with this invoice.</p>;
+            const open = () =>
+              void (file
+                ? openStoredFile(`/invoices/${inv._id}/files/${file._id}`, file)
+                : openStoredFile(`/mail/${emailed!.emailId}/attachments/${emailed!.attachmentId}`, { name: emailed!.filename, mimeType: emailed!.mimeType }));
+            return (
+              <p>
+                <button type="button" className="btn btn-sm" onClick={open}>
+                  Open original file
+                </button>{' '}
+                <span className="muted small">{file ? file.name : `${emailed!.filename} (emailed)`}</span>
+              </p>
+            );
+          })()}
           <table className="table">
             <thead>
               <tr>

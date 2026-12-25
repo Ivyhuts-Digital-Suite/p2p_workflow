@@ -457,6 +457,16 @@ export interface PoInvoice {
   subtotal: number;
   gstAmount: number;
   total: number;
+  /** The vendor's original file(s) */
+  files?: StoredFile[];
+}
+
+/** A document's file in an incoming email */
+export interface EmailedFile {
+  emailId: string;
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
 }
 
 export interface PurchaseOrder {
@@ -492,6 +502,10 @@ export interface PurchaseOrder {
   invoiceToReceive?: InvoiceToReceive;
   /** This PO's submitted vendor invoices; sent to the Store only */
   invoices?: PoInvoice[];
+  /** A GRN emailed in, with no portal quantities yet (staff only) */
+  grnEmail?: EmailedFile;
+  /** The newest invoice emailed in, for opening the vendor's original file (staff only) */
+  invoiceOriginal?: EmailedFile;
 }
 
 export interface PoSummary {
