@@ -1230,3 +1230,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 STRICT SCOPE. (A) Drop the bare PO number pattern from `WORDS.PO`, so a subject that is only "PO-2026-00001" doesn't name a PO document and the attachment name (e.g. "Pulse GRN.png") decides. Use OCR-read PO numbers only when nothing else identifies the PO. Show "GRN received by email; quantities to be recorded" on the Goods receipt step while an emailed GRN has no portal quantities. Re-run filing for the stuck GRN email on PO-2026-00001 so Documents shows 3/3. (B) In grn.request and its Reminder, po.issued and emailed invoice.rejected, make Action needed give To (role and live address), CC (the connected Pulse Save mailbox), and "reply directly with the document attached, or send a new email with the subject 'GRN - PO-…' / 'Invoice - PO-…'". Add e2e tests for a bare PO number subject, an attachment named GRN, a Store sender and a conflicting OCR PO number.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 111: Journey card spacing; readable disabled follow-up buttons
+
+STRICT SCOPE, CSS only (`frontend/src/styles.css`). Remove extra top or bottom padding, min-height and empty space from every Journey stage card for all roles (current, done, locked, and the Finance group box), so the padding is balanced and compact and the `.step-actions` row sits tightly. Make the disabled "Follow up Store" and "Send follow-up" button text clearly readable on the yellow current card.
+
+Run typecheck, build and e2e, and commit and push to `main`.
