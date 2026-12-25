@@ -394,6 +394,7 @@ function InvoiceReview({ doc, docs, onDone }: { doc: RecordDocument; docs: Recor
 function DocumentCard({ doc, docs, onReviewed }: { doc: RecordDocument; docs: RecordDocuments; onReviewed: () => void }) {
   return (
     <li className="doc-card">
+      {doc.autoCheck && <span className="mail-chip mail-chip-warn">{doc.autoCheck}</span>}
       <CheckBanner check={doc.check} />
       <span className="small">
         <strong>{decodeEntities(doc.subject) || '(no subject)'}</strong>

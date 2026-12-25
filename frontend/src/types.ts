@@ -742,6 +742,8 @@ export interface RecordDocument {
   /** An emailed invoice: its buyer's review, and whether this user may give it */
   review?: { decision: 'ACCEPTED' | 'REJECTED'; at: string; reason: string | null } | null;
   canReview?: boolean;
+  /** Why an emailed invoice was not accepted on its own: "Not matched — please review on your own: ..." */
+  autoCheck?: string;
 }
 
 /** One PO's documents, emailed or in the portal, side by side, with checks, Finance's review and the buyer's Accept form */

@@ -2800,7 +2800,7 @@ async function main() {
         await sync();
         check('ocr mail: when the subject already says it, OCR is not needed to place it, only read once to check it', (await saved(words))?.document?.type === 'INVOICE' && !(await saved(words))?.document?.via && ocrCalls === callsBeforeWords + 1 && !!(await saved(words))?.ocr);
         const ocrCard = (await call('GET', `/requisitions/${ocrFlow.pr._id}/journey`, t.procurement)).body.steps.find((st: any) => st.label === 'Invoice');
-        check('ocr mail: the invoice read and verified waits for its buyer\u2019s review, with no caption', ocrCard?.state === 'current' && ocrCard.status === 'Invoice received via email · awaiting review' && !ocrCard.invoiceEmailNote, ocrCard);
+        check('ocr mail: an invoice whose vendor name could not be read is not accepted on its own, and says why', ocrCard?.state === 'current' && ocrCard.status === 'Invoice received via email · awaiting review' && ocrCard.invoiceEmailNote === 'Not matched — please review on your own: the vendor name could not be read', ocrCard);
         // Phase 95: failed reads are retried (three in all), the right file is read, big files are noted, and the backfill keeps to time
         const { backfillInvoiceOcr, resetOcrRateLimit } = await import('../src/services/mailWorkflow.service');
         const backfill = (limit: number, ms: number) => {
@@ -2860,6 +2860,54 @@ async function main() {
         resetOcrRateLimit();
         await sync();
         check('ocr backfill: the regular sync reads what is left', !!(await saved(oldest))?.ocr && ocrCalls === syncCalls + 1);
+        // Phase 97: a clean OCR match is accepted on its own; anything else waits for the buyer, saying what did not match
+        const cleanAnswer = (po: any, total: number, number: string, confidence = 'high') => ({
+          documentType: { value: 'INVOICE', confidence },
+          documentNumber: { value: number, confidence: 'high' },
+          referenceIds: [{ value: po.poNumber, confidence: 'high' }],
+          vendorName: { value: 'TechNova Systems Pvt. Ltd.', confidence: 'high' },
+          grandTotal: { value: String(total), confidence: 'high' },
+        });
+        const cardInvoiceStep = async (prId: string, who = 'procurement') => (await call('GET', `/requisitions/${prId}/journey`, t[who])).body;
+        const cleanFlow = await acceptedPo('Auto accept masks', 'GOODS', 2, 20);
+        const cleanTotal = (await PurchaseOrder.findById(cleanFlow.po._id))!.grandTotal;
+        const cleanMail = await invoiceMail(cleanFlow.po, [{ filename: 'inv-auto-1.pdf', mimeType: 'application/pdf', size: 2000 }]);
+        ocrAnswer = cleanAnswer(cleanFlow.po, cleanTotal, 'AUTO-1');
+        await backfill(5, 20_000);
+        const autoSaved = await saved(cleanMail);
+        const autoInvoice = await Invoice.findOne({ purchaseOrder: cleanFlow.po._id });
+        check('auto-accept: a clean OCR match creates the portal invoice on its own, linked to the email', !!autoInvoice && autoInvoice.invoiceNumber === 'AUTO-1' && String(autoInvoice.sourceEmail) === String(autoSaved?._id) && autoSaved?.invoiceReview?.decision === 'ACCEPTED' && autoSaved.invoiceReview.auto === true, { invoice: autoInvoice?.invoiceNumber, review: autoSaved?.invoiceReview });
+        check('auto-accept: it bills what was left on the PO and runs the 3-way match', autoInvoice?.items.length === 1 && autoInvoice.items[0].quantity === 2 && !!autoInvoice.status, autoInvoice?.status);
+        const cleanCard = await cardInvoiceStep(cleanFlow.pr._id);
+        const cleanStep = cleanCard.steps.find((st: any) => st.label === 'Invoice');
+        check('auto-accept: the Invoice step completes, and the buyer has nothing to do', cleanStep?.state === 'done' && !!cleanStep.reviewed && cleanCard.actionLabel !== 'Review emailed invoice', cleanStep);
+
+        const offFlow = await acceptedPo('Auto accept mismatch', 'GOODS', 1, 20);
+        const offMail = await invoiceMail(offFlow.po, [{ filename: 'inv-off.pdf', mimeType: 'application/pdf', size: 2000 }]);
+        ocrAnswer = cleanAnswer(offFlow.po, 999, 'OFF-1');
+        await backfill(5, 20_000);
+        const offCard = await cardInvoiceStep(offFlow.pr._id);
+        const offStep = offCard.steps.find((st: any) => st.label === 'Invoice');
+        check('manual review: a total mismatch is not accepted, and the buyer is asked to review it', !(await Invoice.exists({ purchaseOrder: offFlow.po._id })) && offStep?.state === 'current' && offCard.actionLabel === 'Review emailed invoice' && offCard.yourAction === true, { step: offStep, action: offCard.actionLabel });
+        check('manual review: the card says what did not match', /^Not matched — please review on your own: total /.test(offStep?.invoiceEmailNote ?? ''), offStep?.invoiceEmailNote);
+        const offPanel = (await call('GET', `/mail/documents?po=${offFlow.po._id}`, t.procurement)).body.INVOICE[0];
+        check('manual review: the review panel shows it at the top', /^Not matched — please review on your own/.test(offPanel.autoCheck ?? '') && offPanel.canReview === true, offPanel.autoCheck);
+        const offVendor = (await call('GET', '/auth/me', t.vendor1)).body;
+        check('manual review: the vendor still sees only that it awaits review', (await (await import('../src/services/journey.service')).trackForRequisition((await PurchaseRequisition.findById(offFlow.pr._id))!, { ...offVendor, id: offVendor._id, vendor: vendor1 })).steps.find((st) => st.label === 'Invoice')?.status === 'Invoice sent via email · awaiting review');
+
+        const dupFlow = await acceptedPo('Auto accept duplicate', 'GOODS', 1, 20);
+        const dupMail = await invoiceMail(dupFlow.po, [{ filename: 'inv-dup.pdf', mimeType: 'application/pdf', size: 2000 }]);
+        ocrAnswer = cleanAnswer(dupFlow.po, (await PurchaseOrder.findById(dupFlow.po._id))!.grandTotal, 'AUTO-1');
+        await backfill(5, 20_000);
+        check('manual review: a duplicate vendor + invoice number is not accepted on its own', !(await Invoice.exists({ purchaseOrder: dupFlow.po._id })) && /already in the portal/.test((await saved(dupMail))?.invoiceAutoCheck ?? ''), (await saved(dupMail))?.invoiceAutoCheck);
+
+        const unsureFlow = await acceptedPo('Auto accept unsure', 'GOODS', 1, 20);
+        const unsureMail = await invoiceMail(unsureFlow.po, [{ filename: 'inv-unsure.pdf', mimeType: 'application/pdf', size: 2000 }]);
+        ocrAnswer = cleanAnswer(unsureFlow.po, (await PurchaseOrder.findById(unsureFlow.po._id))!.grandTotal, 'UNSURE-1', 'medium');
+        await backfill(5, 20_000);
+        check('manual review: OCR that is not sure is not accepted on its own', !(await Invoice.exists({ purchaseOrder: unsureFlow.po._id })) && /not sure/.test((await saved(unsureMail))?.invoiceAutoCheck ?? ''), (await saved(unsureMail))?.invoiceAutoCheck);
+        const unsureReview = await call('POST', `/mail/${(await saved(unsureMail))!._id}/invoice-review`, t.procurement, { decision: 'REJECT', reason: 'Unclear scan' });
+        check('manual review: the buyer can still reject it as before', unsureReview.status === 200);
         setOcrClient({ isConfigured: () => false, read: async () => ({}) });
       }
       setGeminiClient();

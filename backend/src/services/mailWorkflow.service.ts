@@ -340,6 +340,8 @@ export async function captureDocument(message: EmailMessageDocument): Promise<Do
   const done = await EmailMessage.updateOne({ _id: message._id, $or: [{ document: { $exists: false } }, { document: null }] }, { $set: set, $pull: { suggestions: { id: po._id } } });
   if (!done.modifiedCount) return null;
   await refreshDocumentSet(po._id);
+  // Read by OCR before it was placed (OCR decided it): accepted on its own when every check is clean
+  if (decision.type === 'INVOICE') await autoAccept(message._id);
   return decision;
 }
 
@@ -431,9 +433,18 @@ export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: 
   if (category && message.category !== category && message.categorySource !== 'manual') Object.assign(set, { category, categorySource: 'gemini' });
   await EmailMessage.updateOne({ _id: message._id }, { $set: set, $unset: { ocrError: '' } });
   if (set.category) message.category = category!;
+  // An emailed invoice already on a PO: accepted on its own when every check is clean
+  if (message.document?.type === 'INVOICE' && message.document.purchaseOrder) await autoAccept(message._id);
   const type = sure && (DOCUMENT_TYPES as readonly string[]).includes(result.documentType.value) ? (result.documentType.value as DocumentType) : undefined;
   return type || refs.length ? { type, texts: refs } : null;
 }
+
+/** Accepts an emailed invoice on its own when OCR's read of it is clean (loaded when needed: it creates invoices) */
+const autoAccept = (id: Types.ObjectId) =>
+  import('./invoiceReview.service').then((m) => m.autoAcceptEmailedInvoice(id)).catch((err) => {
+    console.warn(`[mail] emailed invoice not checked (${(err as Error).name})`);
+    return false;
+  });
 
 const RECHECK_DAYS = 30;
 

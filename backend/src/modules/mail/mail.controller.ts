@@ -17,7 +17,8 @@ import { resolveDocument } from '../../services/mailMatch.service';
 import { reclassify, syncMailbox } from '../../services/mailSync.service';
 import { captureDocument, documentSet, ocrHint, refreshDocumentSet, setDocument } from '../../services/mailWorkflow.service';
 import { billableByPo, documentCheck } from '../../services/emailGuide.service';
-import { InvoiceLineInput, recordInvoice } from '../invoice/invoice.controller';
+import { InvoiceLineInput } from '../invoice/invoice.controller';
+import { acceptEmailedInvoice } from '../../services/invoiceReview.service';
 import { oid } from '../../utils/objectId';
 import { GoodsReceipt } from '../../models/GoodsReceipt';
 import { afterResponse, COMPOSE_KINDS, notifyEmailedInvoiceRejected, notifyRecord, ComposeKind, composePreview, outboundStatus as outboundStatus_, recentSentBy } from '../../services/notify.service';
@@ -501,6 +502,7 @@ export const recordDocuments = asyncHandler(async (req, res) => {
       duplicateOf: m.document?.type === 'INVOICE' ? duplicateOf(m) : undefined,
       failed: { error: m.ocrError, attempts: m.ocrAttempts },
     }),
+    ...(m.document?.type === 'INVOICE' && !m.invoiceReview && m.invoiceAutoCheck && { autoCheck: `Not matched — please review on your own: ${m.invoiceAutoCheck}` }),
     ...(m.document?.type === 'INVOICE' && {
       review: m.invoiceReview ? { decision: m.invoiceReview.decision, at: m.invoiceReview.at, reason: m.invoiceReview.reason ?? null } : null,
       canReview: canReview && !m.invoiceReview,
@@ -541,18 +543,8 @@ export const reviewEmailedInvoice = asyncHandler(async (req, res) => {
     afterResponse(notifyEmailedInvoiceRejected(message._id, user.id));
     return res.json({ decision: 'REJECTED' });
   }
-  // Claimed first, so two clicks cannot create two invoices
-  const claimed = await EmailMessage.updateOne({ _id: message._id, invoiceReview: { $exists: false } }, { $set: { invoiceReview: { decision: 'ACCEPTED', by: oid(user.id), at: new Date() } } });
-  if (!claimed.modifiedCount) throw ApiError.conflict('This invoice was already reviewed');
-  try {
-    const invoice = await recordInvoice(po, header, items!, user, { sourceEmail: message._id });
-    await EmailMessage.updateOne({ _id: message._id }, { $set: { 'invoiceReview.invoice': invoice._id, 'links.invoice': invoice._id } });
-    afterResponse(notifyRecord('invoice', invoice.id, user.id));
-    res.status(201).json({ decision: 'ACCEPTED', invoice });
-  } catch (err) {
-    await EmailMessage.updateOne({ _id: message._id }, { $unset: { invoiceReview: '' } });
-    throw err;
-  }
+  const invoice = await acceptEmailedInvoice(message, po, header, items!, user);
+  res.status(201).json({ decision: 'ACCEPTED', invoice });
 });
 
 /** POs whose three documents are in and Finance has not verified, oldest first (and the last few verified). */

@@ -1068,3 +1068,18 @@ Keep the Journey step count unchanged.
    - It is portal-only: a "Review on Portal" button, and the line "3-way match and approval cannot be completed by replying APPROVE/REJECT to this email. Please review and verify on the platform."
 
 Update the e2e checks, then typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 97: Auto-accept clean OCR-matched emailed invoices; manual review only when flagged
+
+Keep changes strictly minimal and limited to the two points below; list any gaps or risks at the end instead of fixing them.
+
+1. **Auto-accept clean matches:** when an emailed invoice (Document = Invoice) linked to a PO finishes OCR and passes every check, accept it automatically with the Phase 96 Accept logic: create the portal invoice (linked to the email), run the 3-way match and complete the Invoice step. The checks:
+   - high confidence;
+   - the PO number matches;
+   - the vendor matches;
+   - the total matches the remaining billable amount (within rounding);
+   - not a duplicate vendor + invoice number, across emailed and portal invoices.
+2. **Manual review only when mismatched or flagged:** if any check fails (mismatch, low confidence, OCR read error, duplicate), the step stays pending for Procurement (PO creator / Admin) with "Your action: Review emailed invoice" and a clear banner, "Not matched — please review on your own", plus the specific flags.
+   - Accept / Reject, the vendor's neutral status and the portal-only `po.documents` email stay unchanged.
+
+Update the e2e checks (auto-accept on a clean match; manual review on a mismatch or duplicate), then typecheck, build and e2e, and commit and push to `main`.

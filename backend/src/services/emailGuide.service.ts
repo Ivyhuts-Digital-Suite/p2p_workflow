@@ -151,7 +151,7 @@ export async function billableByPo(pos: { _id: Types.ObjectId; grandTotal: numbe
 export async function invoiceEmailsByPo(poIds: Types.ObjectId[]): Promise<Map<string, InvoiceEmailCheck>> {
   if (!poIds.length) return new Map();
   const found = await EmailMessage.find({ direction: 'IN', 'document.type': 'INVOICE', 'document.purchaseOrder': { $in: poIds } })
-    .select('document ocr ocrError ocrAttempts invoiceReview')
+    .select('document ocr ocrError ocrAttempts invoiceReview invoiceAutoCheck')
     .sort({ 'document.at': 1 })
     .limit(500);
   if (!found.length) return new Map();
@@ -167,7 +167,7 @@ export async function invoiceEmailsByPo(poIds: Types.ObjectId[]): Promise<Map<st
     const vendorName = (po.vendor as unknown as { companyName?: string } | null)?.companyName;
     const check = { ...checkInvoiceEmail(m.ocr, { poNumber: po.poNumber, billable: billable.get(id) ?? po.grandTotal, vendorName }, m.document!.at, { error: m.ocrError, attempts: m.ocrAttempts }), emailId: m.id as string };
     if (m.invoiceReview) reviewed.set(id, { ...check, review: { decision: m.invoiceReview.decision, at: m.invoiceReview.at, reason: m.invoiceReview.reason } });
-    else pending.set(id, check);
+    else pending.set(id, m.invoiceAutoCheck ? { ...check, state: 'review', note: `Not matched — please review on your own: ${m.invoiceAutoCheck}` } : check);
   }
   return new Map(poIds.flatMap((p) => {
     const c = pending.get(p.toString()) ?? reviewed.get(p.toString());
