@@ -1185,3 +1185,14 @@ Fix only these three items (no other changes, no refactors):
    - Log it in the PO's Email Thread view and show the existing "Email sent: from … to …" toast.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 106: Fix "Internal server error" on the follow-up buttons
+
+Debug and fix only the `Internal server error` on follow-up buttons across the app (no other changes, no refactors):
+
+1. Audit every follow-up / reminder button and its endpoint: the new Follow up Store button, the approval follow-up and any other reminder.
+2. Find the exact root cause of the 500 on Follow up Store, and check whether any other follow-up endpoint has the same bug.
+3. Fix the root cause on every affected endpoint, and return a clear message instead of a bare "Internal server error".
+4. Verify each follow-up logs to the Email Thread view and returns the "Email sent: from … to …" toast header without crashing.
+
+Run typecheck, build and e2e, and commit and push to `main`.

@@ -351,8 +351,17 @@ export const sendFollowUp = asyncHandler(async (req, res) => {
     const next = step.lastReminderAt ? new Date(step.lastReminderAt.getTime() + FOLLOW_UP_COOLDOWN_MS) : undefined;
     throw new ApiError(429, `A follow-up was sent recently. You can send another after ${next ? next.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' }) : 'an hour'}.`);
   }
-  if (!(await notifyFollowUp(pr._id.toString(), user.id, now))) {
+  let sent = false;
+  let failed = false;
+  try {
+    sent = await notifyFollowUp(pr._id.toString(), user.id, now);
+  } catch (err) {
+    console.warn(`[mail] approval follow-up failed (${(err as Error).name})`);
+    failed = true;
+  }
+  if (!sent) {
     await PurchaseRequisition.updateOne({ _id: pr._id, 'approvals.level': step.level }, { $set: { 'approvals.$.lastReminderAt': step.lastReminderAt ?? null } });
+    if (failed) throw new ApiError(502, 'The follow-up could not be queued. Please try again in a moment.');
     throw ApiError.unprocessable('There is no approver with an email address to send a follow-up to');
   }
   await PurchaseRequisition.updateOne({ _id: pr._id }, { $push: { history: { action: 'FOLLOW_UP_SENT', by: oid(user.id), at: now, remarks: `Follow-up sent to the level ${step.level} approver` } } });

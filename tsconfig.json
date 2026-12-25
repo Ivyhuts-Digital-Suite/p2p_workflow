@@ -1,6 +1,7 @@
 {
   "extends": "./backend/tsconfig.json",
   "compilerOptions": {
+    "module": "commonjs",
     "rootDir": ".",
     "noEmit": true
   },
