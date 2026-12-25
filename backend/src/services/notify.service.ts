@@ -877,7 +877,7 @@ async function paymentEmails(id: string): Promise<Outgoing[]> {
           `Gross amount: ${formatMoney(payment.grossAmount)}`,
           payment.tdsAmount ? `TDS deducted: ${formatMoney(payment.tdsAmount)}` : '',
           `Net amount: ${formatMoney(payment.netAmount)}`,
-          payment.utr ? `Bank UTR: ${payment.utr}` : 'The bank reference follows once the transfer settles.',
+          payment.manualRelease ? `Paid by ${payment.mode ?? 'bank transfer'} outside Pulse Save${payment.utr && !payment.utr.startsWith('MANUAL-') ? `, UTR ${payment.utr}` : ''}. Reference: ${payment.utr}. Any payment receipt is attached.` : payment.utr ? `Bank UTR: ${payment.utr}` : 'The bank reference follows once the transfer settles.',
         ].filter(Boolean),
         path: '/invoices',
       },

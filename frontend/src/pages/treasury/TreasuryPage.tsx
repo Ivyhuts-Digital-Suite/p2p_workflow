@@ -457,6 +457,7 @@ export function TreasuryPage() {
                   <td className="mono small">
                     {p.utr ?? '-'}
                     {p.simulated && <div><span className="badge badge-amber">SIMULATED</span></div>}
+                    {p.manualRelease && <div><span className="badge" title="Paid outside the app: no bank is connected">MANUAL</span></div>}
                   </td>
                   <td>{formatDateTime(p.releasedAt)}</td>
                   <td>

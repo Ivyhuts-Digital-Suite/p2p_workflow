@@ -14,6 +14,8 @@ export interface TransferRequest {
   beneficiaryName: string;
   accountNumber: string;
   ifsc: string;
+  /** A manual release: the bank's UTR for a transfer made outside the app, when Finance gives one */
+  utr?: string;
 }
 
 export interface TransferResult {
@@ -22,15 +24,14 @@ export interface TransferResult {
   utr?: string;
   failureReason?: string;
   simulated?: boolean;
+  /** Paid outside the app (NEFT/RTGS/UPI from the bank's own portal): no bank is connected */
+  manual?: boolean;
 }
 
 /** Refuses a release that can never go through, before the payment changes state. */
 export function assertTransferAllowed(amount: number, mode: PaymentMode) {
   if (mode === PAYMENT_MODE.RTGS && amount < RTGS_MINIMUM) {
     throw ApiError.badRequest(`RTGS requires a minimum of ${RTGS_MINIMUM}; use NEFT/IMPS`);
-  }
-  if (!env.bankApiUrl && env.isProduction) {
-    throw new ApiError(503, 'No bank is configured (BANK_API_URL), so payments cannot be released');
   }
 }
 
@@ -58,8 +59,12 @@ export async function initiateTransfer(req: TransferRequest): Promise<TransferRe
   if (!IFSC_REGEX.test(req.ifsc)) {
     return { status: 'FAILED', failureReason: `Invalid beneficiary IFSC ${req.ifsc}` };
   }
+  if (!env.bankApiUrl && env.isProduction) {
+    // No bank connected: Finance paid it outside the app, so it is recorded as a manual release (no transfer is made)
+    return { status: 'SUCCESS', utr: req.utr?.trim() || `MANUAL-${req.mode}-${req.reference}`, manual: true };
+  }
   if (!env.bankApiUrl) {
-    // Reached only outside production: assertTransferAllowed refuses it in production.
+    // Outside production, a transfer is simulated
     return { status: 'SUCCESS', utr: `SIM-${req.mode}${Date.now()}${randomBytes(2).toString('hex').toUpperCase()}`, simulated: true };
   }
 

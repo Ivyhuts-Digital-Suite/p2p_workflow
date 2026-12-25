@@ -664,6 +664,8 @@ export interface Payment {
   status: string;
   failureReason?: string;
   simulated?: boolean;
+  /** Released by hand: paid outside the app, no bank connected */
+  manualRelease?: boolean;
   approvals?: Approval[];
   attempts?: number;
   pendingAt?: PendingAt;

@@ -9,6 +9,8 @@ export const verifyTaxSchema = z.object({
 
 export const releasePaymentSchema = z.object({
   mode: z.enum(enumValues(PAYMENT_MODE) as [string, ...string[]]).default(PAYMENT_MODE.NEFT),
+  /** For a manual release (no bank connected): the UTR of the transfer made outside the app, if known */
+  utr: z.string().trim().max(40).optional(),
 });
 
 export const paymentDecisionSchema = z.object({ remarks: z.string().trim().optional() });

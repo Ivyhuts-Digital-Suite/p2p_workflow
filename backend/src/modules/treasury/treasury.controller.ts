@@ -177,7 +177,7 @@ export const rejectPayment = asyncHandler(async (req, res) => {
 /** Applies the bank's answer. Only a definite failure stops a payment: an unknown outcome stays PROCESSING until the bank says. */
 async function applyTransferResult(res: Response, paymentId: unknown, transfer: TransferResult) {
   if (transfer.status === 'SUCCESS') {
-    const settled = await settlePayment(paymentId, transfer.utr, transfer.simulated);
+    const settled = await settlePayment(paymentId, transfer.utr, transfer.simulated, transfer.manual);
     return res.json(settled ?? (await Payment.findById(paymentId)));
   }
   if (transfer.status === 'FAILED') {
@@ -229,6 +229,7 @@ async function sendToBank(req: Request, res: Response, from: string) {
     beneficiaryName: beneficiary.accountName,
     accountNumber: beneficiary.accountNumber,
     ifsc: beneficiary.ifsc,
+    utr: req.body.utr,
   });
   return applyTransferResult(res, claimed._id, transfer);
 }

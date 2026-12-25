@@ -909,7 +909,7 @@ async function main() {
   env.bankWebhookSecret = undefined;
   check('the webhook is shut without a configured secret', (await webhook({ reference: 'X', status: 'SUCCESS' })).status === 401);
 
-  // Back to no bank: simulated outside production, refused in production.
+  // Back to no bank: simulated outside production; in production (Phase 120) released by hand, paid outside the app.
   bank.closeAllConnections();
   bank.close();
   env.bankApiUrl = undefined;
@@ -917,8 +917,14 @@ async function main() {
   env.isProduction = true;
   const prodNoBank = await call('POST', `/treasury/payments/${pay6.payment._id}/release`, t.finance, { mode: 'NEFT' });
   env.isProduction = false;
-  check('production refuses to release with no bank configured', prodNoBank.status === 503 && (await paymentOf(pay6.payment._id)).status === 'PENDING_RELEASE', prodNoBank.body);
-  const simulated = await call('POST', `/treasury/payments/${pay6.payment._id}/release`, t.finance, { mode: 'NEFT' });
+  check('production with no bank configured: Finance releases it by hand, marked manual, with a MANUAL reference', prodNoBank.status === 200 && prodNoBank.body.status === 'RELEASED' && prodNoBank.body.manualRelease === true && !prodNoBank.body.simulated && prodNoBank.body.utr === `MANUAL-NEFT-${prodNoBank.body.paymentRef}-1`, prodNoBank.body);
+  const pay6b = await stagedPayment('Bank test six b');
+  env.isProduction = true;
+  const prodWithUtr = await call('POST', `/treasury/payments/${pay6b.payment._id}/release`, t.finance, { mode: 'NEFT', utr: 'UTR998877' });
+  env.isProduction = false;
+  check('a manual release keeps the UTR Finance gives', prodWithUtr.status === 200 && prodWithUtr.body.utr === 'UTR998877' && prodWithUtr.body.manualRelease === true, prodWithUtr.body);
+  const pay6c = await stagedPayment('Bank test six c');
+  const simulated = await call('POST', `/treasury/payments/${pay6c.payment._id}/release`, t.finance, { mode: 'NEFT' });
   check('outside production a transfer is marked simulated', simulated.body.simulated === true && simulated.body.utr.startsWith('SIM-'), simulated.body);
 
   // ---- Journey path and workflow locks ---------------------------------------------------------

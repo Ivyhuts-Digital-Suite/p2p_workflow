@@ -40,6 +40,8 @@ export interface IPayment {
   attempts: number;
   /** True when no real bank was involved */
   simulated: boolean;
+  /** Released by hand: paid outside the app because no bank is connected */
+  manualRelease?: boolean;
   /** Finance user who verified tax compliance */
   verifiedBy: Types.ObjectId;
   /** Who released the funds */
@@ -81,6 +83,7 @@ const paymentSchema = new Schema<IPayment>(
     bankReference: { type: String, index: true, sparse: true },
     attempts: { type: Number, default: 0 },
     simulated: { type: Boolean, default: false },
+    manualRelease: { type: Boolean, default: false },
     verifiedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     releasedBy: { type: Schema.Types.ObjectId, ref: 'User' },
     releasedByName: String,

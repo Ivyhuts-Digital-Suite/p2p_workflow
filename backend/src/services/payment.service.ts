@@ -10,10 +10,10 @@ import { round2 } from '../utils/money';
  * if nothing remains. Only one caller can move a payment out of PROCESSING, so a repeated webhook
  * changes nothing. Returns the payment when this call settled it, or null when it did not.
  */
-export async function settlePayment(paymentId: unknown, utr?: string, simulated = false): Promise<PaymentDocument | null> {
+export async function settlePayment(paymentId: unknown, utr?: string, simulated = false, manualRelease = false): Promise<PaymentDocument | null> {
   const payment = await Payment.findOneAndUpdate(
     { _id: paymentId, status: PAYMENT_STATUS.PROCESSING },
-    { $set: { status: PAYMENT_STATUS.RELEASED, utr, simulated }, $unset: { failureReason: 1 } },
+    { $set: { status: PAYMENT_STATUS.RELEASED, utr, simulated, manualRelease }, $unset: { failureReason: 1 } },
     { new: true },
   );
   if (!payment) return null;
