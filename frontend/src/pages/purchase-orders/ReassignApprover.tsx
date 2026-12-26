@@ -6,6 +6,9 @@ import type { PurchaseOrder } from '../../types';
 
 type Approvers = Awaited<ReturnType<typeof poApi.approvers>>;
 
+/** <Name> (<email>) · <Department>, without the department when there is none */
+const who = (a: { name: string; email: string; department?: string | null }) => `${a.name} (${a.email})${a.department ? ` · ${a.department}` : ''}`;
+
 /** Lets a PO's creator (or Admin) send its waiting approval to another eligible person. Never the creator. */
 export function ReassignApprover({ po, onClose, onDone }: { po: PurchaseOrder; onClose: () => void; onDone: (name: string) => Promise<void> }) {
   const [list, setList] = useState<Approvers | null>(null);
@@ -37,7 +40,7 @@ export function ReassignApprover({ po, onClose, onDone }: { po: PurchaseOrder; o
       <div className="form">
       {list && (
         <p className="muted small">
-          Level {list.level} ({list.role}) is with {po.pendingApprover ? `${po.pendingApprover.name} (${po.pendingApprover.email})` : `any ${list.role} user`}. The PO creator can never approve it.
+          Level {list.level} ({list.role}) is with {list.currentApprover ? who(list.currentApprover) : `any ${list.role} user`}. The PO creator can never approve it.
         </p>
       )}
       {list && !options.length && <p className="small">No other eligible approver is available for this level.</p>}
@@ -48,7 +51,7 @@ export function ReassignApprover({ po, onClose, onDone }: { po: PurchaseOrder; o
             <option value="">Select…</option>
             {options.map((a) => (
               <option key={a._id} value={a._id}>
-                {a.name} ({a.email})
+                {who(a)}
               </option>
             ))}
           </select>

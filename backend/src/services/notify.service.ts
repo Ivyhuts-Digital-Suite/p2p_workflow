@@ -119,6 +119,7 @@ export function footerFor(audience: 'VENDOR' | 'INTERNAL', threadKey: string, ev
   // The Store's GRN request: a reply with the GRN attached is filed on the PO (mailWorkflow.service.ts)
   if (event === 'grn.request') return 'This is an automatic message from Pulse Save. Reply to this email with the GRN attached to send it in, or record it in Pulse Save. Any other reply doesn\'t change the purchase order.';
   if (event === 'pr.approval') return 'This is an automatic message from Pulse Save. To approve, reply "Approved" from this email address; to send it back, reply "Reject: <your reason>". You can also approve or reject in Pulse Save. Any other reply doesn\'t change the requisition.';
+  if (event === 'po.approval') return 'This is an automatic message from Pulse Save. To approve, reply "Approved" from this email address; to reject, reply "Rejected" (a reason after it is optional). You can also approve or reject in Pulse Save. Any other reply doesn\'t change the purchase order.';
   if (audience === 'VENDOR') return 'This is an automatic message from Pulse Save. Submit quotes through the Vendor Portal: emailed quotes are not counted as bids. Replies reach the procurement team.';
   const record = threadKey.startsWith('pr:') ? 'requisition' : threadKey.startsWith('po:') ? 'purchase order' : 'record';
   return `This is an automatic message from Pulse Save. Approve or reject in Pulse Save: replies don't change the ${record}.`;
@@ -166,6 +167,8 @@ interface Outgoing {
   grn?: Types.ObjectId;
   /** Files chosen by the event itself (Finance's PO, GRN and invoice), already within the size limit */
   files?: IOutAttachment[];
+  /** What the person whose action sent it is told ("PO approval mail sent to … for …"), instead of the generic note */
+  toast?: string;
 }
 
 /**
@@ -213,7 +216,10 @@ async function enqueue(out: Outgoing, triggeredBy?: string, attachmentKeys: stri
     });
     // Reported to whoever's action queued it, when the mailbox can send and the address is a real one
     const real = to.filter((a) => !(skipReserved && isReservedAddress(a.email))).map((a) => a.email);
-    if (real.length && settings.gmailConnectedAt && !settings.gmailNeedsReconnect && settings.gmailEmail) queuedThisRequest.getStore()?.push({ from: settings.gmailEmail, to: real, audience: out.audience });
+    const canSend = settings.gmailConnectedAt && !settings.gmailNeedsReconnect && settings.gmailEmail;
+    if (real.length && canSend) queuedThisRequest.getStore()?.push({ from: settings.gmailEmail!, to: real, audience: out.audience, ...(out.toast && { message: out.toast }) });
+    // An email the sender is counting on is reported even when the mailbox cannot send it
+    else if (out.toast && !canSend) queuedThisRequest.getStore()?.push({ from: '', to: [], audience: out.audience, message: `${out.toast.replace(/ mail sent to /, ' mail NOT sent to ')}: Gmail is not connected. Ask them to act in Pulse Save.`, failed: true });
     return doc._id;
   } catch (err) {
     if ((err as { code?: number }).code === 11000) return null;
@@ -382,6 +388,7 @@ const TAG = {
   replyRefused: 'Reply not applied',
   rfq: 'Quote requested',
   poApproval: 'PO approval needed',
+  poRejected: 'PO rejected',
   awarded: 'Bid selected',
   documents: 'Ready for 3-way match (Finance)',
   issued: 'Purchase order issued',
@@ -604,13 +611,18 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
     const next = po.approvals.find((a) => a.status === 'PENDING');
     // Sent to the one approver chosen for it, or else to everyone who can take that level
     const chosen = next?.assignedTo ? await person(next.assignedTo) : [];
+    const creator = await User.findById(po.createdBy).select('name');
     if (next) {
+      const approverLabel = chosen[0]?.name ?? TEAM[activeRole(next.role)] ?? activeRole(next.role);
       out.push({
         event: 'po.approval',
         journeyStep: 'PO generated',
         audience: 'INTERNAL',
-        audienceLabel: chosen[0]?.name ?? TEAM[activeRole(next.role)] ?? activeRole(next.role),
+        audienceLabel: approverLabel,
         to: chosen.length ? chosen : await staff(next.role as Role, po.department),
+        // The PO itself, so it can be read before approving
+        files: await resolveAttachments(['pdf:po'], { purchaseOrder: po._id, rfq: null, invoice: null }),
+        toast: `PO approval mail sent to ${approverLabel} for ${po.poNumber}`,
         threadKey: `po:${po._id}:internal`,
         threadSubject: subjectLine(po.poNumber, title, TAG.poApproval),
         dedupeKey: `po.approval:${po._id}:${next.level}${next.reassignments ? `:r${next.reassignments}` : ''}`,
@@ -618,16 +630,41 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
           template: {
           heading: `Your approval is needed for ${po.poNumber}`,
           why: `The purchase order for "${title}" (${formatMoney(po.grandTotal)} including tax) is above its creator's approval limit, and ${chosen.length ? 'you were chosen to approve it' : 'you are the next approver'}.`,
-          todo: 'Open Pulse Save to approve or reject it. Replying to this email does not approve it.',
+          todo: 'Approve or reject it in Pulse Save, or reply to this email with "Approved", or "Rejected" (a reason after it is optional). The PO is attached.',
           next: 'Once approved, the purchase order is issued and emailed to the vendor.',
           lines: [
-            `Purchase order: ${po.poNumber}`,
+            `Sent for approval by: ${creator?.name ?? 'the PO creator'}`,
+            `Purchase order: ${po.poNumber} — ${title} (${formatMoney(po.grandTotal)})`,
             activeRole(next.role) === ROLES.PROCUREMENT ? guideLine('once approved, the PO goes to the vendor on its own. To send it yourself,', await emailGuide('po', po)) ?? '' : '',
           ].filter(Boolean),
           path: '/purchase-orders',
         },
       });
     }
+  }
+  // The creator hears when the PO is rejected (in Pulse Save or by an emailed "Rejected")
+  if (po.status === PO_STATUS.REJECTED) {
+    const step = po.approvals.find((a) => a.status === 'REJECTED');
+    const by = step?.actedBy ? await User.findById(step.actedBy).select('name') : null;
+    out.push({
+      event: 'po.rejected',
+      journeyStep: 'PO generated',
+      audience: 'INTERNAL',
+      audienceLabel: 'the PO creator',
+      to: await person(po.createdBy),
+      threadKey: `po:${po._id}:internal`,
+      threadSubject: subjectLine(po.poNumber, title, TAG.poRejected),
+      dedupeKey: `po.rejected:${po._id}`,
+      links,
+      template: {
+        heading: `${po.poNumber} was rejected`,
+        why: `${by?.name ?? 'The approver'} rejected the purchase order for "${title}" (${formatMoney(po.grandTotal)} including tax)${step?.remarks ? `: ${step.remarks}` : '.'}`,
+        todo: 'Review it in Pulse Save: cancel it to return its requisitions for re-sourcing.',
+        next: 'The PO is not sent to the vendor.',
+        lines: [`Purchase order: ${po.poNumber}`],
+        path: '/purchase-orders',
+      },
+    });
   }
   // The winner hears at once that they were selected; the PO itself follows (issued here, or from the PO system)
   const award = await RFQ.findById(po.rfq).select('rfqNumber awardedAt');
@@ -889,6 +926,38 @@ async function paymentEmails(id: string): Promise<Outgoing[]> {
  * Answers an approver whose "Approved" or "Reject" reply could not be applied, with the reason, in the requisition's thread.
  * Sent once per reply. Never throws.
  */
+/** Tells a staff member why their emailed "Approved"/"Rejected" on a PO was not applied. */
+export async function notifyPoReplyRefused(messageId: Types.ObjectId, poId: string, userId: Types.ObjectId, reason: string): Promise<void> {
+  if (!emailEnabled()) return;
+  try {
+    const po = await PurchaseOrder.findById(poId).select('poNumber rfq vendor requisitions status');
+    if (!po) return;
+    const waiting = po.status === PO_STATUS.PENDING_APPROVAL;
+    const id = await enqueue({
+      event: 'po.reply-refused',
+      journeyStep: 'PO generated',
+      audience: 'INTERNAL',
+      audienceLabel: 'the approver',
+      to: await person(userId),
+      threadKey: `po:${po._id}:internal`,
+      threadSubject: subjectLine(po.poNumber, po.poNumber, TAG.replyRefused),
+      dedupeKey: `po.reply-refused:${messageId}`,
+      links: { purchaseOrder: po._id, rfq: po.rfq ?? null, vendor: po.vendor ?? null, purchaseRequisition: po.requisitions[0] ?? null, invoice: null },
+      template: {
+        heading: `Your reply about ${po.poNumber} was not applied`,
+        why: `We received your reply, but could not use it: ${reason.replace(/^Not applied:\s*/i, '')}.`,
+        todo: waiting ? 'Approve or reject it in Pulse Save.' : NO_ACTION,
+        next: 'Nothing else changes.',
+        lines: [`Purchase order: ${po.poNumber}`],
+        path: '/purchase-orders',
+      },
+    });
+    if (id) await drainOutbox(Date.now() + 10_000, [id]);
+  } catch (err) {
+    console.warn(`[mail] reply-refused notice failed (${(err as Error).name})`);
+  }
+}
+
 export async function notifyReplyRefused(messageId: Types.ObjectId, prId: string, userId: Types.ObjectId, reason: string): Promise<void> {
   if (!emailEnabled()) return;
   try {
@@ -1014,6 +1083,8 @@ interface QueuedNote {
   from: string;
   to: string[];
   audience: 'VENDOR' | 'INTERNAL';
+  message?: string;
+  failed?: boolean;
 }
 /** The emails queued while handling one request */
 const queuedThisRequest = new AsyncLocalStorage<QueuedNote[]>();
@@ -1029,7 +1100,7 @@ export const reportQueuedEmails: RequestHandler = (req, res, next) => {
   res.json = (payload) => {
     if (notes.length && !res.headersSent) {
       const vendor = req.user?.role === ROLES.VENDOR;
-      const shown = notes.map((n) => ({ from: n.from, to: vendor && n.audience === 'INTERNAL' ? ['the hospital team'] : n.to }));
+      const shown = notes.map((n) => ({ from: n.from, to: vendor && n.audience === 'INTERNAL' ? ['the hospital team'] : n.to, ...(!vendor && n.message && { message: n.message, failed: n.failed }) }));
       res.setHeader(SENT_EMAILS_HEADER, encodeURIComponent(JSON.stringify(shown)));
     }
     return json(payload);

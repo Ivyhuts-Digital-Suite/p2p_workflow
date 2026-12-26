@@ -1296,3 +1296,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 On `/purchase-orders`, a PENDING APPROVAL PO locked for its creator says which person holds the approval ("Approval pending with <Name> (<email>).") and the DOA chain tooltip shows it. The PO creator (or Admin) gets a compact **Reassign approver** button next to Cancel to pick another eligible, active approver for the waiting level (never the PO creator). Reassigning updates the waiting step, records who reassigned it, from whom, to whom and when in the audit trail, and emails the approval request to the new approver.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 122: PO approval email with PDF, sender toast, approve/reject by email reply
+
+The PO approval email (on creation and on every reassignment) says who sent it, the PO number, title and amount, attaches the PO PDF and links to Pulse Save. The sender sees a toast "PO approval mail sent to <Approver> for <PO #>" (or that it was not sent because Gmail is not connected). The assigned approver can reply "Approved" or "Rejected" (optional reason): the sync checks Gmail verified the sender, that they are the currently assigned approver (not the PO creator, not a reassigned-away approver, not an older request), then approves ("Approved via email") or rejects the PO ("Rejected via email", status REJECTED), records it in the audit trail and emails the creator on rejection. Refused replies are answered. The Reassign approver dialog shows `<Name> (<email>) · <Department>`.
+
+Run typecheck, build and e2e, and commit and push to `main`.

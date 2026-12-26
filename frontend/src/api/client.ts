@@ -25,7 +25,10 @@ export function isTransientError(err: unknown): boolean {
 function toastSentEmails(header: unknown) {
   if (typeof header !== 'string' || !header) return;
   try {
-    const sent = JSON.parse(decodeURIComponent(header)) as { from: string; to: string[] }[];
+    const all = JSON.parse(decodeURIComponent(header)) as { from: string; to: string[]; message?: string; failed?: boolean }[];
+    // An email with its own wording ("PO approval mail sent to … for …", or that it could not be sent) says just that
+    for (const e of all.filter((x) => x.message)) setTimeout(() => toast(e.message!, e.failed ? 'info' : 'success', 9000), 0);
+    const sent = all.filter((x) => !x.message);
     for (const from of [...new Set(sent.map((e) => e.from))]) {
       const to = [...new Set(sent.filter((e) => e.from === from).flatMap((e) => e.to))];
       const shown = `${to.slice(0, 3).join(', ')}${to.length > 3 ? ` and ${to.length - 3} more` : ''}`;

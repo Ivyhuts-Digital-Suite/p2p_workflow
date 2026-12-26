@@ -751,7 +751,7 @@ export interface MailSummary {
   /** What OCR read from its first document, when the subject and file names were not enough */
   ocr?: { documentType: string; confidence: 'high' | 'medium' | 'low'; documentNumber: string | null; referenceIds: string[]; vendorName: string | null; grandTotal: number | null; filename: string } | null;
   /** What a reply did: an emailed "Approved" applied to its requisition, or why not */
-  workflowAction: { kind?: 'PR_APPROVAL' | 'PR_REJECTION'; result: 'APPLIED' | 'REFUSED'; detail: string } | null;
+  workflowAction: { kind?: 'PR_APPROVAL' | 'PR_REJECTION' | 'PO_APPROVAL' | 'PO_REJECTION'; result: 'APPLIED' | 'REFUSED'; detail: string } | null;
 }
 
 export type MailDocumentType = 'PO' | 'GRN' | 'INVOICE';

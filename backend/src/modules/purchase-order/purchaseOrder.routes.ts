@@ -24,7 +24,7 @@ router.get('/:id/files/:fileId', ctrl.downloadPoFile);
 router.get('/:id/pdf', ctrl.downloadPoPdf);
 router.post('/from-bid/:bidId', procurement, validate(createPoSchema), notifyAfter('purchaseOrder', bodyId), ctrl.createFromBid);
 router.post('/:id/approve', approvers, validate(approvalActionSchema), notifyAfter('purchaseOrder'), ctrl.approvePurchaseOrder);
-router.post('/:id/reject', approvers, validate(rejectionSchema), ctrl.rejectPurchaseOrder);
+router.post('/:id/reject', approvers, validate(rejectionSchema), notifyAfter('purchaseOrder'), ctrl.rejectPurchaseOrder);
 router.post('/:id/issue', procurement, notifyAfter('purchaseOrder'), ctrl.issuePurchaseOrder);
 router.get('/:id/approvers', ctrl.listPoApprovers);
 router.post('/:id/reassign-approver', validate(reassignApproverSchema), notifyAfter('purchaseOrder'), ctrl.reassignPoApprover);

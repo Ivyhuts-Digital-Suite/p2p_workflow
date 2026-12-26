@@ -2269,9 +2269,55 @@ async function main() {
         const adminBack = await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.admin, { approverId: String(buyerB._id) });
         await settled();
         check('reassign: Admin can reassign, and the new approver is emailed again', adminBack.status === 200 && (await EmailMessage.countDocuments({ event: 'po.approval', 'links.purchaseOrder': chosenPo._id, 'to.email': 'procurement4@p2p.local' })) === 2);
-        const chosenApproves = await call('POST', `/purchase-orders/${chosenPo._id}/approve`, t.procurement4, {});
-        check('PO approver: the chosen buyer approves and the PO is issued', chosenApproves.status === 200 && chosenApproves.body.status === 'ISSUED', chosenApproves.body);
+        // Phase 122: the approval email carries the PO PDF, its creator and how to reply; the sender is told who got it
+        const poMails = await EmailMessage.find({ event: 'po.approval', 'links.purchaseOrder': chosenPo._id }).sort({ createdAt: 1 });
+        const latestAsk = poMails[poMails.length - 1];
+        check('po approval email: the PO PDF is attached', latestAsk.sendStatus === 'SENT' && (latestAsk.outAttachments ?? []).some((f) => f.mimeType === 'application/pdf' && f.name.includes(chosenPo.poNumber)), latestAsk.outAttachments);
+        check('po approval email: says who sent it, the PO and title, the amount and how to reply', /Sent for approval by: /.test(latestAsk.bodyText ?? '') && (latestAsk.bodyText ?? '').includes(`${chosenPo.poNumber} — Approver choice RFQ`) && /reply to this email with "Approved"/.test(latestAsk.bodyText ?? '') && !/does not approve it/.test(latestAsk.bodyText ?? ''), latestAsk.bodyText);
+        const toastNote = (r: Res) => (JSON.parse(decodeURIComponent(r.headers.get('x-sent-emails') ?? '%5B%5D')) as { message?: string }[]).map((n) => n.message).filter(Boolean);
+        check('po approval toast: the sender is told "PO approval mail sent to <name> for <PO>"', toastNote(adminBack).includes(`PO approval mail sent to Bela Buyer for ${chosenPo.poNumber}`), toastNote(adminBack));
+        const apiDepts = (await call('GET', `/purchase-orders/${chosenPo._id}/approvers`, t.procurement)).body;
+        check('reassign: approvers and the current one carry their department (or null)', 'department' in apiDepts.approvers[0] && apiDepts.currentApprover?.name === 'Bela Buyer' && 'department' in apiDepts.currentApprover, apiDepts);
+        // Replies: the creator, an unverified sender and the earlier (reassigned-away) approver are refused
+        const olderAsk = poMails.find((m) => m.to.some((x) => x.email === 'procurement3@p2p.local'))!;
+        const replyPo = (ask: any, from: string, body: string, verified = true) => deliver({ from, subject: `Re: ${ask.subject}`, body, verified, inReplyTo: ask.messageIdHeader, threadId: ask.gmailThreadId });
+        const fromCreator = replyPo(latestAsk, `Buyer <procurement@p2p.local>`, 'Approved');
+        const poUnverified = replyPo(latestAsk, `Bela Buyer <procurement4@p2p.local>`, 'Approved', false);
+        const fromOld = replyPo(olderAsk, `Anand Buyer <procurement3@p2p.local>`, 'Approved');
+        await sync();
         await settled();
+        check('po reply: the PO creator’s "Approved" is refused', (await saved(fromCreator))?.workflowAction?.result === 'REFUSED' && /creator/.test((await saved(fromCreator))?.workflowAction?.detail ?? ''), (await saved(fromCreator))?.workflowAction);
+        check('po reply: an unverified sender is refused', (await saved(poUnverified))?.workflowAction?.result === 'REFUSED');
+        check('po reply: the reassigned-away approver’s reply is refused', (await saved(fromOld))?.workflowAction?.result === 'REFUSED', (await saved(fromOld))?.workflowAction);
+        check('po reply: nothing was approved by those', (await PurchaseOrder.findById(chosenPo._id))?.status === 'PENDING_APPROVAL');
+        const yesPo = replyPo(latestAsk, `Bela Buyer <procurement4@p2p.local>`, 'Approved\n\nThanks');
+        await sync();
+        await settled();
+        const afterYes = (await PurchaseOrder.findById(chosenPo._id))!;
+        const yesStep = afterYes.approvals.find((a) => String(a.actedBy) === String(buyerB._id));
+        check('po reply: the assigned approver’s "Approved" approves it as them and the PO is issued', afterYes.status === 'ISSUED' && yesStep?.remarks === 'Approved via email' && (await saved(yesPo))?.workflowAction?.result === 'APPLIED' && (await saved(yesPo))?.workflowAction?.kind === 'PO_APPROVAL', afterYes.approvals);
+        const { AuditLog: PoReplyAudit } = await import('../src/models/AuditLog');
+        check('po reply: the emailed approval is in the audit trail', !!(await PoReplyAudit.findOne({ action: 'approve-email', entityId: String(chosenPo._id), actorEmail: 'procurement4@p2p.local' })));
+        const poAgain = replyPo(latestAsk, `Bela Buyer <procurement4@p2p.local>`, 'Approved');
+        await sync();
+        check('po reply: a second reply after it was applied changes nothing', (await saved(poAgain))?.workflowAction?.result === 'REFUSED' && (await PurchaseOrder.findById(chosenPo._id))?.status === 'ISSUED');
+        await settled();
+        // "Rejected" (no reason needed) ends a PO, and its creator is emailed
+        const rejPr = await approvedPr('Reply reject monitor', 'GOODS', 1, 80);
+        const rejRfq = await publishedRfq('Reply reject RFQ', rejPr._id);
+        const rejBid = await placeBid(rejRfq, 'vendor1', 80);
+        await call('POST', `/sourcing/rfqs/${rejRfq._id}/close`, t.procurement);
+        const rejPo = (await call('POST', `/sourcing/rfqs/${rejRfq._id}/award`, t.procurement, { bidId: rejBid.body._id, approverId: String(buyerB._id) })).body.po;
+        await settled();
+        const rejAsk = (await EmailMessage.findOne({ event: 'po.approval', 'links.purchaseOrder': rejPo._id }))!;
+        const noPo = replyPo(rejAsk, `Bela Buyer <procurement4@p2p.local>`, 'Rejected');
+        await sync();
+        await settled();
+        const afterNo = (await PurchaseOrder.findById(rejPo._id))!;
+        check('po reply: "Rejected" rejects the PO, logged as "Rejected via email"', afterNo.status === 'REJECTED' && afterNo.approvals.some((a) => a.status === 'REJECTED' && a.remarks === 'Rejected via email') && (await saved(noPo))?.workflowAction?.kind === 'PO_REJECTION', afterNo.approvals);
+        const rejectedMail = await EmailMessage.findOne({ event: 'po.rejected', 'links.purchaseOrder': rejPo._id });
+        check('po reply: the PO creator is emailed that it was rejected', !!rejectedMail && rejectedMail.to.map((x) => x.email).join() === 'procurement@p2p.local' && /Bela Buyer rejected/.test(rejectedMail.bodyText ?? ''), rejectedMail?.to);
+        await call('POST', `/purchase-orders/${rejPo._id}/cancel`, t.procurement, { reason: 'Rejected by approver' });
         await User.updateOne({ _id: procUser._id }, { $set: { doaLimit: ownLimit } });
         await User.deleteMany({ _id: { $in: [buyerA._id, buyerB._id] } });
 

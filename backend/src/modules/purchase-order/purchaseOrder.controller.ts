@@ -363,30 +363,39 @@ export const approvePurchaseOrder = asyncHandler(async (req, res) => {
   const po = await loadPo(req.params.id, user);
   assertStatus(po, [PO_STATUS.PENDING_APPROVAL]);
 
+  await approvePoAs(po, user, overrideRemarks(user, req.body.remarks));
+  res.json(po);
+});
+
+/** Approves the PO's waiting level as this person (the Approve button and an emailed "Approved" alike). */
+export async function approvePoAs(po: PurchaseOrderDocument, user: AuthUser, remarks?: string) {
   const step = assertCanApprove(po, user);
   step.status = APPROVAL_STATUS.APPROVED;
   step.actedBy = oid(user.id);
   step.actedAt = new Date();
-  step.remarks = overrideRemarks(user, req.body.remarks);
-
+  step.remarks = remarks;
   // The final approval issues the PO to the vendor: there is no separate issue step.
   issueIfFullyApproved(po);
   await po.save();
-  res.json(po);
-});
+}
+
+/** Rejects the PO's waiting level as this person; a rejected PO goes no further. */
+export async function rejectPoAs(po: PurchaseOrderDocument, user: AuthUser, remarks?: string) {
+  const step = assertCanApprove(po, { ...user, doaLimit: Number.MAX_SAFE_INTEGER }); // rejecting needs no limit
+  step.status = APPROVAL_STATUS.REJECTED;
+  step.actedBy = oid(user.id);
+  step.actedAt = new Date();
+  step.remarks = remarks;
+  po.status = PO_STATUS.REJECTED;
+  await po.save();
+}
 
 export const rejectPurchaseOrder = asyncHandler(async (req, res) => {
   const user = currentUser(req);
   const po = await loadPo(req.params.id, user);
   assertStatus(po, [PO_STATUS.PENDING_APPROVAL]);
 
-  const step = assertCanApprove(po, { ...user, doaLimit: Number.MAX_SAFE_INTEGER }); // rejecting needs no limit
-  step.status = APPROVAL_STATUS.REJECTED;
-  step.actedBy = oid(user.id);
-  step.actedAt = new Date();
-  step.remarks = overrideRemarks(user, req.body.remarks, true);
-  po.status = PO_STATUS.REJECTED;
-  await po.save();
+  await rejectPoAs(po, user, overrideRemarks(user, req.body.remarks, true));
   res.json(po);
 });
 
@@ -414,7 +423,9 @@ async function loadReassignable(id: string, user: AuthUser) {
 export const listPoApprovers = asyncHandler(async (req, res) => {
   const po = await loadReassignable(req.params.id, currentUser(req));
   const { step, approvers } = await pendingStepApprovers(po);
-  res.json({ level: step?.level ?? null, role: step?.role ?? null, current: step?.assignedTo ?? null, approvers });
+  const holder = step?.assignedTo ? await User.findById(step.assignedTo).select('name email department').populate('department', 'name') : null;
+  const currentApprover = holder ? { _id: holder._id, name: holder.name, email: holder.email, department: (holder.department as unknown as { name?: string } | null)?.name ?? null } : null;
+  res.json({ level: step?.level ?? null, role: step?.role ?? null, current: step?.assignedTo ?? null, currentApprover, approvers });
 });
 
 /** Sends the PO's waiting approval to another eligible person; the audit trail records from whom to whom. */

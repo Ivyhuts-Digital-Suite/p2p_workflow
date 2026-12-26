@@ -211,6 +211,9 @@ export const sourcingApi = {
     data<Bid>(api.patch(`/sourcing/bids/${bidId}/quality-score`, { qualityScore })),
 };
 
+/** Someone a PO's waiting approval can go to */
+type PoApprover = { _id: string; name: string; email: string; department: string | null };
+
 export const poApi = {
   list: (params?: Record<string, string>) => data<PurchaseOrder[]>(api.get('/purchase-orders', { params })),
   summary: () => data<PoSummary>(api.get('/purchase-orders/summary')),
@@ -223,7 +226,7 @@ export const poApi = {
   issue: (id: string, emailAttachments?: string[]) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/issue`, undefined, emailOpts(emailAttachments))),
   cancel: (id: string, reason: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/cancel`, { reason })),
   approvers: (id: string) =>
-    data<{ level: number | null; role: string | null; current: string | null; approvers: { _id: string; name: string; email: string }[] }>(api.get(`/purchase-orders/${id}/approvers`)),
+    data<{ level: number | null; role: string | null; current: string | null; currentApprover: PoApprover | null; approvers: PoApprover[] }>(api.get(`/purchase-orders/${id}/approvers`)),
   reassignApprover: (id: string, approverId: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/reassign-approver`, { approverId })),
 };
 

@@ -53,7 +53,7 @@ export interface IOcrSummary {
 /** What a reply did to the workflow: an approver's "Approved" applied, or why it was not. */
 export interface IWorkflowAction {
   /** PR_APPROVAL: an "Approved" reply, or an unclear one. PR_REJECTION: a "Reject: <reason>" reply. */
-  kind: 'PR_APPROVAL' | 'PR_REJECTION';
+  kind: 'PR_APPROVAL' | 'PR_REJECTION' | 'PO_APPROVAL' | 'PO_REJECTION';
   result: 'APPLIED' | 'REFUSED';
   detail: string;
   record?: Types.ObjectId | null;
@@ -304,7 +304,7 @@ const emailMessageSchema = new Schema<IEmailMessage>(
     workflowAction: {
       type: new Schema<IWorkflowAction>(
         {
-          kind: { type: String, enum: ['PR_APPROVAL', 'PR_REJECTION'], required: true },
+          kind: { type: String, enum: ['PR_APPROVAL', 'PR_REJECTION', 'PO_APPROVAL', 'PO_REJECTION'], required: true },
           result: { type: String, enum: ['APPLIED', 'REFUSED'], required: true },
           detail: { type: String, default: '' },
           record: { type: Schema.Types.ObjectId, default: null },

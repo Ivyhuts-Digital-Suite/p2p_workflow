@@ -9,11 +9,12 @@ import { EMAIL_APPROVAL_REMARK, PurchaseRequisition } from '../models/PurchaseRe
 import { User } from '../models/User';
 import { Vendor } from '../models/Vendor';
 import { approvePrAs, rejectPrAs } from '../modules/requisition/requisition.controller';
+import { approvePoAs, rejectPoAs } from '../modules/purchase-order/purchaseOrder.controller';
 import { AuthUser } from '../types/auth';
 import { loadSettings } from './integrations.service';
 import { resolveDocument } from './mailMatch.service';
 import { documentNumbers } from './mailParse';
-import { notifyRecord, notifyReplyRefused } from './notify.service';
+import { notifyPoReplyRefused, notifyRecord, notifyReplyRefused } from './notify.service';
 import { OCR_MIME_TYPES, OcrContext, OcrResult, ocrConfigured, readDocument } from './ocr.service';
 import { readDriveFile } from './driveStorage.service';
 import { accessTokenFor } from './integrations.service';
@@ -71,13 +72,14 @@ const HINT = 'to approve, reply "Approved"; to send it back, reply "Reject: <you
  *  - a bare "Reject", "Rejected?" or a "Not approved" is unclear: nothing changes and the approver is told how to reply;
  *  - anything else (a question, "Approved, but…") is just an email.
  */
-export function replyDecision(body: string): ReplyDecision {
+export function replyDecision(body: string, reasonOptional = false): ReplyDecision {
   if (isApprovalReply(body)) return { kind: 'approve' };
   const paragraph = (replyText(body).split(/\n\s*\n/)[0] ?? '').split('\n').map((l) => l.trim()).filter(Boolean).join(' ');
   const reject = paragraph.match(/^(?:i\s+)?reject(?:ed)?\b\s*([:\-\u2013,]?)\s*([\s\S]*)$/i);
   if (reject) {
     const reason = reject[2].trim().slice(0, MAX_REASON);
     if (/^\?/.test(reason)) return { kind: 'unclear', hint: `Not applied: it was not clear whether you meant to reject it; ${HINT}` };
+    if (!/[\p{L}\p{N}]/u.test(reason) && reasonOptional) return { kind: 'reject', reason: '' };
     if (!/[\p{L}\p{N}]/u.test(reason)) return { kind: 'unclear', hint: 'Not applied: a rejection needs a reason. Reply "Reject: <your reason>" to send it back' };
     return { kind: 'reject', reason };
   }
@@ -89,7 +91,7 @@ export function replyDecision(body: string): ReplyDecision {
 async function approvalEmailFor(message: Pick<IEmailMessage, 'inReplyTo' | 'references'>) {
   const ids = [message.inReplyTo, ...(message.references ?? [])].filter((v): v is string => !!v);
   if (!ids.length) return null;
-  return EmailMessage.findOne({ direction: 'OUT', event: 'pr.approval', messageIdHeader: { $in: ids } }).sort({ sentAt: -1 }).select('dedupeKey to recipientUserIds links');
+  return EmailMessage.findOne({ direction: 'OUT', event: { $in: ['pr.approval', 'po.approval'] }, messageIdHeader: { $in: ids } }).sort({ sentAt: -1 }).select('event dedupeKey to recipientUserIds links');
 }
 
 const authUserOf = (u: { _id: Types.ObjectId; name: string; email: string; role: string; department?: Types.ObjectId | null; vendor?: Types.ObjectId | null; doaLimit?: number }): AuthUser => ({
@@ -111,10 +113,11 @@ const authUserOf = (u: { _id: Types.ObjectId; name: string; email: string; role:
  */
 export async function applyEmailApproval(message: EmailMessageDocument): Promise<IEmailMessage['workflowAction'] | null> {
   if (message.direction !== 'IN' || message.category === 'SPAM' || message.workflowAction) return null;
-  const decision = replyDecision(message.bodyText ?? '');
-  if (!decision) return null;
   const original = await approvalEmailFor(message);
   if (!original?.dedupeKey) return null;
+  if (original.event === 'po.approval') return applyPoEmailApproval(message, original);
+  const decision = replyDecision(message.bodyText ?? '');
+  if (!decision) return null;
   const [, prId, round, level] = original.dedupeKey.split(':');
   if (!Types.ObjectId.isValid(prId)) return null;
 
@@ -152,6 +155,61 @@ export async function applyEmailApproval(message: EmailMessageDocument): Promise
   if (claimed.modifiedCount && action.result === 'APPLIED') await notifyRecord('requisition', prId, user!._id.toString());
   // A refused reply from a staff account is answered, so the approver knows to act in Pulse Save
   if (claimed.modifiedCount && action.result === 'REFUSED' && user) await notifyReplyRefused(message._id, prId, user._id, action.detail);
+  return action;
+}
+
+export const PO_EMAIL_APPROVAL_REMARK = 'Approved via email';
+export const PO_EMAIL_REJECTION_REMARK = 'Rejected via email';
+
+/**
+ * An emailed "Approved" or "Rejected" on a PO approval email. Strict maker-checker: only the person the waiting level
+ * is assigned to now (or, with no one assigned, someone the email went to), never the PO's creator, and only for the
+ * request still current (the same level, not since reassigned).
+ */
+async function applyPoEmailApproval(message: EmailMessageDocument, original: NonNullable<Awaited<ReturnType<typeof approvalEmailFor>>>) {
+  const decision = replyDecision(message.bodyText ?? '', true);
+  if (!decision) return null;
+  const [, poId, level, round] = original.dedupeKey!.split(':');
+  if (!Types.ObjectId.isValid(poId)) return null;
+  const kind = decision.kind === 'reject' ? ('PO_REJECTION' as const) : ('PO_APPROVAL' as const);
+  const refuse = (detail: string, by?: Types.ObjectId | null) => ({ kind, result: 'REFUSED' as const, detail, record: new Types.ObjectId(poId), by: by ?? null, at: new Date() });
+  const from = message.from.email.trim().toLowerCase();
+  const user = await User.findOne({ email: from, isActive: true }).select('name email role department vendor doaLimit');
+  const po = await PurchaseOrder.findById(poId);
+  const pending = po?.approvals.find((a) => a.status === APPROVAL_STATUS.PENDING);
+  const wentTo = !!user && ((original.recipientUserIds ?? []).some((id) => id.equals(user._id)) || original.to.some((a) => a.email.trim().toLowerCase() === from));
+  const sameRequest = !!pending && String(pending.level) === level && (round ? `r${pending.reassignments ?? 0}` === round : !pending.reassignments);
+  let action: NonNullable<IEmailMessage['workflowAction']>;
+
+  if (!message.senderVerified) action = refuse('Not applied: Gmail could not verify the sender, so approve in Pulse Save', user?._id);
+  else if (user && po?.createdBy.equals(user._id)) action = refuse('Not applied: the PO creator cannot approve or reject their own PO', user._id);
+  else if (!user || !wentTo) action = refuse('Not applied: the reply did not come from the approver this email was sent to', user?._id);
+  else if (!po || po.status !== PO_STATUS.PENDING_APPROVAL || !pending) action = refuse(`Not applied: the purchase order is ${po?.status ?? 'missing'}, not waiting for approval`, user._id);
+  else if (!sameRequest) action = refuse('Not applied: this replies to an older approval request (the PO was reassigned or moved on since)', user._id);
+  else if (pending.assignedTo && !pending.assignedTo.equals(user._id)) action = refuse('Not applied: the approval is now assigned to someone else', user._id);
+  else if (decision.kind === 'unclear') action = refuse(decision.hint, user._id);
+  else {
+    try {
+      if (decision.kind === 'reject') {
+        const remarks = decision.reason ? `${PO_EMAIL_REJECTION_REMARK}: ${decision.reason}` : PO_EMAIL_REJECTION_REMARK;
+        await rejectPoAs(po, authUserOf(user), remarks);
+        action = { kind, result: 'APPLIED', detail: `Rejected ${po.poNumber} as ${user.name}${decision.reason ? `: ${decision.reason}` : ''}`, record: po._id, by: user._id, at: new Date() };
+      } else {
+        await approvePoAs(po, authUserOf(user), PO_EMAIL_APPROVAL_REMARK);
+        action = { kind, result: 'APPLIED', detail: `Approved ${po.poNumber} as ${user.name}`, record: po._id, by: user._id, at: new Date() };
+      }
+    } catch (err) {
+      action = refuse(`Not applied: ${(err as Error).message}`, user._id);
+    }
+  }
+  const claimed = await EmailMessage.updateOne({ _id: message._id, workflowAction: { $exists: false } }, { $set: { workflowAction: action } });
+  message.workflowAction = action;
+  if (claimed.modifiedCount) {
+    const { AuditLog } = await import('../models/AuditLog');
+    await AuditLog.create({ actor: user?._id, actorEmail: from, actorRole: user?.role, module: 'purchase-orders', action: action.result === 'APPLIED' ? (kind === 'PO_APPROVAL' ? 'approve-email' : 'reject-email') : 'email-reply-refused', method: 'EMAIL', path: `/purchase-orders/${poId}/email-reply`, entityId: poId, statusCode: action.result === 'APPLIED' ? 200 : 422, success: action.result === 'APPLIED', remarks: action.detail }).catch(() => undefined);
+  }
+  if (claimed.modifiedCount && action.result === 'APPLIED') await notifyRecord('purchaseOrder', poId, user!._id.toString());
+  if (claimed.modifiedCount && action.result === 'REFUSED' && user) await notifyPoReplyRefused(message._id, poId, user._id, action.detail);
   return action;
 }
 
