@@ -1,11 +1,11 @@
 import { EmailInstead } from '../../components/EmailInstead';
-import { Fragment, useState } from 'react';
+import { Fragment, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { DocumentsPanel } from '../../components/MailViews';
 import { RecordFiles } from '../../components/Files';
 import { poApi } from '../../api/services';
 import { confirmVendorEmail, emailLabel, useOutboundEmail } from '../../components/outboundEmail';
-import { askReason, Modal } from '../../components/overlays';
+import { askReason, Modal, toast } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
@@ -50,6 +50,22 @@ export function PurchaseOrdersPage() {
     params.delete('review');
     setParams(params, { replace: true });
   };
+  // "Upload / Record manually" from a Documents modal: open the GRN or invoice form for that PO, under the usual rules
+  useEffect(() => {
+    const record = params.get('record');
+    const po = record && data?.find((p) => p._id === params.get('focus'));
+    if (!record || !data) return;
+    params.delete('record');
+    setParams(params, { replace: true });
+    if (!po) return void toast('That purchase order is not in this list. Try the "All" tab.', 'info');
+    if (record === 'grn') {
+      if (hasRole('STORE') && po.invoiceToReceive) setReceiving(po);
+      else toast(`${po.poNumber}: a GRN cannot be recorded for it right now (nothing left to receive, or it is not issued yet).`, 'info');
+    } else if (record === 'invoice') {
+      if (hasRole('FINANCE') && po.canInvoice) setInvoicing(po._id);
+      else toast(`${po.poNumber}: an invoice cannot be recorded for it right now (nothing left to invoice).`, 'info');
+    }
+  }, [data, params]); // eslint-disable-line react-hooks/exhaustive-deps
   const email = useOutboundEmail();
   const action = useAction(async () => {
     await Promise.all([reload(), summary.reload()]);

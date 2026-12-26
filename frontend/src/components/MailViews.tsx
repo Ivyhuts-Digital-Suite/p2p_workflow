@@ -1,5 +1,7 @@
 import { openPreview } from './DocumentPreview';
 import { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { useAuth } from '../context/AuthContext';
 import { errorMessage } from '../api/client';
 import { mailApi } from '../api/services';
 import { useApi } from '../hooks/useApi';
@@ -451,6 +453,9 @@ export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids
   const [busy, setBusy] = useState(false);
   // The emailed invoice whose review form is open
   const [reviewing, setReviewing] = useState<string | null>(null);
+  const { hasRole } = useAuth();
+  const navigate = useNavigate();
+  const location = useLocation();
   if (error) return <ErrorBanner message={error} />;
   if (loading && !data) return <p className="muted">Loading documents…</p>;
   if (!data) return <Empty>No purchase order on this record yet, so no documents.</Empty>;
@@ -525,7 +530,23 @@ export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids
                 ))}
               </ul>
             ) : portalHas(c.type) ? null : (
-              <p className="muted small">Not received yet.</p>
+              <p className="muted small">
+                Not received yet.{' '}
+                {/* When the email CC was missed: the same GRN / invoice recording form as in the portal, same rules */}
+                {((c.type === 'GRN' && hasRole('STORE')) || (c.type === 'INVOICE' && hasRole('FINANCE'))) && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      const to = `/purchase-orders?focus=${docs.purchaseOrder.id}&record=${c.type === 'GRN' ? 'grn' : 'invoice'}`;
+                      // Already on the PO page: replace the review URL so its modal closes and the form opens
+                      navigate(to, { replace: location.pathname === '/purchase-orders' });
+                    }}
+                  >
+                    Upload / Record manually
+                  </button>
+                )}
+              </p>
             )}
           </section>
         ))}

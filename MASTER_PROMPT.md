@@ -1308,3 +1308,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 Debug why reassigning a PO approver showed no toast and seemed to send no email. Root cause: Gmail is connected and the approval emails (with the PO PDF) were queued, but every approver address was on a reserved test domain, so each email was skipped as undeliverable and no toast was reported. Fix: the sender is told "PO approval mail NOT sent to <Approver> for <PO #>: their email address (…) cannot receive mail. Update it in Admin → Users", and "Email is off: notify <Approver> to approve <PO #> in Pulse Save." when email is switched off.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 124: "Upload / Record manually" in the Documents modal
+
+In the `Documents: <PO #>` modal, the Purchase order column stays as-is (it is always a portal record, so it shows ✓ with no upload button). The Goods receipt (GRN) and Final invoice columns, when "Not received yet.", get a compact **Upload / Record manually** button (GRN for the Store, invoice for Finance; Admin too). It opens the existing GRN or invoice recording form on `/purchase-orders` for that PO, under the same rules, so work can go on when the email CC was missed. CC email ingestion and the Finance verification gate are unchanged.
+
+Run typecheck, build and e2e, and commit and push to `main`.
