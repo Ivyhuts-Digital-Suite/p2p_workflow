@@ -1545,7 +1545,7 @@ async function main() {
         fake.calls.revoked.push(token);
       },
       // A tiny Gmail: inbound messages with a change history, sent mail, attachments; and a tiny Drive.
-      mail: { messages: new Map<string, any>(), historyId: 100, history: [] as { id: number; msgId: string; relabelled?: boolean }[], sent: [] as { mime: string; threadId?: string }[], gets: 0 },
+      mail: { messages: new Map<string, any>(), historyId: 100, history: [] as { id: number; msgId: string; relabelled?: boolean }[], sent: [] as { mime: string; threadId?: string }[], gets: 0, attachmentBytes: new Map<string, Buffer>() },
       files: new Map<string, { name: string; mimeType: string; data: Buffer }>(),
       mailFlags: { historyExpired: false, sendFail: false, uploadFail: false },
       gmailProfile: async () => ({ email: 'office@hospital.test', historyId: String(fake.mail.historyId) }),
@@ -1561,7 +1561,7 @@ async function main() {
         if (!message) throw new GoogleError('http_404');
         return message;
       },
-      getAttachment: async (_token: string, _messageId: string, attachmentId: string) => Buffer.from(`bytes of ${attachmentId}`),
+      getAttachment: async (_token: string, _messageId: string, attachmentId: string) => fake.mail.attachmentBytes.get(attachmentId) ?? Buffer.from(`bytes of ${attachmentId}`),
       sendMessage: async (_token: string, mime: string, threadId?: string) => {
         if (fake.mailFlags.sendFail) throw new GoogleError('http_500');
         const id = `sent-${fake.mail.sent.length + 1}`;
@@ -1944,6 +1944,45 @@ async function main() {
       const resorted = await call('POST', `/mail/${q!._id}/reclassify`, t.procurement);
       check('mail: re-classify sorts it again', resorted.status === 200 && resorted.body.category === 'RFQ_QUOTE' && resorted.body.categorySource === 'rules');
       check('mail: mail changes are audited', (await AuditLog.countDocuments({ module: 'mail', action: { $in: ['link', 'status', 'category'] } })) >= 3);
+
+      // Phase 125: PO/PR matching tiers. 1) a number in the body; 2) the attachment's PDF text, then OCR; 3) "Needs linking"
+      {
+        const { deflateSync } = await import('zlib');
+        const { resetOcrRateLimit: resetOcr } = await import('../src/services/mailWorkflow.service');
+        const tierPo = (await acceptedPo('Tier match gloves', 'GOODS', 1, 40)).po;
+        const pdfWith = (text: string) => Buffer.concat([Buffer.from('%PDF-1.4\n1 0 obj << /Length 99 /Filter /FlateDecode >>\nstream\n', 'latin1'), deflateSync(Buffer.from(`BT /F1 12 Tf ${text} ET`, 'latin1')), Buffer.from('\nendstream\nendobj\n%%EOF', 'latin1')]);
+        const [head, tail] = [tierPo.poNumber.slice(0, 8), tierPo.poNumber.slice(8)];
+        const bodyMail = deliver({ from: 'Buyer <procurement@p2p.local>', subject: 'Delivery question', body: `Please check ${tierPo.poNumber} for the gloves.`, verified: true });
+        const pdfMail = deliver({ from: `TechNova <${vendor1Email}>`, subject: 'Documents attached', body: 'Please find attached.', verified: true, attachments: [{ filename: 'scan.pdf', mimeType: 'application/pdf', size: 900 }] });
+        fake.mail.attachmentBytes.set(`${pdfMail}-att-0`, pdfWith(`[(${head})-20(${tail})] TJ`));
+        const loose = deliver({ from: `TechNova <${vendor1Email}>`, subject: 'Paperwork', body: 'See attached.', verified: true, attachments: [{ filename: 'misc.pdf', mimeType: 'application/pdf', size: 900 }] });
+        fake.mail.attachmentBytes.set(`${loose}-att-0`, pdfWith('(Nothing to see here) Tj'));
+        const forged = deliver({ from: `TechNova <${vendor1Email}>`, subject: 'Docs', body: 'Attached.', verified: false, attachments: [{ filename: 'f.pdf', mimeType: 'application/pdf', size: 900 }] });
+        fake.mail.attachmentBytes.set(`${forged}-att-0`, pdfWith(`(${tierPo.poNumber}) Tj`));
+        await sync();
+        const b = await saved(bodyMail);
+        check('match tier 1: a PO number in the body links the email (no number in the subject)', String(b?.links.purchaseOrder) === String(tierPo._id) && b?.matchMethod === 'body', { links: b?.links, m: b?.matchMethod });
+        const p1 = await saved(pdfMail);
+        check('match tier 2: the PO number in the attached PDF\u2019s text links it, "Matched via attachment"', String(p1?.links.purchaseOrder) === String(tierPo._id) && p1?.matchMethod === 'attachment' && !p1?.needsLinking, { links: p1?.links, m: p1?.matchMethod });
+        const l1 = await saved(loose);
+        check('match tier 3: no PO or PR anywhere: flagged "Needs linking", not dropped', l1?.needsLinking === true && !l1.links.purchaseOrder);
+        check('match tier 3: an unverified sender\u2019s attachment never links it', (await saved(forged))?.needsLinking === true && !(await saved(forged))?.links.purchaseOrder);
+        const queue = await call('GET', '/mail?direction=IN&linked=needs', t.procurement);
+        check('needs linking: the Mailbox filter lists it, with the badge flag', queue.body.items?.some((m: any) => m.id === String(l1!._id) && m.needsLinking === true), queue.body.items?.map((m: any) => m.subject));
+        const targets = await call('GET', '/mail/link-targets', t.procurement);
+        check('needs linking: Procurement gets open POs and PRs to pick from; a vendor cannot', targets.status === 200 && targets.body.some((x: any) => x.id === String(tierPo._id) && x.label.startsWith(tierPo.poNumber)) && targets.body.some((x: any) => x.kind === 'purchaseRequisition') && (await call('GET', '/mail/link-targets', t.vendor1)).status === 403, targets.body?.slice?.(0, 3));
+        const linkedByHand = await call('POST', `/mail/${l1!._id}/link`, t.procurement, { kind: 'purchaseOrder', id: String(tierPo._id) });
+        check('needs linking: linking it by hand clears the flag', linkedByHand.status === 200 && (await saved(loose))?.needsLinking === false && String((await saved(loose))?.links.purchaseOrder) === String(tierPo._id));
+        // OCR fallback: an image with no number in its words, whose OCR reading names the PO
+        setOcrClient({ isConfigured: () => true, read: async () => ({ documentType: { value: 'OTHER', confidence: 'low' }, documentNumber: { value: null, confidence: 'low' }, referenceIds: [{ value: tierPo.poNumber, confidence: 'high' }], lineItems: [], boxes: { value: null, confidence: 'low' } }) });
+        resetOcr();
+        const photo = deliver({ from: `TechNova <${vendor1Email}>`, subject: 'Photo', body: 'Photo attached.', verified: true, attachments: [{ filename: 'photo.jpg', mimeType: 'image/jpeg', size: 900 }] });
+        await sync();
+        setOcrClient({ isConfigured: () => false, read: async () => ({}) });
+        resetOcr();
+        const ph = await saved(photo);
+        check('match tier 2: OCR\u2019s reading of an image links it when the words had no number', String(ph?.links.purchaseOrder) === String(tierPo._id) && ph?.matchMethod === 'attachment', { links: ph?.links, m: ph?.matchMethod, err: ph?.ocrError });
+      }
 
       // Attachments: downloaded, never shown in the page; copied to Drive when Drive is connected
       const attachmentId = opened.body.attachments[0].id as string;

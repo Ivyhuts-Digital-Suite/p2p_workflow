@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import { inflateSync } from 'zlib';
 import { ROLES, Role } from '../constants/roles';
 import { APPROVAL_STATUS, INVOICE_STATUS, PO_STATUS, PR_STATUS } from '../constants/status';
 import { GoodsReceipt } from '../models/GoodsReceipt';
@@ -660,4 +661,101 @@ export async function afterImport(message: EmailMessageDocument): Promise<void> 
   } catch (err) {
     console.warn(`[mail] document not attached (${(err as Error).name})`);
   }
+  try {
+    await linkFromAttachments(message);
+  } catch (err) {
+    console.warn(`[mail] attachment reference not read (${(err as Error).name})`);
+  }
+}
+
+// ---- 3. No PO or PR in the words: the attachment's own reference, else a person links it ------------------------
+
+const ORDER_NUMBER = /\b(PO|PR)-\d{4}-\d{5}\b/gi;
+const orderNumbers = (text: string) => [...new Set([...text.matchAll(ORDER_NUMBER)].map((m) => m[0].toUpperCase()))].slice(0, 10);
+const MAX_PDF_STREAMS = 200;
+
+/**
+ * The text of a PDF, roughly: what its text operators show, from plain and Flate-compressed content streams.
+ * A number split by kerning ("[(PO-2026-)-20(00001)] TJ") is joined again. Fonts with custom encodings give nothing:
+ * those are left to OCR. Never throws.
+ */
+export function pdfText(data: Buffer): string {
+  const raw = data.toString('latin1');
+  const contents = [raw];
+  let streams = 0;
+  for (const m of raw.matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)) {
+    if (++streams > MAX_PDF_STREAMS) break;
+    try {
+      contents.push(inflateSync(Buffer.from(m[1], 'latin1')).toString('latin1'));
+    } catch {
+      /* not compressed, or not Flate: the raw text above already has it */
+    }
+  }
+  const literal = /\(((?:[^()\\]|\\.)*)\)/g;
+  return contents
+    .map((c) =>
+      [...c.matchAll(/\[((?:[^\]\\]|\\.)*)\]\s*TJ|\(((?:[^()\\]|\\.)*)\)\s*Tj/g)]
+        .map((m) => (m[1] !== undefined ? [...m[1].matchAll(literal)].map((x) => x[1]).join('') : m[2]))
+        .join(' '),
+    )
+    .join('\n')
+    .replace(/\\([()\\])/g, '$1');
+}
+
+/** A PO or PR number that exists and that this sender may send about: staff any, a vendor only its own POs */
+async function trustedOrder(numbers: string[], sender: Sender) {
+  for (const number of numbers) {
+    const doc = await resolveDocument(number);
+    if (!doc || (doc.kind !== 'purchaseOrder' && doc.kind !== 'purchaseRequisition')) continue;
+    if (sender.kind === 'VENDOR' && !(doc.kind === 'purchaseOrder' && sender.vendor && doc.vendor?.equals(sender.vendor))) continue;
+    if (!sender.kind) continue;
+    return doc;
+  }
+  return null;
+}
+
+/**
+ * Incoming mail with a document attached but no PO or PR found in its subject or body: the PDF's text is searched
+ * for a PO-/PR- number first (free), then OCR's reading of the attachment (rate-limited; any failure just skips it).
+ * A real, trusted number links it ("attachment") and the usual document rules run. Otherwise it is flagged
+ * "Needs linking" for Procurement, never silently dropped.
+ */
+export async function linkFromAttachments(message: EmailMessageDocument): Promise<'linked' | 'needs_linking' | null> {
+  const fresh = await EmailMessage.findById(message._id);
+  if (!fresh || fresh.direction !== 'IN' || fresh.category === 'SPAM') return null;
+  if (fresh.links?.purchaseOrder || fresh.links?.purchaseRequisition) {
+    if (fresh.needsLinking) await EmailMessage.updateOne({ _id: fresh._id }, { $set: { needsLinking: false } });
+    return null;
+  }
+  const files = fresh.attachments.filter(isDocumentFile);
+  if (!files.length) return null;
+  let doc: Awaited<ReturnType<typeof trustedOrder>> = null;
+  if (fresh.senderVerified) {
+    const sender = await senderOf(fresh.from.email);
+    for (const f of files.filter((a) => /pdf/i.test(a.mimeType) || /\.pdf$/i.test(a.filename)).slice(0, 3)) {
+      if (doc || f.size > MAX_UPLOAD_BYTES || (!f.driveFileId && !f.gmailAttachmentId)) continue;
+      try {
+        const data = f.driveFileId ? (await readDriveFile(f.driveFileId)).data : await gateway().getAttachment(await accessTokenFor('gmail'), fresh.gmailId!, f.gmailAttachmentId!);
+        doc = await trustedOrder(orderNumbers(pdfText(data)), sender);
+      } catch {
+        /* unreadable now: OCR or a person instead */
+      }
+    }
+    if (!doc) {
+      // OCR's reading (one read per email, shared with the document rules), only the PO/PR numbers it found
+      if (!fresh.ocrAt) await ocrHint(fresh).catch(() => null);
+      const read = await EmailMessage.findById(fresh._id).select('ocr');
+      doc = await trustedOrder(orderNumbers((read?.ocr?.referenceIds ?? []).join(' ')), sender);
+    }
+  }
+  if (!doc) {
+    await EmailMessage.updateOne({ _id: fresh._id }, { $set: { needsLinking: true } });
+    return 'needs_linking';
+  }
+  const set: Record<string, unknown> = { matchMethod: 'attachment', needsLinking: false };
+  for (const [field, value] of Object.entries(doc.links)) if (value && !fresh.links?.[field as keyof typeof fresh.links]) set[`links.${field}`] = value;
+  await EmailMessage.updateOne({ _id: fresh._id }, { $set: set, $pull: { suggestions: { id: doc.id } } });
+  const linked = await EmailMessage.findById(fresh._id);
+  if (linked && !linked.document) await captureDocument(linked).catch(() => null);
+  return 'linked';
 }

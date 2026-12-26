@@ -82,6 +82,8 @@ function summaryView(message: EmailMessageDocument, user: AuthUser) {
     paymentAlert: message.direction === 'IN' && (!!message.paymentAlert || paymentChangeAlert({ senderVerified: message.senderVerified, subject: message.subject, bodyText: message.bodyText ?? message.snippet })),
     links: linksView(message),
     suggestionCount: message.suggestions.length,
+    matchMethod: message.matchMethod ?? null,
+    needsLinking: !!message.needsLinking,
     sendStatus: message.sendStatus ?? null,
     audienceLabel: message.audienceLabel ?? null,
     // The PO, GRN or invoice document it carries, and what a reply did (an emailed approval)
@@ -152,6 +154,8 @@ export const listMail = asyncHandler(async (req, res) => {
   else if (status !== 'ALL') and.push({ status: { $ne: 'DISMISSED' } });
   if (req.query.linked === 'yes') and.push({ $or: LINK_FIELDS.map((f) => ({ [f]: { $ne: null } })) });
   if (req.query.linked === 'no') and.push(Object.fromEntries(LINK_FIELDS.map((f) => [f, null])));
+  // The "Needs linking" queue: a document attached, but no PO or PR found for it
+  if (req.query.linked === 'needs') and.push({ needsLinking: true });
   if (req.query.unverified === '1') and.push({ direction: 'IN', senderVerified: false });
   if (req.query.attachments === '1') and.push({ 'attachments.0': { $exists: true } });
   if (req.query.unread === '1') and.push({ readBy: { $ne: new Types.ObjectId(user.id) } });
@@ -351,6 +355,18 @@ async function recordExists(kind: LinkKind, id: string): Promise<boolean> {
 }
 
 /** Confirms a link: a suggestion, or one a person chose. Only records that exist can be linked. */
+/** Open POs and PRs to pick from when linking an email by hand ("Needs linking"), newest first */
+export const linkTargets = asyncHandler(async (_req, res) => {
+  const [pos, prs] = await Promise.all([
+    PurchaseOrder.find({ status: { $nin: ['CANCELLED', 'CLOSED'] } }).select('poNumber vendor rfq grandTotal').populate('vendor', 'companyName').populate('rfq', 'title').sort({ createdAt: -1 }).limit(40),
+    PurchaseRequisition.find({ status: { $nin: ['CANCELLED', 'DRAFT'] } }).select('prNumber title').sort({ createdAt: -1 }).limit(40),
+  ]);
+  res.json([
+    ...pos.map((p) => ({ kind: 'purchaseOrder', id: p._id, label: `${p.poNumber} · ${(p.rfq as unknown as { title?: string } | null)?.title ?? ''} · ${(p.vendor as unknown as { companyName?: string } | null)?.companyName ?? ''}`.replace(/ · (?= · |$)/g, '') })),
+    ...prs.map((p) => ({ kind: 'purchaseRequisition', id: p._id, label: `${p.prNumber} · ${p.title}` })),
+  ]);
+});
+
 export const linkMail = asyncHandler(async (req, res) => {
   const message = await findInScope(req);
   const { kind, id, number } = req.body as { kind?: LinkKind; id?: string; number?: string };
@@ -372,6 +388,7 @@ export const linkMail = asyncHandler(async (req, res) => {
     }
   }
   if (!message.matchMethod) set.matchMethod = 'manual';
+  set.needsLinking = false;
   await EmailMessage.updateOne({ _id: message._id }, { $set: set, $pull: { suggestions: { id: linkedId } } });
   // Linked to its PO by hand, a PO, GRN or invoice document can now be attached
   const linked = await EmailMessage.findById(message._id);

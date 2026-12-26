@@ -132,12 +132,18 @@ export async function matchMessage(mail: ParsedMail, known: IKnownAddress[]): Pr
   for (const doc of fromSubject) if (doc !== trusted) suggestions.push(suggestion(doc, 'rules'));
 
   const subjectNumbers = new Set(fromSubject.map((d) => d.number));
+  const fromBody: DocumentMatch[] = [];
   for (const number of documentNumbers(mail.bodyText.slice(0, 5000)).filter((n) => !subjectNumbers.has(n)).slice(0, 5)) {
     const doc = await resolveDocument(number);
-    if (doc) suggestions.push(suggestion(doc, 'rules'));
+    if (doc) fromBody.push(doc);
   }
+  // With no number in the subject, a PO or PR number in the body links it, under the same trust as the subject
+  const bodyOrders = fromBody.filter((d) => d.kind === 'purchaseOrder' || d.kind === 'purchaseRequisition');
+  const trustedBody = !trusted && !fromSubject.length && mail.senderVerified && bodyOrders.length === 1 && senderFits(sender, bodyOrders[0]) ? bodyOrders[0] : undefined;
+  for (const doc of fromBody) if (doc !== trustedBody) suggestions.push(suggestion(doc, 'rules'));
 
   if (trusted) return { links: { ...EMPTY_LINKS(), ...trusted.links }, method: 'subject', senderType: sender.type, suggestions: dedupe(suggestions) };
+  if (trustedBody) return { links: { ...EMPTY_LINKS(), ...trustedBody.links }, method: 'body', senderType: sender.type, suggestions: dedupe(suggestions) };
 
   if (sender.type === 'VENDOR' && sender.vendor) {
     if (mail.senderVerified) return { links: { ...EMPTY_LINKS(), vendor: sender.vendor }, method: 'sender', senderType: sender.type, suggestions: dedupe(suggestions) };

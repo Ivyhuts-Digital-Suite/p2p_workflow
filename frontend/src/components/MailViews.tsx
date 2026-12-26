@@ -116,6 +116,16 @@ export function MailBadges({ message }: { message: MailSummary }) {
           ⚠ Payment details
         </span>
       )}
+      {message.direction === 'IN' && message.needsLinking && (
+        <span className="mail-chip mail-chip-warn" title="A document is attached, but no PO or PR number was found in the subject, body or attachment. Link it to its PO or PR.">
+          Needs linking
+        </span>
+      )}
+      {message.matchMethod === 'attachment' && (
+        <span className="mail-chip mail-chip-link" title="The PO or PR number was read from the attached document">
+          Matched via attachment
+        </span>
+      )}
       {message.document && message.document.type !== 'NONE' && (
         <span className="mail-chip mail-chip-doc" title={message.document.source === 'manual' ? 'Attached by a person' : 'Read from this email and attached to its purchase order'}>
           📄 {DOCUMENT_CHIP[message.document.type]}

@@ -14,7 +14,7 @@ export const LINK_KINDS = ['vendor', 'purchaseRequisition', 'rfq', 'purchaseOrde
 export type LinkKind = (typeof LINK_KINDS)[number];
 
 /** How a message came to be linked to its records */
-export const MATCH_METHODS = ['subject', 'reply', 'sender', 'manual', 'outbound'] as const;
+export const MATCH_METHODS = ['subject', 'body', 'attachment', 'reply', 'sender', 'manual', 'outbound'] as const;
 export type MatchMethod = (typeof MATCH_METHODS)[number];
 
 /** A document read from an email: the PO, the GRN or the final invoice. NONE: a person said it is not one. */
@@ -124,6 +124,8 @@ export interface IEmailMessage {
   senderType: 'VENDOR' | 'INTERNAL' | 'EXTERNAL' | 'UNKNOWN';
   links: IMailLinks;
   matchMethod?: MatchMethod;
+  /** Incoming mail with a document attached but no PO or PR found (subject, body or attachment): for a person to link */
+  needsLinking?: boolean;
   suggestions: IMailSuggestion[];
   category: MailCategory;
   /**
@@ -242,6 +244,7 @@ const emailMessageSchema = new Schema<IEmailMessage>(
       invoice: ref('Invoice'),
     },
     matchMethod: { type: String, enum: MATCH_METHODS },
+    needsLinking: { type: Boolean, default: false, index: true },
     suggestions: {
       type: [{ _id: false, kind: { type: String, enum: LINK_KINDS }, id: Schema.Types.ObjectId, label: String, source: { type: String, enum: ['rules', 'gemini', 'sender'] } }],
       default: [],

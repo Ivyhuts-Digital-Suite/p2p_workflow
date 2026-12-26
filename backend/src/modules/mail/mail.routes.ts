@@ -28,6 +28,7 @@ router.get('/documents', readers, ctrl.recordDocuments);
 router.get('/documents/review', authorize(ROLES.FINANCE, ROLES.PROCUREMENT), ctrl.documentsToVerify);
 router.post('/documents/:poId/verify', authorize(ROLES.FINANCE), validate(verifyDocumentsSchema), ctrl.verifyDocuments);
 
+router.get('/link-targets', managers, ctrl.linkTargets);
 router.get('/', readers, ctrl.listMail);
 router.get('/record', readers, ctrl.recordMail);
 router.get('/unread', readers, ctrl.unreadCounts);

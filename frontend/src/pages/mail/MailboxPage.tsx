@@ -7,7 +7,7 @@ import { Card, Empty, ErrorBanner, Page } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
 import { mailboxTitle } from '../../config/navigation';
 import { CountBadge, useMailCounts } from '../../context/MailCountsContext';
-import type { MailCategory, MailDocumentType, MailList, MailMessage } from '../../types';
+import type { MailCategory, MailDocumentType, MailLinkKind, MailList, MailMessage } from '../../types';
 import { formatDate, formatDateTime } from '../../utils/format';
 
 /** The list refreshes (and asks the server to sync) this often while the page is open and visible. */
@@ -21,11 +21,12 @@ interface Filters {
   status: '' | 'NEW' | 'REVIEWED' | 'DISMISSED' | 'ALL';
   unread: boolean;
   unlinked: boolean;
+  needsLinking: boolean;
   attachments: boolean;
   from: string;
   to: string;
 }
-const NO_FILTERS: Filters = { q: '', category: '', status: '', unread: false, unlinked: false, attachments: false, from: '', to: '' };
+const NO_FILTERS: Filters = { q: '', category: '', status: '', unread: false, unlinked: false, needsLinking: false, attachments: false, from: '', to: '' };
 
 /** The two Mailbox sections: Received (incoming) and Sent (by Pulse Save) */
 type Tab = 'IN' | 'OUT';
@@ -43,6 +44,7 @@ function toParams(tab: Tab, f: Filters, page: number, sync: boolean): Record<str
   if (f.status) p.status = f.status;
   if (f.unread) p.unread = '1';
   if (f.unlinked) p.linked = 'no';
+  if (f.needsLinking) p.linked = 'needs';
   if (f.attachments) p.attachments = '1';
   if (f.from) p.from = f.from;
   if (f.to) p.to = f.to;
@@ -53,6 +55,11 @@ function toParams(tab: Tab, f: Filters, page: number, sync: boolean): Record<str
 function MessageActions({ message, onChange }: { message: MailMessage; onChange: (m: MailMessage) => void }) {
   const [busy, setBusy] = useState(false);
   const [number, setNumber] = useState('');
+  // "Needs linking": open POs and PRs to pick from in one step
+  const [targets, setTargets] = useState<{ kind: MailLinkKind; id: string; label: string }[] | null>(null);
+  useEffect(() => {
+    if (message.needsLinking) mailApi.linkTargets().then(setTargets, () => setTargets([]));
+  }, [message.id, message.needsLinking]);
   const run = async (work: () => Promise<MailMessage>, done?: string) => {
     setBusy(true);
     try {
@@ -77,6 +84,28 @@ function MessageActions({ message, onChange }: { message: MailMessage; onChange:
               </button>
             </span>
           ))}
+        </div>
+      )}
+      {message.needsLinking && (
+        <div className="mail-action-row">
+          <span className="mail-chip mail-chip-warn">Needs linking</span>
+          <select
+            className="input input-sm"
+            aria-label="Link to PO/PR"
+            value=""
+            disabled={busy || !targets?.length}
+            onChange={(e) => {
+              const t = targets?.find((x) => `${x.kind}:${x.id}` === e.target.value);
+              if (t) void run(() => mailApi.link(message.id, t.kind, t.id), `Linked to ${t.label.split(' · ')[0]}.`);
+            }}
+          >
+            <option value="">{targets === null ? 'Loading…' : targets.length ? 'Link to PO/PR…' : 'No open PO or PR'}</option>
+            {targets?.map((t) => (
+              <option key={`${t.kind}:${t.id}`} value={`${t.kind}:${t.id}`}>
+                {t.label}
+              </option>
+            ))}
+          </select>
         </div>
       )}
       {message.suggestions.length > 0 && (
@@ -363,6 +392,7 @@ export function MailboxPage() {
   const toggles = [
     ['unread', 'Unread'],
     ['unlinked', 'Not linked'],
+    ['needsLinking', 'Needs linking'],
     ['attachments', 'With attachments'],
   ] as const;
 

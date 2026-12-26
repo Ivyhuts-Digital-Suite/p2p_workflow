@@ -143,6 +143,7 @@ export const mailApi = {
   unread: (sync: boolean) => data<MailUnread>(api.get('/mail/unread', { params: sync ? { sync: '1' } : {} })),
   markAllRead: (direction: 'IN' | 'OUT') => data<{ updated: number }>(api.post('/mail/read-all', { direction })),
   link: (id: string, kind: MailLinkKind, recordId: string) => data<MailMessage>(api.post(`/mail/${id}/link`, { kind, id: recordId })),
+  linkTargets: () => data<{ kind: MailLinkKind; id: string; label: string }[]>(api.get('/mail/link-targets')),
   linkNumber: (id: string, number: string) => data<MailMessage>(api.post(`/mail/${id}/link`, { number })),
   unlink: (id: string, kind: MailLinkKind) => data<MailMessage>(api.post(`/mail/${id}/unlink`, { kind })),
   setStatus: (id: string, status: MailMessage['status']) => data<MailMessage>(api.post(`/mail/${id}/status`, { status })),

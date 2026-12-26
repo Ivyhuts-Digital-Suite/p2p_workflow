@@ -1314,3 +1314,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 In the `Documents: <PO #>` modal, the Purchase order column stays as-is (it is always a portal record, so it shows ✓ with no upload button). The Goods receipt (GRN) and Final invoice columns, when "Not received yet.", get a compact **Upload / Record manually** button (GRN for the Store, invoice for Finance; Admin too). It opens the existing GRN or invoice recording form on `/purchase-orders` for that PO, under the same rules, so work can go on when the email CC was missed. CC email ingestion and the Finance verification gate are unchanged.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 125: 3-tier PO/PR matching for incoming email, with a "Needs linking" queue
+
+Incoming CC'd email is matched to its PO or PR in three tiers so a missing subject line never drops a document: (1) a `PO-YYYY-NNNNN` / `PR-YYYY-NNNNN` number in the subject, or else the body, from a verified sender who belongs on it; (2) when the words have none, the PO/PR number in the attached PDF's text, then OCR's reading of the attachment (rate-limited, never failing the sync), linked as "Matched via attachment" when it is a real PO/PR the sender belongs on; (3) otherwise the email is flagged `needsLinking` and shows a **Needs linking** badge in the Mailbox, with a filter and a one-step **Link to PO/PR** dropdown of open POs and PRs (`GET /mail/link-targets`). Linking by hand runs the same document rules as an automatic match; the Finance verification gate is unchanged.
+
+Run typecheck, build and e2e, and commit and push to `main`.

@@ -744,6 +744,9 @@ export interface MailSummary {
   senderType: 'VENDOR' | 'INTERNAL' | 'EXTERNAL' | 'UNKNOWN';
   links: { kind: MailLinkKind; id: string; label: string }[];
   suggestionCount: number;
+  matchMethod?: string | null;
+  /** A document attached, but no PO or PR found in the subject, body or attachment */
+  needsLinking?: boolean;
   sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | 'SKIPPED' | null;
   audienceLabel: string | null;
   /** The PO, GRN or invoice document it carries (NONE: a person said it is not one) */
