@@ -91,6 +91,7 @@ export interface Approval {
   role: Role;
   status: string;
   remarks?: string;
+  assignedTo?: string | null;
 }
 
 export type OcrConfidence = 'high' | 'medium' | 'low';
@@ -494,6 +495,8 @@ export interface PurchaseOrder {
   createdBy?: string;
   shortClose?: { reason?: string; at?: string; releasedBudget?: number };
   pendingAt?: PendingAt;
+  /** Who holds the waiting approval, when it was sent to one person */
+  pendingApprover?: { _id: string; name: string; email: string };
   createdAt: string;
   updatedAt: string;
   /** Total of booked and paid invoices */

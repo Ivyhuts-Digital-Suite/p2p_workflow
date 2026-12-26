@@ -1290,3 +1290,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 STRICT SCOPE, the payment release check on `/treasury`. When `BANK_API_URL` isn't configured, Finance/Admin can still release a payment made outside the app (NEFT/RTGS/UPI): it is marked as a manual release (reference `MANUAL-<mode>-<payment ref>`, or a UTR if one is given) and the vendor confirmation email still goes out with any attached receipt. With `BANK_API_URL` configured, the bank is called as before.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 121: PO approval lock card names the approver; Reassign approver
+
+On `/purchase-orders`, a PENDING APPROVAL PO locked for its creator says which person holds the approval ("Approval pending with <Name> (<email>).") and the DOA chain tooltip shows it. The PO creator (or Admin) gets a compact **Reassign approver** button next to Cancel to pick another eligible, active approver for the waiting level (never the PO creator). Reassigning updates the waiting step, records who reassigned it, from whom, to whom and when in the audit trail, and emails the approval request to the new approver.
+
+Run typecheck, build and e2e, and commit and push to `main`.

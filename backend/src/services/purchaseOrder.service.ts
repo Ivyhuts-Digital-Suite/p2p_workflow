@@ -135,6 +135,21 @@ export async function eligiblePoApprovers(prepared: Awaited<ReturnType<typeof pr
   return { level: step.level, role: activeRole(step.role), approvers: approvers.map((u) => ({ _id: u._id, name: u.name })) };
 }
 
+/**
+ * Who may take the level an existing PO now waits on: the same rules as for a new PO (role, HOD department, DoA
+ * limit on the last level, active), never the PO's creator.
+ */
+export async function pendingStepApprovers(po: PurchaseOrderDocument) {
+  const index = po.approvals.findIndex((a) => a.status === APPROVAL_STATUS.PENDING);
+  if (index < 0) return { step: null, approvers: [] as { _id: Types.ObjectId; name: string; email: string }[] };
+  const step = po.approvals[index];
+  const filter: Record<string, unknown> = { role: { $in: [step.role, activeRole(step.role)] }, isActive: true, _id: { $ne: po.createdBy } };
+  if (activeRole(step.role) === ROLES.HOD) filter.department = po.department;
+  if (index === po.approvals.length - 1) filter.doaLimit = { $gte: po.grandTotal };
+  const approvers = await User.find(filter).select('name email').sort({ name: 1 }).limit(50);
+  return { step, approvers: approvers.map((u) => ({ _id: u._id, name: u.name, email: u.email })) };
+}
+
 /** The approver a new PO's first waiting level goes to: the one chosen (who must be eligible), or the only one there is. */
 export async function pickPoApprover(prepared: Awaited<ReturnType<typeof preparePoFromBid>>, user: AuthUser, department: Types.ObjectId | null | undefined, chosen?: string) {
   const { approvers } = await eligiblePoApprovers(prepared, user, department);

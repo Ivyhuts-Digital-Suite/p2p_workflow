@@ -17,6 +17,7 @@ import { formatDate, formatDateTime, formatMoney, productName } from '../../util
 import { ReceiveGoodsForm } from '../grn/ReceiveGoodsForm';
 import { SubmitInvoiceForm } from '../invoices/SubmitInvoiceForm';
 import { InvoicePreview } from './InvoicePreview';
+import { ReassignApprover } from './ReassignApprover';
 
 /** The PO row's line about an invoice emailed in: awaiting review (with the check, for staff), accepted or rejected */
 function invoiceEmailCaption(e: NonNullable<PurchaseOrder['invoiceEmail']>, vendor: boolean) {
@@ -35,6 +36,7 @@ export function PurchaseOrdersPage() {
   const [invoicing, setInvoicing] = useState<string | null>(null);
   const [receiving, setReceiving] = useState<PurchaseOrder | null>(null);
   const [viewingInvoice, setViewingInvoice] = useState<PurchaseOrder | null>(null);
+  const [reassigning, setReassigning] = useState<PurchaseOrder | null>(null);
   const { data, error, reload } = useApi(
     () => poApi.list({ view, ...(myQueue ? { pendingMyApproval: 'true' } : {}) }),
     [view, myQueue],
@@ -125,6 +127,14 @@ export function PurchaseOrdersPage() {
           </button>,
         );
     }
+    // The creator (or Admin) may send a waiting approval to another eligible person, never to themselves.
+    if (po.status === 'PENDING_APPROVAL' && (createdByMe(po) || user?.role === 'ADMIN')) {
+      out.push(
+        <button key="ra" className="btn btn-sm" disabled={action.busy} onClick={() => setReassigning(po)}>
+          Reassign approver
+        </button>,
+      );
+    }
     // An emailed invoice under review is not submitted again in the portal
     if (user?.role === 'VENDOR' && !po.canInvoice && po.invoiceEmail?.awaiting) {
       out.push(<span key="inv-email" className="muted small">Invoice received via email · Under review</span>);
@@ -158,7 +168,7 @@ export function PurchaseOrdersPage() {
   const lockFor = (po: PurchaseOrder) => {
     if (!po.pendingAt || user?.role === 'ADMIN' || isMyApproval(po)) return null;
     if (po.status === 'PENDING_APPROVAL' && createdByMe(po) && po.pendingAt.role === user?.role) {
-      return <LockBanner message={`Action locked: Approval pending at another ${po.pendingAt.label} user. You created this PO, so you cannot approve it.`} />;
+      return <LockBanner message={`Action locked: ${po.pendingApprover ? `Approval pending with ${po.pendingApprover.name} (${po.pendingApprover.email}).` : `Approval pending at another ${po.pendingAt.label} user.`} You created this PO, so you cannot approve it.`} />;
     }
     if (po.pendingAt.role === user?.role) return null;
     const blocked = po.status === 'PENDING_APPROVAL' || actionsFor(po).length === 0;
@@ -167,6 +177,16 @@ export function PurchaseOrdersPage() {
 
   return (
     <>
+    {reassigning && (
+      <ReassignApprover
+        po={reassigning}
+        onClose={() => setReassigning(null)}
+        onDone={async (name) => {
+          setReassigning(null);
+          await action.run(async () => undefined, `${reassigning.poNumber}: approval reassigned to ${name}`);
+        }}
+      />
+    )}
     {reviewing && (
       <Modal title="Review documents" onClose={closeReview} wide>
         <DocumentsPanel ids={{ po: reviewing }} canVerify={hasRole('FINANCE')} onVerified={() => void reload()} onReviewed={() => void reload()} />
@@ -277,7 +297,7 @@ export function PurchaseOrdersPage() {
                   <td>
                     <div className="chain">
                       {po.approvals.map((a) => (
-                        <span key={a.level} className={`chain-step chain-${a.status.toLowerCase()}`} title={a.remarks}>
+                        <span key={a.level} className={`chain-step chain-${a.status.toLowerCase()}`} title={[a.status === 'PENDING' && po.pendingApprover ? `With ${po.pendingApprover.name} (${po.pendingApprover.email})` : '', a.remarks].filter(Boolean).join(' · ') || undefined}>
                           L{a.level} {a.role}
                         </span>
                       ))}

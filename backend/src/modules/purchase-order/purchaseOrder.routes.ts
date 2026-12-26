@@ -5,7 +5,7 @@ import { validate } from '../../middleware/validate';
 import { rawUpload } from '../../services/fileUpload.service';
 import { bodyId, notifyAfter } from '../../services/notify.service';
 import * as ctrl from './purchaseOrder.controller';
-import { approvalActionSchema, cancelSchema, createPoSchema, rejectionSchema } from './purchaseOrder.validation';
+import { approvalActionSchema, cancelSchema, createPoSchema, reassignApproverSchema, rejectionSchema } from './purchaseOrder.validation';
 
 const router = Router();
 router.use(authenticate);
@@ -26,6 +26,8 @@ router.post('/from-bid/:bidId', procurement, validate(createPoSchema), notifyAft
 router.post('/:id/approve', approvers, validate(approvalActionSchema), notifyAfter('purchaseOrder'), ctrl.approvePurchaseOrder);
 router.post('/:id/reject', approvers, validate(rejectionSchema), ctrl.rejectPurchaseOrder);
 router.post('/:id/issue', procurement, notifyAfter('purchaseOrder'), ctrl.issuePurchaseOrder);
+router.get('/:id/approvers', ctrl.listPoApprovers);
+router.post('/:id/reassign-approver', validate(reassignApproverSchema), notifyAfter('purchaseOrder'), ctrl.reassignPoApprover);
 router.post('/:id/cancel', procurement, validate(cancelSchema), ctrl.cancelPurchaseOrder);
 router.post('/:id/follow-up-store', procurement, ctrl.followUpStore);
 

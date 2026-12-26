@@ -18,3 +18,4 @@ export const createPoSchema = z.object({
 export const approvalActionSchema = z.object({ remarks: z.string().optional() });
 export const rejectionSchema = z.object({ remarks: z.string().min(3) });
 export const cancelSchema = z.object({ reason: z.string().min(3) });
+export const reassignApproverSchema = z.object({ approverId: z.string().regex(/^[a-f0-9]{24}$/i, 'Pick an approver') });

@@ -25,7 +25,8 @@ import { RFQ } from '../../models/RFQ';
 import { adjustCommitment } from '../../services/budget.service';
 import { assertCanApprove } from '../../services/doa.service';
 import { clearedQuantities } from '../../services/matching.service';
-import { createPoFromBid, issueIfFullyApproved, pickPoApprover, preparePoFromBid, vendorPoScope } from '../../services/purchaseOrder.service';
+import { User } from '../../models/User';
+import { createPoFromBid, issueIfFullyApproved, pendingStepApprovers, pickPoApprover, preparePoFromBid, vendorPoScope } from '../../services/purchaseOrder.service';
 import { loadDirectory, poPendingAt } from '../../services/workflow.service';
 import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
@@ -269,6 +270,9 @@ export const listPurchaseOrders = asyncHandler(async (req, res) => {
   const directory = await loadDirectory(user);
   const invoicesOf = await liveInvoicesByPo(pos);
   const invoiceEmails = await invoiceEmailsByPo(pos.map((po) => po._id)).catch(() => new Map<string, InvoiceEmailCheck>());
+  // Who holds each waiting approval, so its creator can see (and change) whom it waits on.
+  const assigneeIds = user.role === ROLES.VENDOR ? [] : pos.flatMap((po) => po.approvals.filter((x) => x.status === APPROVAL_STATUS.PENDING && x.assignedTo).map((x) => x.assignedTo!));
+  const assignees = new Map((assigneeIds.length ? await User.find({ _id: { $in: assigneeIds } }).select('name email') : []).map((u) => [u._id.toString(), { _id: u._id, name: u.name, email: u.email }]));
   const emailed = user.role === ROLES.VENDOR ? { grn: new Map<string, EmailedFile>(), invoice: new Map<string, EmailedFile>() } : await emailedDocumentsByPo(pos);
   res.json(
     pos.map((po) => {
@@ -293,6 +297,7 @@ export const listPurchaseOrders = asyncHandler(async (req, res) => {
           paidAmount: billed?.paid ?? 0,
           ...invoiceEmailFields(invoiceEmails.get(po._id.toString()), user),
           pendingAt: poPendingAt({ ...po.toObject(), department: department?._id } as IPurchaseOrder, directory),
+          pendingApprover: assignees.get(po.approvals.find((x) => x.status === APPROVAL_STATUS.PENDING)?.assignedTo?.toString() ?? ''),
         },
         user,
       );
@@ -392,6 +397,41 @@ export const issuePurchaseOrder = asyncHandler(async (req, res) => {
   po.status = PO_STATUS.ISSUED;
   po.issuedAt = new Date();
   await po.save();
+  res.json(po);
+});
+
+/** Only the PO's creator (or Admin) may change who its waiting approval goes to, and only while it waits. */
+async function loadReassignable(id: string, user: AuthUser) {
+  const po = await loadPo(id, user);
+  assertStatus(po, [PO_STATUS.PENDING_APPROVAL]);
+  if (user.role !== ROLES.ADMIN && po.createdBy?.toString() !== user.id) {
+    throw ApiError.forbidden('Only the PO creator or an Admin can change its approver');
+  }
+  return po;
+}
+
+/** The people the PO's waiting approval could go to instead (never its creator), and who holds it now. */
+export const listPoApprovers = asyncHandler(async (req, res) => {
+  const po = await loadReassignable(req.params.id, currentUser(req));
+  const { step, approvers } = await pendingStepApprovers(po);
+  res.json({ level: step?.level ?? null, role: step?.role ?? null, current: step?.assignedTo ?? null, approvers });
+});
+
+/** Sends the PO's waiting approval to another eligible person; the audit trail records from whom to whom. */
+export const reassignPoApprover = asyncHandler(async (req, res) => {
+  const user = currentUser(req);
+  const po = await loadReassignable(req.params.id, user);
+  const { step, approvers } = await pendingStepApprovers(po);
+  if (!step) throw ApiError.unprocessable('This PO has no approval waiting');
+  const chosen = approvers.find((a) => a._id.toString() === req.body.approverId);
+  if (!chosen) throw ApiError.unprocessable('That person cannot approve this PO. Pick one from the list (the PO creator never can).');
+  if (step.assignedTo?.toString() === chosen._id.toString()) throw ApiError.unprocessable(`The approval is already with ${chosen.name}`);
+  const previous = step.assignedTo ? await User.findById(step.assignedTo).select('name email') : null;
+  step.assignedTo = chosen._id;
+  step.reassignments = (step.reassignments ?? 0) + 1;
+  await po.save();
+  // Picked up by the audit trail as this request's remarks.
+  req.body.remarks = `Approver reassigned (L${step.level} ${step.role}) from ${previous ? `${previous.name} (${previous.email})` : `any ${step.role} user`} to ${chosen.name} (${chosen.email})`;
   res.json(po);
 });
 

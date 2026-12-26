@@ -33,6 +33,8 @@ export interface IPoApproval {
   remarks?: string;
   /** The one person the PO creator sent this level to; only they (or Admin) may take it */
   assignedTo?: Types.ObjectId | null;
+  /** How many times the approver of this level was changed while it waited */
+  reassignments?: number;
 }
 
 export interface IPurchaseOrder {
@@ -98,6 +100,7 @@ const approvalSchema = new Schema<IPoApproval>(
     actedAt: Date,
     remarks: String,
     assignedTo: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+    reassignments: { type: Number, default: 0 },
   },
   { _id: false },
 );

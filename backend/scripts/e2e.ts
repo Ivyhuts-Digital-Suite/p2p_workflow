@@ -2248,6 +2248,27 @@ async function main() {
         const vendorAward = (await attachEmails([{ id: 'x', reference: 'x', title: 'x', message: '', yourAction: false, startedAt: new Date(), rfqId: String(bigRfq._id), poId: String(chosenPo._id), steps: [{ label: 'Selected by the buyer', status: '', state: 'done' }] } as any], { ...v1Me, id: v1Me._id, vendor: vendor1 }))[0];
         check('award: the vendor sees it under "Selected by the buyer"', !!vendorAward.steps[0].emails?.some((e: any) => e.what === 'Award email'), vendorAward.steps);
         check('PO approver: the other buyer cannot approve it', (await call('POST', `/purchase-orders/${chosenPo._id}/approve`, t.procurement3, {})).status === 403);
+        // Phase 121: the lock card names the approver, and the creator (or Admin) can reassign it, never to themselves
+        const listedPo = ((await call('GET', '/purchase-orders', t.procurement)).body as any[]).find((p) => p._id === String(chosenPo._id));
+        check('reassign: the PO list names who holds the approval', listedPo?.pendingApprover?.name === 'Bela Buyer' && listedPo.pendingApprover.email === 'procurement4@p2p.local', listedPo?.pendingApprover);
+        const reassignChoices = await call('GET', `/purchase-orders/${chosenPo._id}/approvers`, t.procurement);
+        check('reassign: the creator is offered the eligible buyers, never themselves', reassignChoices.status === 200 && reassignChoices.body.approvers.map((a: any) => a.name).join() === 'Anand Buyer,Bela Buyer' && reassignChoices.body.current === String(buyerB._id), reassignChoices.body);
+        check('reassign: another buyer (not the creator) cannot list or reassign', (await call('GET', `/purchase-orders/${chosenPo._id}/approvers`, t.procurement3)).status === 403 && (await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.procurement3, { approverId: String(buyerA._id) })).status === 403);
+        check('reassign: the creator cannot reassign it to themselves', (await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.procurement, { approverId: String(procUser._id) })).status === 422);
+        check('reassign: not to the person who already holds it', (await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.procurement, { approverId: String(buyerB._id) })).status === 422);
+        const reassigned = await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.procurement, { approverId: String(buyerA._id) });
+        check('reassign: the waiting level now goes to the new buyer', reassigned.status === 200 && String(reassigned.body.approvals.find((a: any) => a.status === 'PENDING')?.assignedTo) === String(buyerA._id), reassigned.body?.approvals);
+        await settled();
+        const reassignMail = await EmailMessage.find({ event: 'po.approval', 'links.purchaseOrder': chosenPo._id }).sort({ createdAt: 1 });
+        check('reassign: the approval request is emailed to the new approver', reassignMail.length === 2 && reassignMail[1].to.map((r) => r.email).join() === 'procurement3@p2p.local', reassignMail.map((m) => m.to));
+        const { AuditLog: ReassignAudit } = await import('../src/models/AuditLog');
+        const reassignLog = await ReassignAudit.findOne({ path: new RegExp(`${chosenPo._id}/reassign-approver$`), statusCode: 200, actorEmail: 'procurement@p2p.local' });
+        check('reassign: the audit trail records who, from whom and to whom', !!reassignLog && reassignLog.actorEmail === 'procurement@p2p.local' && /from Bela Buyer \(procurement4@p2p\.local\) to Anand Buyer \(procurement3@p2p\.local\)/.test(reassignLog.remarks ?? '') && !!reassignLog.at, reassignLog);
+        check('reassign: the previous approver can no longer approve it', (await call('POST', `/purchase-orders/${chosenPo._id}/approve`, t.procurement4, {})).status === 403);
+        // Admin may reassign too; send it back to the originally chosen buyer for the checks below
+        const adminBack = await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.admin, { approverId: String(buyerB._id) });
+        await settled();
+        check('reassign: Admin can reassign, and the new approver is emailed again', adminBack.status === 200 && (await EmailMessage.countDocuments({ event: 'po.approval', 'links.purchaseOrder': chosenPo._id, 'to.email': 'procurement4@p2p.local' })) === 2);
         const chosenApproves = await call('POST', `/purchase-orders/${chosenPo._id}/approve`, t.procurement4, {});
         check('PO approver: the chosen buyer approves and the PO is issued', chosenApproves.status === 200 && chosenApproves.body.status === 'ISSUED', chosenApproves.body);
         await settled();

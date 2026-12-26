@@ -222,6 +222,9 @@ export const poApi = {
   reject: (id: string, remarks: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/reject`, { remarks })),
   issue: (id: string, emailAttachments?: string[]) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/issue`, undefined, emailOpts(emailAttachments))),
   cancel: (id: string, reason: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/cancel`, { reason })),
+  approvers: (id: string) =>
+    data<{ level: number | null; role: string | null; current: string | null; approvers: { _id: string; name: string; email: string }[] }>(api.get(`/purchase-orders/${id}/approvers`)),
+  reassignApprover: (id: string, approverId: string) => data<PurchaseOrder>(api.post(`/purchase-orders/${id}/reassign-approver`, { approverId })),
 };
 
 export const grnApi = {

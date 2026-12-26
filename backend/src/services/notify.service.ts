@@ -613,7 +613,7 @@ async function purchaseOrderEmails(id: string): Promise<Outgoing[]> {
         to: chosen.length ? chosen : await staff(next.role as Role, po.department),
         threadKey: `po:${po._id}:internal`,
         threadSubject: subjectLine(po.poNumber, title, TAG.poApproval),
-        dedupeKey: `po.approval:${po._id}:${next.level}`,
+        dedupeKey: `po.approval:${po._id}:${next.level}${next.reassignments ? `:r${next.reassignments}` : ''}`,
         links,
           template: {
           heading: `Your approval is needed for ${po.poNumber}`,
