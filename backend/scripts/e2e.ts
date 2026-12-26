@@ -1982,6 +1982,20 @@ async function main() {
         resetOcr();
         const ph = await saved(photo);
         check('match tier 2: OCR\u2019s reading of an image links it when the words had no number', String(ph?.links.purchaseOrder) === String(tierPo._id) && ph?.matchMethod === 'attachment', { links: ph?.links, m: ph?.matchMethod, err: ph?.ocrError });
+        // Phase 126: the document's own PO number wins over a PR reference that belongs to another PO
+        const otherFlow = await acceptedPo('Tier other monitors', 'GOODS', 1, 30);
+        setOcrClient({ isConfigured: () => true, read: async () => ({ documentType: { value: 'PO', confidence: 'high' }, documentNumber: { value: tierPo.poNumber, confidence: 'high' }, referenceIds: [{ value: otherFlow.pr.prNumber, confidence: 'high' }], lineItems: [], boxes: { value: null, confidence: 'low' } }) });
+        resetOcr();
+        const poScan = deliver({ from: 'Buyer <procurement@p2p.local>', to: vendor1Email, cc: 'office@hospital.test', subject: '', body: '', verified: true, attachments: [{ filename: '1798264325528.png', mimeType: 'image/png', size: 900 }] });
+        await sync();
+        setOcrClient({ isConfigured: () => false, read: async () => ({}) });
+        resetOcr();
+        const scan = await saved(poScan);
+        check('PO priority: OCR\u2019s PO number files it on that PO, not on the PO of the PR it mentions', scan?.document?.type === 'PO' && String(scan.document.purchaseOrder) === String(tierPo._id) && String(scan.links.purchaseOrder) === String(tierPo._id) && String(scan.links.purchaseRequisition) !== String(otherFlow.pr._id), { doc: scan?.document, links: scan?.links });
+        const thread = await call('GET', `/mail/record?po=${tierPo._id}`, t.procurement);
+        check('PO priority: it appears in that PO\u2019s email thread, not the other PO\u2019s', thread.body.some((m: any) => m.id === String(scan!._id)) && !(await call('GET', `/mail/record?po=${otherFlow.po._id}`, t.procurement)).body.some((m: any) => m.id === String(scan!._id)));
+        const tierDocs = await call('GET', `/mail/documents?po=${tierPo._id}`, t.procurement);
+        check('PO priority: the Documents modal lists it as the emailed PO beside the portal PO', tierDocs.body.PO?.some((d: any) => d.id === String(scan!._id)) && tierDocs.body.purchaseOrder?.poNumber === tierPo.poNumber, tierDocs.body.PO);
       }
 
       // Attachments: downloaded, never shown in the page; copied to Drive when Drive is connected

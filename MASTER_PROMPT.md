@@ -1320,3 +1320,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 Incoming CC'd email is matched to its PO or PR in three tiers so a missing subject line never drops a document: (1) a `PO-YYYY-NNNNN` / `PR-YYYY-NNNNN` number in the subject, or else the body, from a verified sender who belongs on it; (2) when the words have none, the PO/PR number in the attached PDF's text, then OCR's reading of the attachment (rate-limited, never failing the sync), linked as "Matched via attachment" when it is a real PO/PR the sender belongs on; (3) otherwise the email is flagged `needsLinking` and shows a **Needs linking** badge in the Mailbox, with a filter and a one-step **Link to PO/PR** dropdown of open POs and PRs (`GET /mail/link-targets`). Linking by hand runs the same document rules as an automatic match; the Finance verification gate is unchanged.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 126: a document's own PO number wins over a PR reference
+
+A no-subject email with a PO image (PO NUMBER `PO-2026-00002`, PR REFERENCE `PR-2026-00003`) was filed on `PO-2026-00001`: OCR read the PO number as the document's own number, which was not used, and the PR's (closed) PO was taken instead. Fix: OCR's document number is used first when it is a PO number; an explicit PO number always wins over a PR/RFQ reference (a PR whose PO conflicts is ignored); the PR → PO lookup skips closed POs; the attachment tier reads the document number too and tries PO numbers before PR numbers. In the Documents modal an emailed PO is labelled "PO received via email" beside the portal PO. The two misfiled live emails were re-filed to `PO-2026-00002` (approved one-off write).
+
+Run typecheck, build and e2e, and commit and push to `main`.

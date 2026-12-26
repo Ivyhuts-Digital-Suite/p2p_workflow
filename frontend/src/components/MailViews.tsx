@@ -410,9 +410,11 @@ function InvoiceReview({ doc, docs, onDone }: { doc: RecordDocument; docs: Recor
   );
 }
 
-function DocumentCard({ doc, docs, onReviewed, open, onToggle }: { doc: RecordDocument; docs: RecordDocuments; onReviewed: () => void; open?: boolean; onToggle?: () => void }) {
+function DocumentCard({ doc, docs, onReviewed, open, onToggle, heading }: { doc: RecordDocument; docs: RecordDocuments; onReviewed: () => void; open?: boolean; onToggle?: () => void; heading?: string }) {
   return (
     <li className="doc-card">
+      {/* An emailed PO sits beside the portal PO as a reference copy: it never replaces it */}
+      {heading && <strong className="small">{heading}</strong>}
       {/* When the banner's flags already say what differs, the chip only says it was not accepted on its own */}
       {doc.autoCheck && <span className="mail-chip mail-chip-warn">{doc.check.flags.length ? 'Not matched — please review on your own' : doc.autoCheck}</span>}
       <CheckBanner check={doc.check} />
@@ -526,6 +528,7 @@ export function DocumentsPanel({ ids, canVerify, onVerified, onReviewed }: { ids
               <ul className="doc-list">
                 {docs[c.type].map((d) => (
                   <DocumentCard
+                    heading={c.type === 'PO' ? 'PO received via email' : undefined}
                     key={d.id}
                     doc={d}
                     docs={docs}

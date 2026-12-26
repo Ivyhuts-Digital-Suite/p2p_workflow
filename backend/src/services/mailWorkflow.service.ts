@@ -270,20 +270,21 @@ const recipientsOf = (m: Pick<IEmailMessage, 'to' | 'cc'>) => [...m.to, ...m.cc]
 
 /** The purchase orders the document numbers in an email point to (a PR, RFQ, PO, GRN or invoice number all lead to one). */
 async function numberedOrders(texts: string[]): Promise<Set<string>> {
-  const found = new Set<string>();
+  // A PO named outright (its number, or a GRN or invoice of it) wins: a PR or RFQ number only finds a PO when no PO
+  // is named, so a document's PR reference that points at another PO never overrides its own PO number.
+  const explicit = new Set<string>();
+  const derived = new Set<string>();
   const numbers = [...new Set(texts.flatMap((t) => documentNumbers(t)))].slice(0, 10);
   for (const number of numbers) {
     const doc = await resolveDocument(number);
-    if (doc?.links.purchaseOrder) found.add(doc.links.purchaseOrder.toString());
-    else if (doc?.links.purchaseRequisition) {
-      const po = await PurchaseOrder.findOne({ requisitions: doc.links.purchaseRequisition, status: { $nin: DEAD_PO } }).select('_id');
-      if (po) found.add(po._id.toString());
-    } else if (doc?.kind === 'rfq') {
-      const po = await PurchaseOrder.findOne({ rfq: doc.id, status: { $nin: DEAD_PO } }).select('_id');
-      if (po) found.add(po._id.toString());
-    }
+    if (!doc) continue;
+    if (doc.kind === 'purchaseRequisition' || doc.kind === 'rfq') {
+      // Only an order still open for documents: not a dead or closed one
+      const po = await PurchaseOrder.findOne({ ...(doc.kind === 'rfq' ? { rfq: doc.id } : { requisitions: doc.id }), status: { $nin: [...DEAD_PO, PO_STATUS.CLOSED] } }).select('_id');
+      if (po) derived.add(po._id.toString());
+    } else if (doc.links.purchaseOrder) explicit.add(doc.links.purchaseOrder.toString());
   }
-  return found;
+  return explicit.size ? explicit : derived;
 }
 
 /** Open POs that do not have this document yet */
@@ -492,7 +493,9 @@ export async function ocrHint(message: EmailMessageDocument, opts: { deadline?: 
     return null;
   }
   const sure = result.documentType.confidence === 'high';
-  const refs = result.referenceIds.filter((r) => r.confidence === 'high').map((r) => r.value);
+  // The document's own number first when it is a PO number (a PO's "PO NUMBER"), then the references it names
+  const ownPo = result.documentNumber.confidence !== 'low' && result.documentNumber.value && /^PO-\d{4}-\d{5}$/i.test(result.documentNumber.value.trim()) ? [result.documentNumber.value.trim().toUpperCase()] : [];
+  const refs = [...ownPo, ...result.referenceIds.filter((r) => r.confidence === 'high').map((r) => r.value)];
   const set: Record<string, unknown> = {
     ocr: {
       documentType: result.documentType.value,
@@ -704,7 +707,8 @@ export function pdfText(data: Buffer): string {
 
 /** A PO or PR number that exists and that this sender may send about: staff any, a vendor only its own POs */
 async function trustedOrder(numbers: string[], sender: Sender) {
-  for (const number of numbers) {
+  // PO numbers before PR numbers: a document's own PO wins over the PR it mentions
+  for (const number of [...numbers].sort((a, b) => Number(b.startsWith('PO-')) - Number(a.startsWith('PO-')))) {
     const doc = await resolveDocument(number);
     if (!doc || (doc.kind !== 'purchaseOrder' && doc.kind !== 'purchaseRequisition')) continue;
     if (sender.kind === 'VENDOR' && !(doc.kind === 'purchaseOrder' && sender.vendor && doc.vendor?.equals(sender.vendor))) continue;
@@ -745,7 +749,7 @@ export async function linkFromAttachments(message: EmailMessageDocument): Promis
       // OCR's reading (one read per email, shared with the document rules), only the PO/PR numbers it found
       if (!fresh.ocrAt) await ocrHint(fresh).catch(() => null);
       const read = await EmailMessage.findById(fresh._id).select('ocr');
-      doc = await trustedOrder(orderNumbers((read?.ocr?.referenceIds ?? []).join(' ')), sender);
+      doc = await trustedOrder(orderNumbers([read?.ocr?.documentNumber ?? '', ...(read?.ocr?.referenceIds ?? [])].join(' ')), sender);
     }
   }
   if (!doc) {
