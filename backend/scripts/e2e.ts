@@ -1996,6 +1996,21 @@ async function main() {
         check('PO priority: it appears in that PO\u2019s email thread, not the other PO\u2019s', thread.body.some((m: any) => m.id === String(scan!._id)) && !(await call('GET', `/mail/record?po=${otherFlow.po._id}`, t.procurement)).body.some((m: any) => m.id === String(scan!._id)));
         const tierDocs = await call('GET', `/mail/documents?po=${tierPo._id}`, t.procurement);
         check('PO priority: the Documents modal lists it as the emailed PO beside the portal PO', tierDocs.body.PO?.some((d: any) => d.id === String(scan!._id)) && tierDocs.body.purchaseOrder?.poNumber === tierPo.poNumber, tierDocs.body.PO);
+        // Phase 127: OCR's own PO number counts for the check, and the same document emailed again is shown once
+        const scanCard = tierDocs.body.PO?.find((d: any) => d.id === String(scan!._id));
+        check('document check: no "not found on the document" when OCR read the PO as its own number', !!scanCard && !scanCard.check.notes.some((n: string) => /not found on the document/.test(n)) && !scanCard.check.flags.some((f: string) => /PO number mismatch/.test(f)), scanCard?.check);
+        setOcrClient({ isConfigured: () => true, read: async () => ({ documentType: { value: 'PO', confidence: 'high' }, documentNumber: { value: tierPo.poNumber, confidence: 'high' }, referenceIds: [{ value: otherFlow.pr.prNumber, confidence: 'high' }], lineItems: [], boxes: { value: null, confidence: 'low' } }) });
+        resetOcr();
+        const poScanAgain = deliver({ from: 'Buyer <procurement@p2p.local>', to: vendor1Email, cc: 'office@hospital.test', subject: '', body: '', verified: true, attachments: [{ filename: '1798264325528.png', mimeType: 'image/png', size: 900 }] });
+        await sync();
+        setOcrClient({ isConfigured: () => false, read: async () => ({}) });
+        resetOcr();
+        const again = await saved(poScanAgain);
+        const dedupDocs = await call('GET', `/mail/documents?po=${tierPo._id}`, t.procurement);
+        const scanCards = (dedupDocs.body.PO as any[]).filter((d) => d.attachments.some((x: any) => x.filename === '1798264325528.png'));
+        check('dedupe: the same PO emailed twice is one card (the latest), noting 2 copies', String(again?.document?.purchaseOrder) === String(tierPo._id) && scanCards.length === 1 && scanCards[0].id === String(again!._id) && scanCards[0].copies === 2, scanCards.map((d) => [d.id, d.copies]));
+        const threadBoth = (await call('GET', `/mail/record?po=${tierPo._id}`, t.procurement)).body as any[];
+        check('dedupe: both emails stay in the PO\u2019s email thread', [scan!._id, again!._id].every((id) => threadBoth.some((m) => m.id === String(id))));
       }
 
       // Attachments: downloaded, never shown in the page; copied to Drive when Drive is connected

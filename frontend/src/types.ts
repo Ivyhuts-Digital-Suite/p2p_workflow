@@ -761,6 +761,8 @@ export type MailDocumentType = 'PO' | 'GRN' | 'INVOICE';
 
 export interface RecordDocument {
   id: string;
+  /** The same document emailed this many times (shown once) */
+  copies?: number;
   type: MailDocumentType;
   source: 'auto' | 'manual';
   from: { name: string | null; email: string };

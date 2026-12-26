@@ -1326,3 +1326,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 A no-subject email with a PO image (PO NUMBER `PO-2026-00002`, PR REFERENCE `PR-2026-00003`) was filed on `PO-2026-00001`: OCR read the PO number as the document's own number, which was not used, and the PR's (closed) PO was taken instead. Fix: OCR's document number is used first when it is a PO number; an explicit PO number always wins over a PR/RFQ reference (a PR whose PO conflicts is ignored); the PR → PO lookup skips closed POs; the attachment tier reads the document number too and tries PO numbers before PR numbers. In the Documents modal an emailed PO is labelled "PO received via email" beside the portal PO. The two misfiled live emails were re-filed to `PO-2026-00002` (approved one-off write).
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 127: one card per emailed document; no false "not found on the document"
+
+In the Documents modal, the same document emailed more than once (same files by name and size, same OCR number and total) is shown as one card, the latest copy (or the one already reviewed), noting how many times it was emailed; every email stays in the PO's email thread. The document check now counts OCR's own document number as a PO number, so a PO image whose "PO NUMBER" was read no longer shows "<PO #> not found on the document".
+
+Run typecheck, build and e2e, and commit and push to `main`.

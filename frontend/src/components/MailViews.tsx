@@ -424,6 +424,7 @@ function DocumentCard({ doc, docs, onReviewed, open, onToggle, heading }: { doc:
       <span className="muted small">
         From {doc.from.name ? decodeEntities(doc.from.name) : doc.from.email} · {formatDateTime(doc.receivedAt)}
         {doc.source === 'manual' && ' · attached by hand'}
+        {doc.copies && doc.copies > 1 && ` · emailed ${doc.copies} times (shown once)`}
       </span>
       {doc.ocr && <span className="muted small">Read by OCR: {ocrLine(doc.ocr)}</span>}
       {doc.attachments.map((a) => (

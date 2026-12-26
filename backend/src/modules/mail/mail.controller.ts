@@ -475,6 +475,29 @@ const mayReviewInvoice = (user: AuthUser, po: { createdBy?: Types.ObjectId | nul
  * One PO's PO, GRN and invoice documents side by side, each with what OCR read and a match / flag banner against the
  * records, the portal records themselves, Finance's review, and for its buyer the emailed invoices to accept or reject.
  */
+/**
+ * The same document emailed more than once (same files by name and size, same number and total as OCR read them)
+ * is shown once: the latest copy, or the one already reviewed. Every email stays in the PO's email thread.
+ */
+function distinctDocuments(rows: EmailMessageDocument[]): (EmailMessageDocument & { copies?: number })[] {
+  const signature = (m: EmailMessageDocument) =>
+    [
+      m.attachments.map((a) => `${a.filename.trim().toLowerCase()}:${a.size}`).sort().join('|'),
+      (m.ocr?.documentNumber ?? '').trim().toUpperCase(),
+      m.ocr?.grandTotal ?? '',
+    ].join('#');
+  const byKey = new Map<string, { keep: EmailMessageDocument; copies: number }>();
+  // Newest first already; a copy with a review decision is kept over an unreviewed one
+  for (const m of [...rows].sort((a, b) => Number(!!b.invoiceReview) - Number(!!a.invoiceReview))) {
+    const k = m.attachments.length ? signature(m) : m.id;
+    const seen = byKey.get(k);
+    if (seen) seen.copies += 1;
+    else byKey.set(k, { keep: m, copies: 1 });
+  }
+  const kept = new Map([...byKey.values()].map((v) => [v.keep.id as string, v.copies]));
+  return rows.filter((m) => kept.has(m.id)).map((m) => Object.assign(m, { copies: kept.get(m.id) }));
+}
+
 export const recordDocuments = asyncHandler(async (req, res) => {
   const user = currentUser(req);
   const found = await documentOrder(req);
@@ -508,8 +531,10 @@ export const recordDocuments = asyncHandler(async (req, res) => {
     const emailed = others.find((o) => !o._id.equals(m._id) && key(o.ocr?.documentNumber) === no);
     return emailed ? `also emailed ${emailed.receivedAt.toISOString().slice(0, 10)}` : undefined;
   };
-  const view = (m: EmailMessageDocument) => ({
+  const view = (m: EmailMessageDocument & { copies?: number }) => ({
     ...documentView(m),
+    // The same document emailed again: shown once, with how many times it came
+    ...((m.copies ?? 1) > 1 && { copies: m.copies }),
     ocr: m.ocr ? { documentType: m.ocr.documentType, confidence: m.ocr.confidence, documentNumber: m.ocr.documentNumber ?? null, documentDate: m.ocr.documentDate ?? null, referenceIds: m.ocr.referenceIds, vendorName: m.ocr.vendorName ?? null, grandTotal: m.ocr.grandTotal ?? null } : null,
     check: documentCheck(m.document!.type as 'PO' | 'GRN' | 'INVOICE', m.ocr, {
       poNumber: order.poNumber,
@@ -536,9 +561,9 @@ export const recordDocuments = asyncHandler(async (req, res) => {
       grnFiles: grns.filter((g) => g.files?.length).map((g) => ({ grnId: g.id as string, grnNumber: g.grnNumber, files: g.files.map(storedFileView) })),
       invoices: invoices.filter((i) => i.status !== 'REJECTED').map((i) => ({ number: i.invoiceNumber, total: i.total, status: i.status, fromEmail: !!i.sourceEmail })),
     },
-    PO: set.PO.map(view),
-    GRN: set.GRN.map(view),
-    INVOICE: set.INVOICE.map(view),
+    PO: distinctDocuments(set.PO).map(view),
+    GRN: distinctDocuments(set.GRN).map(view),
+    INVOICE: distinctDocuments(set.INVOICE).map(view),
     review: { readyAt: review?.readyAt ?? null, verifiedAt: review?.verifiedAt ?? null, remarks: review?.remarks ?? null },
   });
 });

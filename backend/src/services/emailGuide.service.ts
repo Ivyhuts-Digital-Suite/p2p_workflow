@@ -159,7 +159,8 @@ export function documentCheck(
   if (ctx.duplicateOf) flags.push(`Flag: Duplicate invoice number (${ctx.duplicateOf})`);
   if (!ocr) return { flags, notes: [unreadNote(ctx.failed).replace(/^Needs review: /, 'Not read by OCR: '), ...notes] };
   if (ocr.documentType !== type) flags.push(`Flag: Reads as ${ocr.documentType.toLowerCase()}, not ${type === 'INVOICE' ? 'an invoice' : `a ${type}`}`);
-  const orders = ocr.referenceIds.filter((r) => r.startsWith('PO-'));
+  // The PO numbers it reads: its own number (a PO's "PO NUMBER") as well as the ones it refers to
+  const orders = [...new Set([ocr.documentNumber ?? '', ...ocr.referenceIds].map((r) => r.trim().toUpperCase()).filter((r) => r.startsWith('PO-')))];
   const misread = orders.length && !orders.includes(ctx.poNumber) ? orders.find((o) => nearNumber(o, ctx.poNumber)) : undefined;
   if (misread) notes.push(`Possible misread: reads ${misread}, expected ${ctx.poNumber}`);
   else if (orders.length && !orders.includes(ctx.poNumber)) flags.push(`Flag: PO number mismatch (${orders[0]})`);
