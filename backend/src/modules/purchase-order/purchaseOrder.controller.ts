@@ -32,7 +32,7 @@ import { AuthUser } from '../../types/auth';
 import { ApiError } from '../../utils/ApiError';
 import { overrideRemarks } from '../../utils/adminOverride';
 import { emailGuide, GuideKind, InvoiceEmailCheck, invoiceEmailsByPo } from '../../services/emailGuide.service';
-import { emailEnabled, notifyStoreFollowUp } from '../../services/notify.service';
+import { emailEnabled, notifyStoreFollowUp, reportEmailNote } from '../../services/notify.service';
 import { FOLLOW_UP_COOLDOWN_MS, followUpWait } from '../../models/PurchaseRequisition';
 import { asyncHandler } from '../../utils/asyncHandler';
 import { round2 } from '../../utils/money';
@@ -442,6 +442,7 @@ export const reassignPoApprover = asyncHandler(async (req, res) => {
   step.reassignments = (step.reassignments ?? 0) + 1;
   await po.save();
   // Picked up by the audit trail as this request's remarks.
+  if (!emailEnabled()) reportEmailNote(`Email is off: notify ${chosen.name} to approve ${po.poNumber} in Pulse Save.`);
   req.body.remarks = `Approver reassigned (L${step.level} ${step.role}) from ${previous ? `${previous.name} (${previous.email})` : `any ${step.role} user`} to ${chosen.name} (${chosen.email})`;
   res.json(po);
 });

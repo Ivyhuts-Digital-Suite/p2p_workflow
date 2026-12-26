@@ -1302,3 +1302,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 The PO approval email (on creation and on every reassignment) says who sent it, the PO number, title and amount, attaches the PO PDF and links to Pulse Save. The sender sees a toast "PO approval mail sent to <Approver> for <PO #>" (or that it was not sent because Gmail is not connected). The assigned approver can reply "Approved" or "Rejected" (optional reason): the sync checks Gmail verified the sender, that they are the currently assigned approver (not the PO creator, not a reassigned-away approver, not an older request), then approves ("Approved via email") or rejects the PO ("Rejected via email", status REJECTED), records it in the audit trail and emails the creator on rejection. Refused replies are answered. The Reassign approver dialog shows `<Name> (<email>) · <Department>`.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 123: Reassign approver showed no toast and sent no email
+
+Debug why reassigning a PO approver showed no toast and seemed to send no email. Root cause: Gmail is connected and the approval emails (with the PO PDF) were queued, but every approver address was on a reserved test domain, so each email was skipped as undeliverable and no toast was reported. Fix: the sender is told "PO approval mail NOT sent to <Approver> for <PO #>: their email address (…) cannot receive mail. Update it in Admin → Users", and "Email is off: notify <Approver> to approve <PO #> in Pulse Save." when email is switched off.
+
+Run typecheck, build and e2e, and commit and push to `main`.

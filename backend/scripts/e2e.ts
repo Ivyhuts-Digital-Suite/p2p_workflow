@@ -2269,6 +2269,15 @@ async function main() {
         const adminBack = await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.admin, { approverId: String(buyerB._id) });
         await settled();
         check('reassign: Admin can reassign, and the new approver is emailed again', adminBack.status === 200 && (await EmailMessage.countDocuments({ event: 'po.approval', 'links.purchaseOrder': chosenPo._id, 'to.email': 'procurement4@p2p.local' })) === 2);
+        // Phase 123: an approver whose address cannot receive mail (as on live demo accounts) is reported, not silent
+        setSkipReservedAddresses(true);
+        const toUndeliverable = await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.procurement, { approverId: String(buyerA._id) });
+        const undeliverableNote = (JSON.parse(decodeURIComponent(toUndeliverable.headers.get('x-sent-emails') ?? '%5B%5D')) as { message?: string; failed?: boolean }[]).find((n) => n.message);
+        check('reassign toast: an address that cannot receive mail is reported to the sender', toUndeliverable.status === 200 && undeliverableNote?.failed === true && undeliverableNote.message!.startsWith(`PO approval mail NOT sent to Anand Buyer for ${chosenPo.poNumber}`) && /cannot receive mail/.test(undeliverableNote.message!), undeliverableNote);
+        await settled();
+        setSkipReservedAddresses(false);
+        await call('POST', `/purchase-orders/${chosenPo._id}/reassign-approver`, t.procurement, { approverId: String(buyerB._id) });
+        await settled();
         // Phase 122: the approval email carries the PO PDF, its creator and how to reply; the sender is told who got it
         const poMails = await EmailMessage.find({ event: 'po.approval', 'links.purchaseOrder': chosenPo._id }).sort({ createdAt: 1 });
         const latestAsk = poMails[poMails.length - 1];

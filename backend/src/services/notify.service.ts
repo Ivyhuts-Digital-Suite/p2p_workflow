@@ -219,7 +219,10 @@ async function enqueue(out: Outgoing, triggeredBy?: string, attachmentKeys: stri
     const canSend = settings.gmailConnectedAt && !settings.gmailNeedsReconnect && settings.gmailEmail;
     if (real.length && canSend) queuedThisRequest.getStore()?.push({ from: settings.gmailEmail!, to: real, audience: out.audience, ...(out.toast && { message: out.toast }) });
     // An email the sender is counting on is reported even when the mailbox cannot send it
-    else if (out.toast && !canSend) queuedThisRequest.getStore()?.push({ from: '', to: [], audience: out.audience, message: `${out.toast.replace(/ mail sent to /, ' mail NOT sent to ')}: Gmail is not connected. Ask them to act in Pulse Save.`, failed: true });
+    else if (out.toast) {
+      const why = !canSend ? 'Gmail is not connected' : `their email address (${to.map((a) => a.email).join(', ')}) cannot receive mail. Update it in Admin → Users`;
+      reportEmailNote(`${out.toast.replace(/ mail sent to /, ' mail NOT sent to ')}: ${why}. Ask them to act in Pulse Save.`);
+    }
     return doc._id;
   } catch (err) {
     if ((err as { code?: number }).code === 11000) return null;
@@ -1089,6 +1092,8 @@ interface QueuedNote {
 /** The emails queued while handling one request */
 const queuedThisRequest = new AsyncLocalStorage<QueuedNote[]>();
 export const SENT_EMAILS_HEADER = 'X-Sent-Emails';
+/** A notice for the person whose action this is, when an email they count on was not sent */
+export const reportEmailNote = (message: string) => queuedThisRequest.getStore()?.push({ from: '', to: [], audience: 'INTERNAL', message, failed: true });
 
 /**
  * App middleware: the response to an action carries the emails it queued (from, to) in a header, so the app can say
