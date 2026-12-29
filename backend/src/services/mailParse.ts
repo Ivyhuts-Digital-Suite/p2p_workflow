@@ -119,7 +119,10 @@ export function parseGmailMessage(message: GmailMessage): ParsedMail {
   });
   const bodyText = (plain.length ? plain.join('\n\n') : htmlToText(html.join('\n'))).replace(/\r\n/g, '\n').trim().slice(0, MAX_BODY_CHARS);
   const from = parseAddresses(header(top, 'From'))[0] ?? { email: 'unknown@unknown' };
-  const date = message.internalDate ? new Date(Number(message.internalDate)) : new Date(header(top, 'Date') ?? Date.now());
+  // The later of Gmail's own time and the Date header: a backdated value never moves a recent email down the list
+  const dates = [message.internalDate ? new Date(Number(message.internalDate)) : null, header(top, 'Date') ? new Date(header(top, 'Date')!) : null].filter((d): d is Date => !!d && !Number.isNaN(d.getTime()));
+  // ...nor can a future-dated header keep one pinned to the top: never later than now
+  const date = dates.length ? new Date(Math.min(Date.now(), Math.max(...dates.map((d) => d.getTime())))) : new Date();
   const ids = (value?: string) => (value?.match(/<[^<>\s]+>/g) ?? []).slice(-50);
   return {
     gmailId: message.id,

@@ -1676,7 +1676,7 @@ async function main() {
       };
       let delivered = 0;
       /** Puts a message in the fake Gmail inbox and its change history. */
-      const deliver = (m: { from: string; to?: string; cc?: string; subject: string; body: string; verified?: boolean; inReplyTo?: string; threadId?: string; attachments?: { filename: string; mimeType: string; size: number }[]; labels?: string[]; headers?: Record<string, string> }) => {
+      const deliver = (m: { from: string; to?: string; cc?: string; subject: string; body: string; verified?: boolean; inReplyTo?: string; threadId?: string; attachments?: { filename: string; mimeType: string; size: number }[]; labels?: string[]; headers?: Record<string, string>; internalDate?: number }) => {
         delivered += 1;
         const id = `in-${delivered}`;
         const email = m.from.match(/[^<\s]+@[^>\s]+/)![0];
@@ -1697,7 +1697,7 @@ async function main() {
           { mimeType: 'text/plain', body: { data: b64(m.body), size: m.body.length } },
           ...(m.attachments ?? []).map((a, i) => ({ mimeType: a.mimeType, filename: a.filename, body: { attachmentId: `${id}-att-${i}`, size: a.size } })),
         ];
-        fake.mail.messages.set(id, { id, threadId: m.threadId ?? `thread-${id}`, labelIds: m.labels ?? ['INBOX'], snippet: m.body.slice(0, 80), internalDate: String(Date.now() + delivered), payload: { mimeType: 'multipart/mixed', headers, parts } });
+        fake.mail.messages.set(id, { id, threadId: m.threadId ?? `thread-${id}`, labelIds: m.labels ?? ['INBOX'], snippet: m.body.slice(0, 80), internalDate: String(m.internalDate ?? Date.now() + delivered), payload: { mimeType: 'multipart/mixed', headers, parts } });
         fake.mail.historyId += 1;
         fake.mail.history.push({ id: fake.mail.historyId, msgId: id });
         return id;
@@ -1966,6 +1966,20 @@ async function main() {
         check('match tier 2: the PO number in the attached PDF\u2019s text links it, "Matched via attachment"', String(p1?.links.purchaseOrder) === String(tierPo._id) && p1?.matchMethod === 'attachment' && !p1?.needsLinking, { links: p1?.links, m: p1?.matchMethod });
         const l1 = await saved(loose);
         check('match tier 3: no PO or PR anywhere: flagged "Needs linking", not dropped', l1?.needsLinking === true && !l1.links.purchaseOrder);
+        // Phase 128: a backdated email is never dated before it could have arrived, and "Received order" puts it on top
+        {
+          const old = Date.now() - 3 * 24 * 3600_000;
+          const headerNow = deliver({ from: 'Someone <someone@elsewhere.test>', subject: 'Header later than Gmail', body: 'x', verified: true, internalDate: old, headers: { Date: new Date().toUTCString() } });
+          const backdated = deliver({ from: 'IVYHUTS <ivy.huts.11@gmail.test>', subject: 'Check', body: 'x', verified: true, internalDate: old, headers: { Date: new Date(old).toUTCString() } });
+          const historyAt = (await IntegrationSettings.findOne({ key: 'default' }))?.gmailHistoryAt;
+          await sync();
+          const h = await saved(headerNow);
+          const bd = await saved(backdated);
+          check('mail date: the later of Gmail\u2019s time and the Date header is kept', !!h && Date.now() - h.receivedAt.getTime() < 3600_000, h?.receivedAt);
+          check('mail date: a backdated email added since the last sync is not dated before that sync', !!historyAt && !!bd && bd.receivedAt.getTime() >= historyAt.getTime(), { at: bd?.receivedAt, historyAt });
+          const arrived = await call('GET', '/mail?direction=IN&category=ALL&order=arrived', t.procurement);
+          check('mail order: "Received order" lists the newest taken-in email first', [String(bd?._id), String(h?._id)].includes(arrived.body.items?.[0]?.id), arrived.body.items?.slice(0, 2).map((m: any) => m.subject));
+        }
         check('match tier 3: an unverified sender\u2019s attachment never links it', (await saved(forged))?.needsLinking === true && !(await saved(forged))?.links.purchaseOrder);
         const queue = await call('GET', '/mail?direction=IN&linked=needs', t.procurement);
         check('needs linking: the Mailbox filter lists it, with the badge flag', queue.body.items?.some((m: any) => m.id === String(l1!._id) && m.needsLinking === true), queue.body.items?.map((m: any) => m.subject));

@@ -132,10 +132,12 @@ export async function applyFolderAction(token: string, message: EmailMessageDocu
  * moving it out of Spam in Gmail, or re-filing it here, brings it back. Once saved, a reply may approve a requisition
  * and a document may be attached to its purchase order (mailWorkflow.service.ts).
  */
-export async function importMessage(token: string, gmailId: string, allowGemini: boolean): Promise<EmailMessageDocument | null> {
+export async function importMessage(token: string, gmailId: string, allowGemini: boolean, notBefore?: Date | null): Promise<EmailMessageDocument | null> {
   const raw = await gateway().getMessage(token, gmailId);
   if ((raw.labelIds ?? []).some((l) => SKIP_LABELS.includes(l))) return null;
   const mail = parseGmailMessage(raw);
+  // Added since the saved history position, so it arrived after it, whatever date it carries
+  if (notBefore && mail.receivedAt < notBefore) mail.receivedAt = notBefore;
   const inSpam = (raw.labelIds ?? []).includes('SPAM');
   const sorting = inSpam
     ? {
@@ -254,7 +256,7 @@ export async function catchUpMail(opts: { days: number; apply: boolean; deadline
 }
 
 /** New message ids since the last complete sync, and the position to record once they are all saved. */
-async function newMessageIds(token: string, historyId: string | undefined, deadline: number): Promise<{ ids: string[]; relabelled: string[]; nextHistoryId: string; complete: boolean }> {
+async function newMessageIds(token: string, historyId: string | undefined, deadline: number): Promise<{ ids: string[]; relabelled: string[]; nextHistoryId: string; complete: boolean; fromHistory: boolean }> {
   if (historyId) {
     try {
       const ids: string[] = [];
@@ -269,7 +271,7 @@ async function newMessageIds(token: string, historyId: string | undefined, deadl
         page = result.nextPageToken;
         if (!page || Date.now() > deadline) break;
       }
-      return { ids: [...new Set(ids)], relabelled: [...new Set(relabelled)], nextHistoryId: latest, complete: !page };
+      return { ids: [...new Set(ids)], relabelled: [...new Set(relabelled)], nextHistoryId: latest, complete: !page, fromHistory: true };
     } catch (err) {
       // The saved position is too old for Gmail to answer: start again from the initial window.
       if (!(err instanceof GoogleError && err.code === 'history_expired')) throw err;
@@ -286,7 +288,7 @@ async function newMessageIds(token: string, historyId: string | undefined, deadl
     if (!page || Date.now() > deadline) break;
   }
   // A fresh start sees new messages in their current folder; moves of saved ones wait for the daily catch-up.
-  return { ids, relabelled: [], nextHistoryId: baseline, complete: !page };
+  return { ids, relabelled: [], nextHistoryId: baseline, complete: !page, fromHistory: false };
 }
 
 /** Copies attachments of linked mail into Drive, a few per run. Ones that are too large are marked and left in Gmail. */
@@ -367,7 +369,8 @@ export async function syncMailbox(opts: { force?: boolean } = {}): Promise<SyncR
   const imported: Types.ObjectId[] = [];
   try {
     const token = await accessTokenFor('gmail');
-    const { ids, relabelled, nextHistoryId, complete } = await newMessageIds(token, settings.gmailHistoryId, deadline);
+    const { ids, relabelled, nextHistoryId, complete, fromHistory } = await newMessageIds(token, settings.gmailHistoryId, deadline);
+    const notBefore = fromHistory ? settings.gmailHistoryAt ?? null : null;
     // Saved mail moved into or out of Spam in Gmail follows it here.
     if (relabelled.length) {
       for (const message of await EmailMessage.find({ gmailId: { $in: relabelled }, direction: 'IN' })) {
@@ -389,7 +392,7 @@ export async function syncMailbox(opts: { force?: boolean } = {}): Promise<SyncR
     for (const id of batch) {
       if (Date.now() > deadline) break;
       try {
-        const message = await importMessage(token, id, Date.now() + 3000 < deadline);
+        const message = await importMessage(token, id, Date.now() + 3000 < deadline, notBefore);
         if (message) {
           saved++;
           imported.push(message._id);
@@ -405,7 +408,7 @@ export async function syncMailbox(opts: { force?: boolean } = {}): Promise<SyncR
     await IntegrationSettings.updateOne(
       { key: 'default' },
       {
-        $set: { gmailLastSyncAt: finished, gmailLastCheckedAt: finished, gmailNeedsReconnect: false, ...(!more && { gmailHistoryId: nextHistoryId }) },
+        $set: { gmailLastSyncAt: finished, gmailLastCheckedAt: finished, gmailNeedsReconnect: false, ...(!more && { gmailHistoryId: nextHistoryId, gmailHistoryAt: now }) },
         $unset: { gmailLastSyncError: '' },
       },
     );

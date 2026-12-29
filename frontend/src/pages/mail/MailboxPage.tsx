@@ -22,11 +22,13 @@ interface Filters {
   unread: boolean;
   unlinked: boolean;
   needsLinking: boolean;
+  /** Newest taken in first (when Pulse Save received it), instead of by the email's own date */
+  arrived: boolean;
   attachments: boolean;
   from: string;
   to: string;
 }
-const NO_FILTERS: Filters = { q: '', category: '', status: '', unread: false, unlinked: false, needsLinking: false, attachments: false, from: '', to: '' };
+const NO_FILTERS: Filters = { q: '', category: '', status: '', unread: false, unlinked: false, needsLinking: false, arrived: false, attachments: false, from: '', to: '' };
 
 /** The two Mailbox sections: Received (incoming) and Sent (by Pulse Save) */
 type Tab = 'IN' | 'OUT';
@@ -46,6 +48,7 @@ function toParams(tab: Tab, f: Filters, page: number, sync: boolean): Record<str
   if (f.unlinked) p.linked = 'no';
   if (f.needsLinking) p.linked = 'needs';
   if (f.attachments) p.attachments = '1';
+  if (f.arrived) p.order = 'arrived';
   if (f.from) p.from = f.from;
   if (f.to) p.to = f.to;
   return p;
@@ -393,6 +396,7 @@ export function MailboxPage() {
     ['unread', 'Unread'],
     ['unlinked', 'Not linked'],
     ['needsLinking', 'Needs linking'],
+    ['arrived', 'Received order'],
     ['attachments', 'With attachments'],
   ] as const;
 

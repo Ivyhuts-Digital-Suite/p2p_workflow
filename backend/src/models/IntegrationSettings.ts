@@ -29,6 +29,8 @@ export interface IIntegrationSettings {
   gmailNeedsReconnect: boolean;
   /** Where the last complete sync got to in the mailbox's change history. Empty until the first full sync. */
   gmailHistoryId?: string;
+  /** When that history position was taken: mail added after it cannot have arrived earlier */
+  gmailHistoryAt?: Date;
   gmailLastSyncAt?: Date;
   /** One sync at a time across every server instance; expires on its own if an instance dies mid-sync */
   gmailSyncLockUntil?: Date;
@@ -70,6 +72,7 @@ const integrationSettingsSchema = new Schema<IIntegrationSettings>(
     gmailPushStatus: { type: String, enum: ['NOT_STARTED', 'ACTIVE', 'ERROR'], default: 'NOT_STARTED' },
     gmailNeedsReconnect: { type: Boolean, default: false },
     gmailHistoryId: String,
+    gmailHistoryAt: Date,
     gmailLastSyncAt: Date,
     gmailSyncLockUntil: Date,
     gmailLastSyncError: String,

@@ -1332,3 +1332,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 In the Documents modal, the same document emailed more than once (same files by name and size, same OCR number and total) is shown as one card, the latest copy (or the one already reviewed), noting how many times it was emailed; every email stays in the PO's email thread. The document check now counts OCR's own document number as a PO number, so a PO image whose "PO NUMBER" was read no longer shows "<PO #> not found on the document".
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 128: a backdated email no longer sinks in the Mailbox
+
+An email that arrived on 28 Dec was dated 25 Dec by Gmail, so it sorted below older mail and looked missing. Fix: an email's date is the later of Gmail's time and its Date header (never later than now); mail found through Gmail's change history is never dated before the history position was taken (`gmailHistoryAt`); the Mailbox has a **Received order** toggle that lists mail by when Pulse Save took it in. The one live email was re-dated to 28 Dec 2026, 20:24 IST (approved one-off write).
+
+Run typecheck, build and e2e, and commit and push to `main`.

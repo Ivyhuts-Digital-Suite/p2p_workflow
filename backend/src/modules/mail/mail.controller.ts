@@ -176,7 +176,8 @@ export const listMail = asyncHandler(async (req, res) => {
   const filter = { $and: and };
   const [items, total, settings] = await Promise.all([
     EmailMessage.find(filter)
-      .sort({ receivedAt: -1 })
+      // "Received order": when Pulse Save took it in, so a wrongly dated email is still on top
+      .sort(req.query.order === 'arrived' ? { createdAt: -1, receivedAt: -1 } : { receivedAt: -1 })
       .skip((page - 1) * PAGE_SIZE)
       .limit(PAGE_SIZE)
       .select('-bodyText -bodyHtml')
