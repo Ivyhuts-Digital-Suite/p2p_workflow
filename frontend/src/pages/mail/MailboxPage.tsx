@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useLiveRefresh } from '../../hooks/useApi';
 import { errorMessage, isTransientError } from '../../api/client';
 import { mailApi } from '../../api/services';
 import { CATEGORY_LABEL, DOCUMENT_LABEL, MailBadges, MessageBody, decodeEntities, senderText } from '../../components/MailViews';
@@ -11,7 +12,7 @@ import type { MailCategory, MailDocumentType, MailLinkKind, MailList, MailMessag
 import { formatDate, formatDateTime } from '../../utils/format';
 
 /** The list refreshes (and asks the server to sync) this often while the page is open and visible. */
-const POLL_MS = 60_000;
+const POLL_MS = 30_000;
 const CATEGORIES = Object.keys(CATEGORY_LABEL) as MailCategory[];
 
 interface Filters {
@@ -340,18 +341,9 @@ export function MailboxPage() {
     void load(true);
   }, [load]);
 
-  // While the page is open and visible: refresh every minute, which also asks the server for new mail.
-  useEffect(() => {
-    const tick = () => {
-      if (document.visibilityState === 'visible') void load(true);
-    };
-    const timer = window.setInterval(tick, POLL_MS);
-    document.addEventListener('visibilitychange', tick);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener('visibilitychange', tick);
-    };
-  }, [load]);
+  // While the page is open and visible (and no one is typing in it): a quiet refresh, which also asks the server to
+  // check Gmail in the background; mail it finds shows on the next one.
+  useLiveRefresh(() => load(true), POLL_MS);
 
   const checkNow = async () => {
     setChecking(true);

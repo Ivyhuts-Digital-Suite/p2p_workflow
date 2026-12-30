@@ -1338,3 +1338,9 @@ Run typecheck, build and e2e, and commit and push to `main`.
 An email that arrived on 28 Dec was dated 25 Dec by Gmail, so it sorted below older mail and looked missing. Fix: an email's date is the later of Gmail's time and its Date header (never later than now); mail found through Gmail's change history is never dated before the history position was taken (`gmailHistoryAt`); the Mailbox has a **Received order** toggle that lists mail by when Pulse Save took it in. The one live email was re-dated to 28 Dec 2026, 20:24 IST (approved one-off write).
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 129: speed and live updates (region, indexes, non-blocking Mailbox, quiet auto-refresh, one-time migrations)
+
+Five safe optimizations, nothing else changed: (1) Vercel functions run in `bom1` (Mumbai), next to Atlas `ap-south-1`; (2) Mailbox indexes `{direction, receivedAt}` and `{direction, createdAt}`; (3) the Mailbox list and unread counts answer from the database and start the usual Gmail check after the reply (Sync now and the daily cron unchanged); (4) a quiet visible-tab refresh (every 30 s, on focus/visibility, paused while hidden or while a dialog is open or someone is typing, never overlapping) for Dashboard journeys, email threads, the PO and PR lists and the Mailbox, replacing data and showing a small toast only when something changed; (5) start-up data migrations run once per database (one marker per step, written after success); the user index checks still run every time.
+
+Run typecheck, build and e2e, and commit and push to `main`.

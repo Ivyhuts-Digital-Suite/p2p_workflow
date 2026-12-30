@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { errorMessage } from '../api/client';
 import { mailApi } from '../api/services';
-import { useApi } from '../hooks/useApi';
+import { useApi, useLiveRefresh } from '../hooks/useApi';
 import type { MailCategory, MailDocumentType, MailMessage, MailSummary, RecordDocument, RecordDocuments } from '../types';
 import { formatDateTime, formatMoney } from '../utils/format';
 import { toast } from './overlays';
@@ -212,7 +212,8 @@ export function MessageBody({ message, children }: { message: MailMessage; child
  * see (the server applies the same Mailbox scope), newest first. Opening one shows it in full and marks it read.
  */
 export function RecordEmails({ ids, onRead, focus }: { ids: { pr?: string; rfq?: string; po?: string }; onRead?: () => void; focus?: string }) {
-  const { data, error } = useApi(() => mailApi.forRecord(ids), [ids.pr, ids.rfq, ids.po]);
+  const { data, error, refresh } = useApi(() => mailApi.forRecord(ids), [ids.pr, ids.rfq, ids.po]);
+  useLiveRefresh(() => refresh('New email in this thread'));
   // `focus` opens one email straight away, such as the reply that approved a requisition
   const [open, setOpen] = useState<string | null>(focus ?? null);
   // Read here since the list loaded: shown as read straight away

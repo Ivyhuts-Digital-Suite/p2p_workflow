@@ -5,7 +5,7 @@ import { chatApi, journeyApi, poApi, requisitionApi } from '../api/services';
 import { navItemsFor } from '../config/navigation';
 import { useAuth } from '../context/AuthContext';
 import { useMailCounts } from '../context/MailCountsContext';
-import { useApi } from '../hooks/useApi';
+import { useApi, useLiveRefresh } from '../hooks/useApi';
 import type { ChatUnread, JourneyStep, JourneyTrack, PendingAt } from '../types';
 import { formatDate, formatDateTime, formatMoney } from '../utils/format';
 import { DocumentsPanel, RecordEmails } from './MailViews';
@@ -551,7 +551,9 @@ function isCompleted(track: JourneyTrack) {
 /** Each open piece of the caller's work, step by step, and who it is waiting on. */
 export function JourneyPath() {
   const { user } = useAuth();
-  const { data, error, reload } = useApi(() => journeyApi.mine());
+  const { data, error, reload, refresh } = useApi(() => journeyApi.mine());
+  // Someone else's step (an approval, a GRN, an emailed reply) shows here without a reload
+  useLiveRefresh(() => refresh('Your work was updated'));
   // The cards' email unread counts follow the server: whenever the Mailbox counts change (mail read here or on the
   // Mailbox page, or new mail found by the 60-second check), the cards are read again.
   const { counts: mailCounts } = useMailCounts();

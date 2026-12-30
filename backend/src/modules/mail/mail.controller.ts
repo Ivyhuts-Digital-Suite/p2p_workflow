@@ -32,6 +32,10 @@ const PAGE_SIZE = 25;
 /** What this person may see of the mailbox (see mailScope: everything for the Admin, Auditor and Procurement; their own mail for others). */
 const scopeFor = (user: AuthUser) => mailScope(user);
 
+/** Starts the usual sync after the reply has gone, outside this request (Vercel keeps the function alive for it). */
+const syncAfterResponse = (res: Response) =>
+  afterResponse(new Promise<void>((done) => { res.once('finish', done); res.once('close', done); }).then(() => syncMailbox()).catch(() => null));
+
 const LINK_POPULATE = [
   { path: 'links.vendor', select: 'companyName vendorCode' },
   { path: 'links.purchaseRequisition', select: 'prNumber title' },
@@ -134,8 +138,10 @@ async function findInScope(req: Request): Promise<EmailMessageDocument> {
 /** The mailbox: newest first, searched and filtered, within what the caller's role may see. */
 export const listMail = asyncHandler(async (req, res) => {
   const user = currentUser(req);
-  // Opening the page and its 60-second refresh ask for a sync; the server skips it if one ran in the last 30 seconds.
-  const sync = req.query.sync === '1' ? await syncMailbox().catch(() => null) : null;
+  // Opening the page and its refresh ask for a sync; it runs after this reply (the list never waits for Gmail), and the
+  // server skips it if one ran in the last 30 seconds. New mail shows on the next refresh.
+  const sync = null as Awaited<ReturnType<typeof syncMailbox>> | null;
+  if (req.query.sync === '1') syncAfterResponse(res);
 
   const and: FilterQuery<IEmailMessage>[] = [await scopeFor(user)];
   const q = asText(req.query.q);
@@ -224,7 +230,7 @@ async function unreadFilters(user: AuthUser) {
 /** The unread badges: Received and Sent. `sync=1` (the app's background refresh) first asks for new mail; the server throttles it. */
 export const unreadCounts = asyncHandler(async (req, res) => {
   const user = currentUser(req);
-  if (req.query.sync === '1') await syncMailbox().catch(() => null);
+  if (req.query.sync === '1') syncAfterResponse(res);
   const filters = await unreadFilters(user);
   const [received, sent] = await Promise.all([EmailMessage.countDocuments(filters.IN), EmailMessage.countDocuments(filters.OUT)]);
   res.json({ received, sent, total: received + sent });

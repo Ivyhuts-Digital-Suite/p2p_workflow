@@ -8,7 +8,7 @@ import { PrDetail } from './PrDetail';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
-import { useAction, useApi } from '../../hooks/useApi';
+import { useAction, useApi, useLiveRefresh } from '../../hooks/useApi';
 import { useFocusRow } from '../../components/focusRow';
 import type { Requisition } from '../../types';
 import { ITEM_TYPE_LABELS } from '../../types';
@@ -130,10 +130,11 @@ export function RequisitionsPage() {
   const [viewing, setViewing] = useState<Requisition | null>(null);
   const [editing, setEditing] = useState<Requisition | null>(null);
   const [statusFilter, setStatusFilter] = useState('');
-  const { data, error, loading, reload } = useApi(
+  const { data, error, loading, reload, refresh } = useApi(
     () => requisitionApi.list(statusFilter ? { status: statusFilter } : undefined),
     [statusFilter],
   );
+  useLiveRefresh(() => refresh('Requisitions updated'));
   const action = useAction(reload);
   useFocusRow(data);
   const email = useOutboundEmail();

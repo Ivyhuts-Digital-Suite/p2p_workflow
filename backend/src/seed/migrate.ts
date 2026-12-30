@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import { env } from '../config/env';
 import { MASTER_ROLES, ROLES } from '../constants/roles';
 import { PO_STATUS, RFQ_STATUS } from '../constants/status';
@@ -11,20 +12,47 @@ import { consolidateRoles } from './consolidateRoles';
 
 const DEMO_PASSWORD = 'Password@123';
 
+/** Where each one-time step records that it has run (a plain collection: no model, no schema) */
+export const MIGRATION_MARKERS = 'migrations';
+
 /**
- * Brings an existing database up to the current access model. Safe to run on every start.
+ * Runs a data step once per database: skipped when its marker exists, and the marker is written only after the step
+ * succeeds (a failed step runs again next time). Every step stays safe to run twice, as two instances may start
+ * together. A new step gets a new id, so it runs once even where older ones are done.
+ */
+async function once(id: string, step: () => Promise<unknown>, ran: string[]) {
+  const markers = mongoose.connection.collection<{ _id: string; doneAt: Date }>(MIGRATION_MARKERS);
+  if (await markers.findOne({ _id: id })) return;
+  await step();
+  await markers.updateOne({ _id: id }, { $set: { doneAt: new Date() } }, { upsert: true });
+  ran.push(id);
+}
+
+/**
+ * Brings an existing database up to the current access model. Safe to run on every start: the data steps run once
+ * per database (see `once`), the user index checks every time.
  * Accounts in the merged QC, AP and Treasury roles are removed. Extra accounts in a single-account role are reported, not removed.
+ * Returns the one-time steps that ran now.
  */
 export async function migrateDatabase(): Promise<void> {
+  await runMigrations();
+}
+
+/** The start-up work itself; returns the one-time steps that ran now (the tests check skips and reruns). */
+export async function runMigrations(): Promise<string[]> {
+  const ran: string[] = [];
   // QC merged into the Store, and AP and Treasury into Finance.
-  await consolidateRoles();
+  await once('2026-consolidate-roles', () => consolidateRoles(), ran);
 
   // Item codes are no longer used: take them off existing lines so no API response carries them.
-  for (const collection of [PurchaseRequisition.collection, RFQ.collection, PurchaseOrder.collection]) {
-    await collection.updateMany({ 'items.itemCode': { $exists: true } }, { $unset: { 'items.$[].itemCode': '' } });
-  }
+  await once('2026-drop-item-codes', async () => {
+    for (const collection of [PurchaseRequisition.collection, RFQ.collection, PurchaseOrder.collection]) {
+      await collection.updateMany({ 'items.itemCode': { $exists: true } }, { $unset: { 'items.$[].itemCode': '' } });
+    }
+  }, ran);
 
   // The two-envelope tender and technical review were removed: clear their fields from older RFQs and bids.
+  await once('2026-drop-two-envelope', async () => {
   await RFQ.collection.updateMany(
     { $or: [{ technicalEvaluation: { $exists: true } }, { financialsOpenedAt: { $exists: true } }, { financialsOpenedBy: { $exists: true } }] },
     { $unset: { technicalEvaluation: '', financialsOpenedAt: '', financialsOpenedBy: '' } },
@@ -33,6 +61,7 @@ export async function migrateDatabase(): Promise<void> {
     { $or: [{ technicalStatus: { $exists: true } }, { technicalRemarks: { $exists: true } }, { technicalReviewedBy: { $exists: true } }, { technicalReviewedAt: { $exists: true } }] },
     { $unset: { technicalStatus: '', technicalRemarks: '', technicalReviewedBy: '', technicalReviewedAt: '' } },
   );
+  }, ran);
 
   // A seeded development database also gets the new demo account.
   if (!env.isProduction && (await User.exists({ email: 'admin@p2p.local' })) && !(await User.exists({ role: ROLES.AUDITOR }))) {
@@ -40,21 +69,29 @@ export async function migrateDatabase(): Promise<void> {
   }
 
   // Bids from before vendors quoted GST: work out their tax and gross values.
-  const untaxed = await Bid.find({ grandTotal: { $exists: false } });
-  for (const bid of untaxed) await bid.save();
+  await once('2026-bid-gst-totals', async () => {
+    const untaxed = await Bid.find({ grandTotal: { $exists: false } });
+    for (const bid of untaxed) await bid.save();
+  }, ran);
 
   // Ranking is now by lowest price, so refresh the ranks of RFQs that can still be awarded.
-  const rfqs = await RFQ.find({ status: { $in: [RFQ_STATUS.PUBLISHED, RFQ_STATUS.CLOSED] } }).select('_id');
-  for (const rfq of rfqs) await evaluateRfqBids(rfq._id);
+  // (Bids are ranked again whenever they change, so this is only the catch-up after the rule changed.)
+  await once('2026-rank-by-lowest-price', async () => {
+    const rfqs = await RFQ.find({ status: { $in: [RFQ_STATUS.PUBLISHED, RFQ_STATUS.CLOSED] } }).select('_id');
+    for (const rfq of rfqs) await evaluateRfqBids(rfq._id);
+  }, ran);
 
   // RFQs awarded before awards generated the PO: link any PO they already have.
-  const unlinked = await RFQ.find({ status: RFQ_STATUS.AWARDED, purchaseOrder: { $exists: false } }).select('_id');
-  for (const rfq of unlinked) {
-    const po = await PurchaseOrder.findOne({ rfq: rfq._id, status: { $ne: PO_STATUS.CANCELLED } }).select('_id');
-    if (po) await RFQ.updateOne({ _id: rfq._id }, { purchaseOrder: po._id });
-  }
+  await once('2026-link-awarded-rfq-po', async () => {
+    const unlinked = await RFQ.find({ status: RFQ_STATUS.AWARDED, purchaseOrder: { $exists: false } }).select('_id');
+    for (const rfq of unlinked) {
+      const po = await PurchaseOrder.findOne({ rfq: rfq._id, status: { $ne: PO_STATUS.CANCELLED } }).select('_id');
+      if (po) await RFQ.updateOne({ _id: rfq._id }, { purchaseOrder: po._id });
+    }
+  }, ran);
 
   // Approval steps from before the source was recorded: an emailed reply left its remark, anything else was the portal.
+  await once('2026-approval-source', async () => {
   await PurchaseRequisition.updateMany(
     { approvals: { $elemMatch: { remarks: EMAIL_APPROVAL_REMARK, source: { $exists: false } } } },
     { $set: { 'approvals.$[e].source': 'email' } },
@@ -65,6 +102,7 @@ export async function migrateDatabase(): Promise<void> {
     { $set: { 'approvals.$[e].source': 'portal' } },
     { arrayFilters: [{ 'e.actedAt': { $exists: true }, 'e.source': { $exists: false } }] },
   );
+  }, ran);
 
   try {
     await ensureUserIndexes();
@@ -79,6 +117,7 @@ export async function migrateDatabase(): Promise<void> {
       duplicates.map((d) => `${d._id}: ${d.emails.join(', ')}`).join(' | ') || (err as Error).message,
     );
   }
+  return ran;
 }
 
 /**

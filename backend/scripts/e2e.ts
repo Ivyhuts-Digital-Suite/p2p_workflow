@@ -1470,6 +1470,7 @@ async function main() {
   await consolidateRoles(); // safe to repeat
   check('merged accounts are removed', (await users.countDocuments({ role: { $in: ['QC', 'AP', 'TREASURY'] } })) === 0);
   check('other accounts are untouched', (await users.countDocuments({ email: { $in: ['finance@p2p.local', 'store@p2p.local', 'requester@p2p.local', 'hod.it@p2p.local', 'procurement@p2p.local', 'auditor@p2p.local', 'admin@p2p.local', 'vendor1@p2p.local'] } })) === 8);
+
   const removedLogs = (await call('GET', '/audit/activity', t.auditor)).body as any[];
   check('each removal is in the audit trail, once', ['tara@legacy.test', 'anita@legacy.test', 'qasim@legacy.test'].every((email) => removedLogs.filter((l) => l.actorEmail === email && l.action === 'role-consolidation.account-removed').length === 1), removedLogs.slice(0, 3));
   check('a payment keeps who released it', ((await call('GET', '/audit/compliance', t.auditor)).body.payments as any[]).find((p) => p._id === treasuryPay._id).releasedByName === 'Tara Treasury (TREASURY)');
@@ -1485,6 +1486,17 @@ async function main() {
   await User.createIndexes();
   const newIndex = (await users.indexes()).find((i) => i.name === 'single_master_account');
   check('the account index no longer names merged roles', !accountIndex && JSON.stringify(newIndex?.partialFilterExpression).includes('FINANCE') && !/TREASURY|"AP"/.test(JSON.stringify(newIndex?.partialFilterExpression)), newIndex);
+  // Phase 129: start-up data steps run once per database; a step whose marker is gone runs again, alone
+  {
+    const { runMigrations, MIGRATION_MARKERS } = await import('../src/seed/migrate');
+    await runMigrations();
+    const second = await runMigrations();
+    check('migrations: a second start runs no one-time step again', second.length === 0, second);
+    await mongoose.connection.collection(MIGRATION_MARKERS).deleteOne({ _id: '2026-rank-by-lowest-price' as any });
+    const rerun = await runMigrations();
+    check('migrations: a step without its marker runs again, and only that one', rerun.join() === '2026-rank-by-lowest-price', rerun);
+    check('migrations: every one-time step has its marker', (await mongoose.connection.collection(MIGRATION_MARKERS).countDocuments()) >= 7);
+  }
   let storeStillSingle = false;
   try {
     await User.create({ name: 'Direct Two', email: 'direct2@test.local', password: PASSWORD, role: 'FINANCE' });
@@ -1966,6 +1978,26 @@ async function main() {
         check('match tier 2: the PO number in the attached PDF\u2019s text links it, "Matched via attachment"', String(p1?.links.purchaseOrder) === String(tierPo._id) && p1?.matchMethod === 'attachment' && !p1?.needsLinking, { links: p1?.links, m: p1?.matchMethod });
         const l1 = await saved(loose);
         check('match tier 3: no PO or PR anywhere: flagged "Needs linking", not dropped', l1?.needsLinking === true && !l1.links.purchaseOrder);
+        // Phase 129: the Mailbox list and unread counts answer from the database; the Gmail check runs after the reply
+        {
+          const late = deliver({ from: 'Someone <someone@elsewhere.test>', subject: 'Arrives during the list', body: 'x', verified: true });
+          await IntegrationSettings.updateOne({ key: 'default' }, { $unset: { gmailLastSyncAt: '' } });
+          const quick = await call('GET', '/mail?direction=IN&category=ALL&sync=1', t.procurement);
+          check('non-blocking: the list replies before the Gmail check has saved new mail', quick.status === 200 && !(quick.body.items as any[]).some((m) => m.subject === 'Arrives during the list'));
+          let found = false;
+          for (let i = 0; i < 40 && !found; i++) {
+            await sleep(100);
+            found = !!(await saved(late));
+          }
+          check('non-blocking: the check runs after the reply and saves the new mail', found);
+          await IntegrationSettings.updateOne({ key: 'default' }, { $unset: { gmailLastSyncAt: '' } });
+          const late2 = deliver({ from: 'Someone <someone@elsewhere.test>', subject: 'Arrives during unread', body: 'x', verified: true });
+          const counts = await call('GET', '/mail/unread?sync=1', t.procurement);
+          check('non-blocking: unread counts reply without waiting for the check', counts.status === 200 && typeof counts.body.total === 'number' && !(await saved(late2)));
+          for (let i = 0; i < 40 && !(await saved(late2)); i++) await sleep(100);
+          check('non-blocking: the unread poll still brings new mail in, just after', !!(await saved(late2)));
+          await settled();
+        }
         // Phase 128: a backdated email is never dated before it could have arrived, and "Received order" puts it on top
         {
           const old = Date.now() - 3 * 24 * 3600_000;

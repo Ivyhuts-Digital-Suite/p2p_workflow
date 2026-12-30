@@ -341,6 +341,9 @@ const emailMessageSchema = new Schema<IEmailMessage>(
 emailMessageSchema.index({ gmailId: 1 }, { unique: true, partialFilterExpression: { gmailId: { $type: 'string' } } });
 emailMessageSchema.index({ dedupeKey: 1 }, { unique: true, partialFilterExpression: { dedupeKey: { $type: 'string' } } });
 emailMessageSchema.index({ receivedAt: -1 });
+// The Mailbox tabs (Received / Sent), by date or by when Pulse Save took the email in ("Received order")
+emailMessageSchema.index({ direction: 1, receivedAt: -1 });
+emailMessageSchema.index({ direction: 1, createdAt: -1 });
 emailMessageSchema.index({ 'links.purchaseOrder': 1 });
 emailMessageSchema.index({ 'links.purchaseRequisition': 1 });
 emailMessageSchema.index({ 'links.rfq': 1 });

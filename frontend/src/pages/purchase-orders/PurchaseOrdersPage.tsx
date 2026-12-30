@@ -9,7 +9,7 @@ import { askReason, Modal, toast } from '../../components/overlays';
 import { LockBanner, PriceBreakdown } from '../../components/Workflow';
 import { Empty, ErrorBanner, Page, StatusBadge } from '../../components/ui';
 import { useAuth } from '../../context/AuthContext';
-import { useAction, useApi } from '../../hooks/useApi';
+import { useAction, useApi, useLiveRefresh } from '../../hooks/useApi';
 import { useFocusRow } from '../../components/focusRow';
 import type { PurchaseOrder } from '../../types';
 import { ITEM_TYPE_LABELS } from '../../types';
@@ -37,11 +37,17 @@ export function PurchaseOrdersPage() {
   const [receiving, setReceiving] = useState<PurchaseOrder | null>(null);
   const [viewingInvoice, setViewingInvoice] = useState<PurchaseOrder | null>(null);
   const [reassigning, setReassigning] = useState<PurchaseOrder | null>(null);
-  const { data, error, reload } = useApi(
+  const { data, error, reload, refresh } = useApi(
     () => poApi.list({ view, ...(myQueue ? { pendingMyApproval: 'true' } : {}) }),
     [view, myQueue],
   );
   const summary = useApi(() => poApi.summary());
+  const refreshList = refresh;
+  const refreshSummary = summary.refresh;
+  useLiveRefresh(async () => {
+    await refreshList('Purchase orders updated');
+    await refreshSummary();
+  });
   useFocusRow(data);
   // "Go to task" on an emailed invoice opens that PO's review panel
   const [params, setParams] = useSearchParams();
