@@ -269,7 +269,7 @@ async function vendorAddresses(vendorId: Types.ObjectId): Promise<Set<string>> {
 const recipientsOf = (m: Pick<IEmailMessage, 'to' | 'cc'>) => [...m.to, ...m.cc].map((a) => a.email.trim().toLowerCase());
 
 /** The purchase orders the document numbers in an email point to (a PR, RFQ, PO, GRN or invoice number all lead to one). */
-async function numberedOrders(texts: string[]): Promise<Set<string>> {
+async function numberedOrders(texts: string[]): Promise<Set<string> & { explicit?: boolean }> {
   // A PO named outright (its number, or a GRN or invoice of it) wins: a PR or RFQ number only finds a PO when no PO
   // is named, so a document's PR reference that points at another PO never overrides its own PO number.
   const explicit = new Set<string>();
@@ -284,7 +284,7 @@ async function numberedOrders(texts: string[]): Promise<Set<string>> {
       if (po) derived.add(po._id.toString());
     } else if (doc.links.purchaseOrder) explicit.add(doc.links.purchaseOrder.toString());
   }
-  return explicit.size ? explicit : derived;
+  return explicit.size ? Object.assign(explicit, { explicit: true }) : derived;
 }
 
 /** Open POs that do not have this document yet */
@@ -310,12 +310,18 @@ export interface DocumentDecision {
  *    reply's text) point to, or the link already made. Without a number, the only open PO of that vendor still waiting
  *    for this document. Two different POs, or none, and nothing is attached.
  */
-export async function decideDocument(message: EmailMessageDocument, hint?: OcrHint): Promise<DocumentDecision | null> {
-  if (message.direction !== 'IN' || message.category === 'SPAM' || !message.senderVerified) return null;
+export async function decideDocument(message: EmailMessageDocument, hint?: OcrHint, why?: string[]): Promise<DocumentDecision | null> {
+  // Why it was not filed, for the "Needs linking" note (only when asked)
+  const no = (reason: string) => {
+    why?.push(reason);
+    return null;
+  };
+  if (message.direction !== 'IN' || message.category === 'SPAM') return null;
+  if (!message.senderVerified) return no('Gmail could not verify the sender');
   const files = message.attachments.filter(isDocumentFile);
   if (!files.length) return null;
   const sender = await senderOf(message.from.email);
-  if (!sender.kind) return null;
+  if (!sender.kind) return no('The sender is not a Pulse Save user, vendor or known address (add it under Admin, known addresses)');
   // What OCR read (when sure) stands in for words the subject and file names did not have
   const fromWords = namedTypes(message.subject, files.map((f) => f.filename));
   const named = fromWords.length || !hint?.type ? fromWords : [hint.type];
@@ -324,10 +330,10 @@ export async function decideDocument(message: EmailMessageDocument, hint?: OcrHi
   let type: DocumentType | undefined = named.length === 1 ? named[0] : named.find((t) => t === fits[sender.kind!]);
   // Staff other than the Store may forward a GRN too, when the words say so plainly
   if (!type && sender.kind === 'INTERNAL' && named.length === 1 && named[0] === 'GRN') type = 'GRN';
-  if (!type) return null;
-  if (type === 'INVOICE' && (sender.kind !== 'VENDOR' || NOT_FINAL.test(message.subject))) return null;
-  if (type === 'GRN' && sender.kind === 'VENDOR') return null;
-  if (type === 'PO' && sender.kind !== 'INTERNAL') return null;
+  if (!type) return no('It does not say which document it is (PO, GRN or invoice)');
+  if (type === 'INVOICE' && (sender.kind !== 'VENDOR' || NOT_FINAL.test(message.subject))) return no('Only the vendor sends a final invoice (not a pro-forma or quote)');
+  if (type === 'GRN' && sender.kind === 'VENDOR') return no('A GRN comes from the hospital, not the vendor');
+  // A PO from the Store or the vendor counts only when it names the PO outright (checked once the numbers are read)
 
   const texts = [message.subject, ...files.map((f) => f.filename), replyText(message.bodyText ?? '').slice(0, 5000)];
   const orders = await numberedOrders(texts);
@@ -340,8 +346,11 @@ export async function decideDocument(message: EmailMessageDocument, hint?: OcrHi
       orders.add(id);
     }
   }
+  // Named outright (its own number, or in the subject or body), not found from a PR, RFQ or an earlier thread
+  const poNamed = !!orders.explicit || (!!hint?.texts.length && !!(await numberedOrders(hint.texts)).explicit);
+  if (type === 'PO' && sender.kind !== 'INTERNAL' && !poNamed) return no(`A PO from ${sender.kind === 'STORE' ? 'the Store' : 'the vendor'} is filed only when it names the PO number`);
   let po: PurchaseOrderDocument | null = null;
-  if (orders.size > 1) return null;
+  if (orders.size > 1) return no('It names more than one purchase order, or a different one from the thread it was sent in');
   if (orders.size === 1) po = await PurchaseOrder.findOne({ _id: [...orders][0], status: { $nin: DEAD_PO } });
   else if (type === 'INVOICE') {
     const open = await waitingFor('INVOICE', { vendor: sender.vendor });
@@ -369,17 +378,23 @@ export async function decideDocument(message: EmailMessageDocument, hint?: OcrHi
     }
     po = candidates.length === 1 ? candidates[0] : null;
   }
-  if (!po) return null;
+  if (!po) return no('No open purchase order could be found for it');
 
   // The sender must belong on this order
-  if (type === 'INVOICE' && !(sender.vendor && po.vendor.equals(sender.vendor))) return null;
+  if (type === 'INVOICE' && !(sender.vendor && po.vendor.equals(sender.vendor))) return no('The invoice is not from this PO\u2019s vendor');
   if (type === 'PO') {
-    const addresses = await vendorAddresses(po.vendor);
-    if (!recipientsOf(message).some((a) => addresses.has(a))) return null;
+    // The PO's own vendor: a reference copy of its PO, only when it names it (nothing about the PO changes)
+    if (sender.kind === 'VENDOR') {
+      if (!sender.vendor || !po.vendor.equals(sender.vendor)) return no('The PO belongs to another vendor');
+    } else if (!poNamed) {
+      // Staff or the Store naming the PO outright need not copy the vendor; otherwise the vendor must be on it
+      const addresses = await vendorAddresses(po.vendor);
+      if (!recipientsOf(message).some((a) => addresses.has(a))) return no('The PO\u2019s vendor is not in To or Cc, and no PO number was found on it');
+    }
   }
   // An email already linked to another order or vendor is not moved
-  if (message.links?.purchaseOrder && !message.links.purchaseOrder.equals(po._id)) return null;
-  if (message.links?.vendor && !message.links.vendor.equals(po.vendor)) return null;
+  if (message.links?.purchaseOrder && !message.links.purchaseOrder.equals(po._id)) return no('It is linked to another purchase order (sent in that PO\u2019s thread)');
+  if (message.links?.vendor && !message.links.vendor.equals(po.vendor)) return no('It is linked to another vendor');
   return { type, purchaseOrder: po._id };
 }
 
@@ -571,6 +586,30 @@ export async function backfillInvoiceOcr(opts: { limit: number; deadline: number
 }
 
 /**
+ * The daily retry for "Needs linking" mail whose attachment was never read (OCR busy, rate-limited or failing when it
+ * arrived): read again, three tries at most in all, and matched and filed as usual if a PO or PR turns up.
+ */
+export async function retryNeedsLinkingOcr(opts: { limit: number; deadline: number }): Promise<number> {
+  if (!ocrConfigured()) return 0;
+  let read = 0;
+  const unread = await EmailMessage.find({
+    direction: 'IN',
+    needsLinking: true,
+    ocrAt: { $exists: false },
+    $or: [{ ocrAttempts: { $exists: false } }, { ocrAttempts: { $lt: OCR_MAX_ATTEMPTS } }],
+    receivedAt: { $gte: new Date(Date.now() - RECHECK_DAYS * 24 * 3600_000) },
+  })
+    .sort({ receivedAt: -1 })
+    .limit(opts.limit);
+  for (const message of unread) {
+    if (opts.deadline - Date.now() < OCR_MIN_READ_MS + 500) break;
+    await captureDocument(message).catch(() => null);
+    if ((await linkFromAttachments(message).catch(() => null)) !== 'needs_linking') read++;
+  }
+  return read;
+}
+
+/**
  * Emails whose document could not be placed because their PR or RFQ had no PO yet (a PO emailed before the award was
  * saved, say) are looked at again once it has one: for one PO when it is created, or a few at a time on each sync.
  * Each email is looked at again once; the same rules apply, so nothing is attached that would not have been.
@@ -727,8 +766,9 @@ async function trustedOrder(numbers: string[], sender: Sender) {
 export async function linkFromAttachments(message: EmailMessageDocument): Promise<'linked' | 'needs_linking' | null> {
   const fresh = await EmailMessage.findById(message._id);
   if (!fresh || fresh.direction !== 'IN' || fresh.category === 'SPAM') return null;
-  if (fresh.links?.purchaseOrder || fresh.links?.purchaseRequisition) {
-    if (fresh.needsLinking) await EmailMessage.updateOne({ _id: fresh._id }, { $set: { needsLinking: false } });
+  if (fresh.links?.purchaseOrder) return flagIfUnfiled(fresh._id);
+  if (fresh.links?.purchaseRequisition) {
+    if (fresh.needsLinking) await EmailMessage.updateOne({ _id: fresh._id }, { $set: { needsLinking: false }, $unset: { needsLinkingReason: '' } });
     return null;
   }
   const files = fresh.attachments.filter(isDocumentFile);
@@ -753,7 +793,7 @@ export async function linkFromAttachments(message: EmailMessageDocument): Promis
     }
   }
   if (!doc) {
-    await EmailMessage.updateOne({ _id: fresh._id }, { $set: { needsLinking: true } });
+    await EmailMessage.updateOne({ _id: fresh._id }, { $set: { needsLinking: true, needsLinkingReason: 'No PO or PR number was found in the subject, body or attachment' } });
     return 'needs_linking';
   }
   const set: Record<string, unknown> = { matchMethod: 'attachment', needsLinking: false };
@@ -761,5 +801,30 @@ export async function linkFromAttachments(message: EmailMessageDocument): Promis
   await EmailMessage.updateOne({ _id: fresh._id }, { $set: set, $pull: { suggestions: { id: doc.id } } });
   const linked = await EmailMessage.findById(fresh._id);
   if (linked && !linked.document) await captureDocument(linked).catch(() => null);
-  return 'linked';
+  return (await flagIfUnfiled(fresh._id)) ?? 'linked';
+}
+
+/**
+ * An email on a PO with a document attached that could not be filed (the vendor not copied, a sender who may not send
+ * it, another PO's thread…): flagged "Needs linking" with the reason, never silently left. Cleared once it is filed.
+ */
+const UNFILED_FLAGGED = /vendor is not in To or Cc|is filed only when it names|belongs to another vendor|more than one purchase order|linked to another (purchase order|vendor)/;
+
+async function flagIfUnfiled(id: Types.ObjectId): Promise<'needs_linking' | null> {
+  const m = await EmailMessage.findById(id);
+  if (!m?.links?.purchaseOrder || !m.attachments.some(isDocumentFile)) return null;
+  if (m.document) {
+    if (m.needsLinking) await EmailMessage.updateOne({ _id: id }, { $set: { needsLinking: false }, $unset: { needsLinkingReason: '' } });
+    return null;
+  }
+  // The same decision the filing made, with what OCR read, to say why
+  const why: string[] = [];
+  const ownPo = m.ocr?.documentNumber && /^PO-\d{4}-\d{5}$/i.test(m.ocr.documentNumber.trim()) ? [m.ocr.documentNumber.trim().toUpperCase()] : [];
+  const read = m.ocr ? { type: m.ocr.confidence === 'high' && (DOCUMENT_TYPES as readonly string[]).includes(m.ocr.documentType ?? '') ? (m.ocr.documentType as DocumentType) : undefined, texts: [...ownPo, ...(m.ocr.referenceIds ?? [])] } : undefined;
+  if (await decideDocument(m, read, why)) return null;
+  // Only the cases a person must sort out: the vendor not copied, a sender who may not send it unnamed, another PO or vendor
+  if (!why[0] || !UNFILED_FLAGGED.test(why[0])) return null;
+  const reason = `Linked to its PO, but the document was not filed: ${why[0]}. Set its document type here to file it.`;
+  await EmailMessage.updateOne({ _id: id }, { $set: { needsLinking: true, needsLinkingReason: reason } });
+  return 'needs_linking';
 }

@@ -2057,6 +2057,43 @@ async function main() {
         check('dedupe: the same PO emailed twice is one card (the latest), noting 2 copies', String(again?.document?.purchaseOrder) === String(tierPo._id) && scanCards.length === 1 && scanCards[0].id === String(again!._id) && scanCards[0].copies === 2, scanCards.map((d) => [d.id, d.copies]));
         const threadBoth = (await call('GET', `/mail/record?po=${tierPo._id}`, t.procurement)).body as any[];
         check('dedupe: both emails stay in the PO\u2019s email thread', [scan!._id, again!._id].every((id) => threadBoth.some((m) => m.id === String(id))));
+        // Phase 130: a PO document that names its PO is filed from staff or the Store without copying the vendor, and from
+        // the PO's own vendor as a reference copy; one that cannot be filed is flagged "Needs linking" with the reason
+        const poDocOf = async (id: string) => (await saved(id))?.document;
+        const staffCopy = deliver({ from: 'Buyer <procurement@p2p.local>', subject: `Purchase order ${tierPo.poNumber}`, body: 'For the file.', verified: true, attachments: [{ filename: 'po-staff.pdf', mimeType: 'application/pdf', size: 1200 }] });
+        const storeCopy = deliver({ from: 'Store <store@p2p.local>', subject: `Purchase order ${tierPo.poNumber} received with the goods`, body: 'Copy attached.', verified: true, attachments: [{ filename: 'po-store.pdf', mimeType: 'application/pdf', size: 1300 }] });
+        const vendorCopy = deliver({ from: `TechNova <${vendor1Email}>`, subject: `Signed purchase order ${tierPo.poNumber}`, body: 'Signed copy attached.', verified: true, attachments: [{ filename: 'po-signed.pdf', mimeType: 'application/pdf', size: 1400 }] });
+        const vendorOther = deliver({ from: `TechNova <${vendor1Email}>`, subject: 'Signed purchase order', body: 'Signed copy attached.', verified: true, attachments: [{ filename: 'po-unnamed.pdf', mimeType: 'application/pdf', size: 1500 }] });
+        const statusBefore = (await PurchaseOrder.findById(tierPo._id))!.status;
+        await sync();
+        await settled();
+        check('PO doc: staff naming the PO is filed without the vendor in To/Cc', (await poDocOf(staffCopy))?.type === 'PO' && String((await poDocOf(staffCopy))?.purchaseOrder) === String(tierPo._id));
+        check('PO doc: the Store naming the PO is filed too', (await poDocOf(storeCopy))?.type === 'PO' && String((await poDocOf(storeCopy))?.purchaseOrder) === String(tierPo._id));
+        check('PO doc: the PO\u2019s own vendor sends a reference copy, and the PO itself does not change', (await poDocOf(vendorCopy))?.type === 'PO' && String((await poDocOf(vendorCopy))?.purchaseOrder) === String(tierPo._id) && (await PurchaseOrder.findById(tierPo._id))!.status === statusBefore);
+        check('PO doc: a vendor\u2019s PO that names no PO number is still not filed', !(await poDocOf(vendorOther)));
+        // Staff replying in the PO's vendor thread with an unnamed PO, the vendor not copied: linked, not filed, flagged with the reason
+        const crossed = deliver({ from: 'Buyer <procurement@p2p.local>', subject: 'Re: purchase order copy', body: 'Copy of the PO.', verified: true, attachments: [{ filename: 'po-crossed.pdf', mimeType: 'application/pdf', size: 1600 }] });
+        await sync();
+        // As if it had come in the PO's vendor thread: linked to the PO, then the attachment step runs
+        const { linkFromAttachments } = await import('../src/services/mailWorkflow.service');
+        await EmailMessage.updateOne({ gmailId: crossed }, { $set: { 'links.purchaseOrder': tierPo._id } });
+        await linkFromAttachments((await EmailMessage.findOne({ gmailId: crossed }))!);
+        const cr = await saved(crossed);
+        check('unfiled: an email on a PO whose document cannot be filed is flagged "Needs linking", with the reason', String(cr?.links.purchaseOrder) === String(tierPo._id) && !cr?.document && cr?.needsLinking === true && /not filed: The PO’s vendor is not in To or Cc/.test(cr?.needsLinkingReason ?? ''), { links: cr?.links?.purchaseOrder, flag: cr?.needsLinking, reason: cr?.needsLinkingReason, doc: cr?.document });
+        const crRow = ((await call('GET', '/mail?direction=IN&linked=needs', t.procurement)).body.items as any[]).find((m) => m.id === String(cr!._id));
+        check('unfiled: the Mailbox list carries the reason for the badge', !!crRow?.needsLinkingReason, crRow?.needsLinkingReason);
+        // The daily retry: OCR was off when it arrived, so it waited in "Needs linking"; read again, it is matched
+        const { retryNeedsLinkingOcr } = await import('../src/services/mailWorkflow.service');
+        const waiting = deliver({ from: `TechNova <${vendor1Email}>`, subject: 'Paperwork again', body: 'See attached.', verified: true, attachments: [{ filename: 'later.png', mimeType: 'image/png', size: 1700 }] });
+        await sync();
+        check('ocr retry: with OCR off it waits in "Needs linking", unread', (await saved(waiting))?.needsLinking === true && !(await saved(waiting))?.ocrAt);
+        setOcrClient({ isConfigured: () => true, read: async () => ({ documentType: { value: 'OTHER', confidence: 'low' }, documentNumber: { value: tierPo.poNumber, confidence: 'high' }, referenceIds: [], lineItems: [], boxes: { value: null, confidence: 'low' } }) });
+        resetOcr();
+        await retryNeedsLinkingOcr({ limit: 20, deadline: Date.now() + 20_000 });
+        setOcrClient({ isConfigured: () => false, read: async () => ({}) });
+        resetOcr();
+        const w = await saved(waiting);
+        check('ocr retry: the daily retry reads it and links it to its PO', String(w?.links.purchaseOrder) === String(tierPo._id) && w?.matchMethod === 'attachment' && !!w?.ocrAt, { links: w?.links?.purchaseOrder, m: w?.matchMethod });
       }
 
       // Attachments: downloaded, never shown in the page; copied to Drive when Drive is connected

@@ -1344,3 +1344,12 @@ Run typecheck, build and e2e, and commit and push to `main`.
 Five safe optimizations, nothing else changed: (1) Vercel functions run in `bom1` (Mumbai), next to Atlas `ap-south-1`; (2) Mailbox indexes `{direction, receivedAt}` and `{direction, createdAt}`; (3) the Mailbox list and unread counts answer from the database and start the usual Gmail check after the reply (Sync now and the daily cron unchanged); (4) a quiet visible-tab refresh (every 30 s, on focus/visibility, paused while hidden or while a dialog is open or someone is typing, never overlapping) for Dashboard journeys, email threads, the PO and PR lists and the Mailbox, replacing data and showing a small toast only when something changed; (5) start-up data migrations run once per database (one marker per step, written after success); the user index checks still run every time.
 
 Run typecheck, build and e2e, and commit and push to `main`.
+
+## Phase 130: PO documents that name their PO, unfiled documents flagged, OCR retried daily
+
+Minimal changes, mainly in `mailWorkflow.service.ts` and `backend/scripts/e2e.ts`. Existing workflows, UI and API shapes stay as they are.
+1. When the PO number is named (in the document, subject or body), relax the PO-document sender rules. Staff or the Store: file it on that PO without the vendor in To or Cc. The PO's own vendor: file it as a reference copy only, with no status change. When no PO number is found, keep the stricter rules.
+2. When an email is linked to a PO but its document cannot be filed (vendor not copied, sender not allowed, another PO or vendor), flag it under "Needs linking" with the exact reason instead of failing silently.
+3. The daily cron retries OCR for "Needs linking" emails with fewer than 3 OCR attempts.
+
+Run typecheck, build and e2e, and commit and push to `main`.

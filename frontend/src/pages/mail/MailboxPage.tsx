@@ -93,6 +93,7 @@ function MessageActions({ message, onChange }: { message: MailMessage; onChange:
       {message.needsLinking && (
         <div className="mail-action-row">
           <span className="mail-chip mail-chip-warn">Needs linking</span>
+          {message.needsLinkingReason && <span className="muted small">{message.needsLinkingReason}</span>}
           <select
             className="input input-sm"
             aria-label="Link to PO/PR"

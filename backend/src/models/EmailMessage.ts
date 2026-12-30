@@ -126,6 +126,8 @@ export interface IEmailMessage {
   matchMethod?: MatchMethod;
   /** Incoming mail with a document attached but no PO or PR found (subject, body or attachment): for a person to link */
   needsLinking?: boolean;
+  /** Why it needs a person: no PO/PR found, or linked to a PO whose document could not be filed */
+  needsLinkingReason?: string;
   suggestions: IMailSuggestion[];
   category: MailCategory;
   /**
@@ -245,6 +247,7 @@ const emailMessageSchema = new Schema<IEmailMessage>(
     },
     matchMethod: { type: String, enum: MATCH_METHODS },
     needsLinking: { type: Boolean, default: false, index: true },
+    needsLinkingReason: String,
     suggestions: {
       type: [{ _id: false, kind: { type: String, enum: LINK_KINDS }, id: Schema.Types.ObjectId, label: String, source: { type: String, enum: ['rules', 'gemini', 'sender'] } }],
       default: [],

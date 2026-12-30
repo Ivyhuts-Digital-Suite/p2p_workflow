@@ -117,7 +117,7 @@ export function MailBadges({ message }: { message: MailSummary }) {
         </span>
       )}
       {message.direction === 'IN' && message.needsLinking && (
-        <span className="mail-chip mail-chip-warn" title="A document is attached, but no PO or PR number was found in the subject, body or attachment. Link it to its PO or PR.">
+        <span className="mail-chip mail-chip-warn" title={message.needsLinkingReason ?? 'A document is attached, but no PO or PR number was found in the subject, body or attachment. Link it to its PO or PR.'}>
           Needs linking
         </span>
       )}

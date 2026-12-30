@@ -88,6 +88,7 @@ function summaryView(message: EmailMessageDocument, user: AuthUser) {
     suggestionCount: message.suggestions.length,
     matchMethod: message.matchMethod ?? null,
     needsLinking: !!message.needsLinking,
+    needsLinkingReason: message.needsLinking ? (message.needsLinkingReason ?? null) : null,
     sendStatus: message.sendStatus ?? null,
     audienceLabel: message.audienceLabel ?? null,
     // The PO, GRN or invoice document it carries, and what a reply did (an emailed approval)

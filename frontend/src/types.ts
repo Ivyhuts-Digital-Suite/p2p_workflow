@@ -747,6 +747,7 @@ export interface MailSummary {
   matchMethod?: string | null;
   /** A document attached, but no PO or PR found in the subject, body or attachment */
   needsLinking?: boolean;
+  needsLinkingReason?: string | null;
   sendStatus: 'QUEUED' | 'SENDING' | 'SENT' | 'FAILED' | 'SKIPPED' | null;
   audienceLabel: string | null;
   /** The PO, GRN or invoice document it carries (NONE: a person said it is not one) */
